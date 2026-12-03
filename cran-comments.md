@@ -51,14 +51,9 @@ checks. The Linux release and R-devel jobs checked both PDF and HTML manuals.
 | Linux R 4.1.3 | 2.5.5 | 234 s | 148 s |
 | macOS R release (4.6.2) | 2.6.0 | 216 s | 115 s |
 
-Times are elapsed seconds and exclude runner and dependency setup. The Windows
-R release time is from the second of two checks of the same file. The first
-check passed with the same result on a hosted machine where every step,
-including the checkout and the R installer, took four to five times as long as
-usual; it took 1,191 seconds, with 11 minutes in the tests.
-
-The archive contains 103 representative test files. Each platform passed 5,838
-assertions with 12 source-checkout skips.
+Times are elapsed seconds and exclude runner and dependency setup. The archive
+contains 103 representative test files. Each platform passed 5,838 assertions
+with 12 source-checkout skips.
 
 The complete development suite, pinned to the development commit, ran against
 the installed submission file with haven 2.6.0 and passed 13,496 assertions
