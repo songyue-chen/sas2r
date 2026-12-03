@@ -1,6 +1,6 @@
 # Migration Evidence & Verification Guide
 
-`sas2r` provides a deterministic, evidence-grounded migration framework for translating SAS clinical programming assets into validated R bundles. This document describes the component evidence ladder, bundle verification statuses, reviewer verdicts, attempt contracts, and data residency boundary.
+`sas2r` provides a deterministic, evidence-grounded migration framework for translating SAS statistical programming assets into validated R bundles. This document describes the component evidence ladder, bundle verification statuses, reviewer verdicts, attempt contracts, and data residency boundary.
 
 ## Component Evidence Ladder
 

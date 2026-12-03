@@ -2,7 +2,7 @@
 
 This update follows the published 0.5.8 release. The candidate uses the reviewed
 package implementation and complete development tests at
-`229ff3fa00be031f180785e9fec07a4bc9861288`.
+`9db168fb1ad0c2a38c8bb12da93c473a0e595374`.
 
 ## Earlier review feedback
 
