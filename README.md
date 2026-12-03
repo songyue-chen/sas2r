@@ -9,11 +9,10 @@ The package **does not require SAS** to translate or run generated R. Comparing
 results with SAS requires matching reference outputs. AI review does not replace
 independent programming or your organization's statistical QC procedures.
 
-**This README describes the 0.6.2 development preview.** The published release is
-[0.5.8 on CRAN](https://CRAN.R-project.org/package=sas2r). Development and the
-full test suite live on `develop`. The maintainer reserves `main` for CRAN
-submissions. See [what changed since 0.5.8](NEWS.md) and the
-[release workflow](https://github.com/songyue-chen/sas2r/blob/develop/docs/releasing.md).
+**This README describes the development version of sas2r.** The released
+version is on [CRAN](https://CRAN.R-project.org/package=sas2r).
+`packageVersion("sas2r")` shows the version you have installed, and the
+[change log](https://github.com/songyue-chen/sas2r/blob/develop/NEWS.md) lists what each version added.
 
 [Quickstart](#quickstart) · [AI models](#choosing-an-ai-model) ·
 [Parallel translation](#parallel-translation-opt-in) ·
@@ -66,9 +65,9 @@ for review timing and how earlier passing results are protected.
 
 ### 1. Install
 
-AI translation requires **ellmer 0.4.2 or newer** and discovers public chat
-connectors from the installed version. The minimum and current ellmer releases
-are tested offline. Deterministic workflows can run without ellmer.
+AI translation requires **ellmer 0.4.2 or newer** and offers the chat
+connectors your installed ellmer version provides. Deterministic workflows can
+run without ellmer.
 
 <!-- sas2r-example: network install -->
 ```r
@@ -78,15 +77,14 @@ install.packages("sas2r")
 install.packages("ellmer")
 ```
 
-For the development features described below, including `sas_print_table()` and
-`sas_bug_report()`, install `remotes` and run
-`remotes::install_github("songyue-chen/sas2r@develop")`.
+For unreleased development changes, install `remotes` and then run
+`remotes::install_github("songyue-chen/sas2r@develop")` instead.
 
 Installed examples are available without a GitHub checkout. Locate them with
 `system.file("examples", package = "sas2r")`; its README explains how to copy the
 migration demo into a writable directory and prepare its synthetic input. The
 annotated YAML is a configuration reference to adapt to your own study.
-Try the [package-bug reporting beta demo](inst/examples/README.md#try-the-package-bug-reporting-beta)
+Try the [package-bug reporting beta demo](https://github.com/songyue-chen/sas2r/blob/develop/inst/examples/README.md#try-the-package-bug-reporting-beta)
 to export a saved synthetic triage result without SAS or an API key.
 
 ### 2. Describe your study in `_sas2r.yml`
@@ -204,7 +202,7 @@ and finishes without interruption. Uncomment `budget_usd` or `usage_limits` to
 enforce a limit, knowing that the run stops when it is reached. How many
 requests and tool calls a program or macro needs varies by model, reasoning
 setting and study, so size ceilings from the usage summary of a completed run
-rather than from a rule of thumb. As one labelled example, a 17-component
+rather than from a rule of thumb. As one example, a 17-component
 study with GPT-5.6 Luna at high reasoning used about 340 requests, 390 tool
 executions and an hour with four workers. `usage_limits = list(max_calls = 0)`
 remains the way to forbid provider calls entirely.
@@ -274,8 +272,9 @@ saved code from execution that could not run. Use `execute = FALSE` for code onl
 omitting SAS references still permits execution. Unusable configuration and
 pipeline omissions remain errors.
 
-Start with one, then compare two on representative programs. Equal live-model
-quality and a particular speedup are not established by the offline tests.
+Start with one, then compare two on representative programs. sas2r has not
+measured whether more workers give the same translation quality, or how much
+time they save.
 The [speed FAQ](#will-two-workers-halve-the-run-time-or-four-workers-quarter-it)
 explains why more workers do not give proportional time savings.
 See [parallel details](https://github.com/songyue-chen/sas2r/blob/develop/docs/running-migrations.md#parallel-translation-opt-in)
@@ -336,7 +335,7 @@ established. See the
 
 Use the [provider guide](https://github.com/songyue-chen/sas2r/blob/develop/docs/llm-providers.md) for complete connection profiles,
 model availability checks, output allowances, timeouts and tuning guidance.
-The [full configuration template](inst/examples/_sas2r.example.yml) lists the
+The [full configuration template](https://github.com/songyue-chen/sas2r/blob/develop/inst/examples/_sas2r.example.yml) lists the
 available study and model settings. The program folder itself is the `path`
 argument of `sas_preflight()` and `sas_translate()`, not a configuration key.
 Called macro folders are configured through
@@ -417,9 +416,9 @@ labels and presentation, as applicable. See the
 A program waits for its required upstream programs to finish initial translation
 and checks. For example, a summary program waits for the derivation it reads.
 Unrelated programs or macros can use the other available workers. The full
-study run still follows dependency order. Parallel mode retains the existing
-checks, but unchanged live-model quality and speedup have not yet been
-established by a paired study run. See [parallel translation](#parallel-translation-opt-in).
+study run still follows dependency order. Parallel mode keeps the same checks;
+whether it changes translation quality, and how much time it saves, has not
+been measured. See [parallel translation](#parallel-translation-opt-in).
 
 ### Will two workers halve the run time, or four workers quarter it?
 
@@ -441,9 +440,8 @@ run one at a time and 40 minutes can be shared perfectly. Even with no extra
 overhead, two workers would take **40 minutes**, and four **30 minutes**.
 This is an example, not a measured sas2r benchmark. Compare elapsed time and
 output checks on the same representative study before increasing the setting.
-One observed point: a 17-component study took 79 minutes with four workers on
-sas2r 0.5.1 and 59 minutes on 0.5.2 with GPT-5.6 Luna at high reasoning; other
-models and studies differ.
+One observed run: a 17-component study took about an hour with four workers
+and GPT-5.6 Luna at high reasoning; other models and studies differ.
 
 ### What should I do when a run is blocked or a comparison fails?
 

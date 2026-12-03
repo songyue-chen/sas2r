@@ -63,8 +63,8 @@
 #'   match. Full-bundle execution and output checks use fresh attempts; passing
 #'   or deferred smoke results can be reused when their full context matches.
 #'   Changing only the parallel translation limit does not invalidate reuse.
-#'   Missing or edited revision files trigger regeneration. Compatible version-8
-#'   checkpoints are imported; other incompatible checkpoints regenerate with an
+#'   Missing or edited revision files trigger regeneration. A checkpoint saved
+#'   by another sas2r version, or otherwise incompatible, regenerates with an
 #'   explanation before new provider calls. Defaults to FALSE.
 #' @param max_parallel_translations Maximum concurrent SAS program or macro translation workflows. Overrides
 #'   `migration.max_parallel_translations` in `_sas2r.yml`; defaults to 1. Model waiting can

@@ -81,14 +81,10 @@ Deferred WORK reads can expose possible preceding programs with a matching
 static/macro write or unknown dataset effect. Deferred permanent reads expose only
 earlier writers of that bound dataset, including literal outputs of called macros.
 Both list candidates nearest first and explicitly label them unconfirmed.
-Paging uses existing tool limits; repeated unavailable page requests
-stop within the invocation. Review identities include all retrievable selected code,
-so an indirect dependency change invalidates cached evidence.
 
 Bundle fixers also receive revision labels distinguishing shown code from the
 attempt snapshot, up to 12,000 characters of the executed startup script, and
-the existing source-derived dataset lineage tool. Diagnostic smoke executions
-retain their own code identity rather than borrowing a bundle revision binding.
+a source-derived dataset lineage tool.
 Startup and helper paths follow the code/path disclosure policy above; raw
 attempt records, logs, population checks, and comparison details are not sent.
 Eligible prior repair conclusions are limited to the same component and current

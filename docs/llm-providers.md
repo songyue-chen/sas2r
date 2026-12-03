@@ -2,12 +2,14 @@
 
 `sas2r` uses public chat constructors from the installed version of `ellmer` for
 all AI workflows. Set `llm.provider` to the constructor name without `chat_`,
-or use one of the existing sas2r aliases below. The [ellmer provider index](https://ellmer.tidyverse.org/reference/index.html#chatbots)
+or use one of the sas2r aliases below. The [ellmer provider index](https://ellmer.tidyverse.org/reference/index.html#chatbots)
 describes the connectors and their authentication requirements.
 
 AI translation requires **ellmer 0.4.2 or newer**; **ellmer 0.5.0 or newer is
-required for parallel translation**. Older ellmer installations use one workflow.
-The minimum and current releases have offline compatibility tests.
+required for parallel translation**. With an older ellmer, sas2r translates one
+program at a time. sas2r is checked against the minimum and current ellmer
+releases without a provider account; confirm your own provider and model with
+`sas_llm_probe()`.
 Install or update it with `install.packages("ellmer")`, then restart R.
 References to 0.4.2 below describe the minimum supported connector baseline,
 not a requirement to install that exact version. Startup verification checks
@@ -17,7 +19,7 @@ explicit settings against your installed connector and selected model.
 
 ## 1. Provider IDs and Connection Settings
 
-The existing sas2r provider profiles preserve these IDs and selectors.
+sas2r has a profile for each provider in this table. Use its Provider ID as `llm.provider`.
 
 | Provider ID | ellmer Constructor | Auth Modes (`default`) | Required Selectors | Optional Selectors | Credential Environment Variables / Ambient Sources | Model Inventory (`sas_llm_models`) | Acceptance Level |
 |---|---|---|---|---|---|---|---|
@@ -38,11 +40,14 @@ Every configuration must also name an explicit `model` or a `tiers` mapping; `sa
 
 ### What the acceptance levels mean
 
-- **Offline contract** exercises installed ellmer constructors against loopback
-  responses or checks a constructor at its credential boundary. CI runs against
-  the minimum and current ellmer releases.
-- **Opt-in live smoke** additionally has a credentialed probe under `inst/smoke/`
-  for Bedrock, Azure or Vertex. The probes require the corresponding
+- **Offline contract**: sas2r's own checks build the connection and request that
+  ellmer expects, on the minimum and current ellmer releases, without a provider
+  account. They do not show that your account, region, deployment or model
+  accepts the request; run `sas_llm_models()` and `sas_llm_probe()` with your
+  own credentials.
+- **Opt-in live smoke**: the installed package also has a credentialed probe
+  script for Bedrock, Azure or Vertex under
+  `system.file("smoke", package = "sas2r")`. Each needs the corresponding
   `SAS2R_SMOKE_*` flag and provider settings.
 
 ### Other ellmer connectors
@@ -80,8 +85,6 @@ translation/review/repair checks. Frontier models remain available for programs
 where the first model leaves material source-based findings. This is a practical
 starting strategy, not a guarantee that any model is sufficient for every study.
 For OpenAI users, start with GPT-5.6 Luna using the profile below.
-The complete provider profiles below are the shared reference for the README
-and migration guides.
 Copy one complete `llm:` block; the model must be available to your account.
 
 ### Recommended starting settings
@@ -135,11 +138,12 @@ there is no universal safe provider concurrency number. This setting counts whol
 translation workflows, not translator/reviewer/fixer roles. Local execution and
 repair remain serial. No CPU-count clamp is applied.
 
-The adapter retains native conversation history, including DeepSeek reasoning
-content and Gemini thought signatures, through tool gathering and finalization.
-Offline replay tests cover multiple tool batches and concurrent workers on
-ellmer 0.5.0; ellmer 0.4.2 retains its serial native loop. These tests establish
-transport behavior, not study-level translation quality or live speedup.
+sas2r keeps each provider's own conversation history, including DeepSeek
+reasoning content and Gemini thought signatures, across tool use and the final
+answer. sas2r's own checks of parallel translation use no real provider or
+study, so they show nothing about translation quality or time saved on yours:
+compare a run at `max_parallel_translations = 1` with one at `2` on the same
+programs.
 
 On ellmer 0.5.0+, `usage_limits.max_calls` counts each request admitted within a
 tool conversation and each finalization request, in either mode. This can reach
@@ -525,7 +529,7 @@ print(probe)
 
 ### Inventory vs. Probe Semantics
 - **`sas_llm_models()`**: Queries the provider inventory endpoint where supported. An `inventory_unavailable` status indicates the provider does not expose an inventory endpoint (e.g. Azure, Databricks, Snowflake) or uses custom inference profiles; it does **not** indicate an empty model list.
-- **`sas_llm_probe()`**: Tests authentication, endpoint reachability, structured output, and forwarding of explicitly configured parameters. It uses the configured output ceiling, or 2048 tokens when effort is configured, otherwise 32. A standalone ping does not perform the startup negative control or populate its cache. The ping carries no tools, so it does **not** exercise tool calling; a model that answers the probe may still lack tool support, which surfaces at the first tool-using phase. The attempt is ledgered only when you pass a `usage_budget` carrying a `ledger_path`, as a translation run does through its shared budget. Probe never launches interactive browser logins in automated CI.
+- **`sas_llm_probe()`**: Tests authentication, endpoint reachability, structured output, and forwarding of explicitly configured parameters. It uses the configured output ceiling, or 2048 tokens when effort is configured, otherwise 32. A standalone ping does not perform the startup negative control or populate its cache. The ping carries no tools, so it does **not** exercise tool calling; a model that answers the probe may still lack tool support, which surfaces at the first tool-using phase. The attempt is ledgered only when you pass a `usage_budget` carrying a `ledger_path`, as a translation run does through its shared budget. The probe may invoke provider-managed authentication, including device login.
 
 ---
 
@@ -637,7 +641,7 @@ SAS-to-R equivalence. Defaults can change, and a withheld effort setting does no
 ### Automatic startup settings verification
 
 `sas_translate()` checks each active agent's explicitly configured parameters
-before starting agent work. The same check also protects standalone agent calls.
+before starting agent work.
 Set the desired level and output allowance; sas2r applies verified capabilities
 in memory without rewriting `_sas2r.yml`:
 
@@ -651,19 +655,21 @@ This fragment belongs inside a complete provider profile above. Keep the
 `structured_output` and `tool_calling` declarations: the settings probe is a
 structured ping with no tools, so it does not discover tool support.
 
-- **Unknown reasoning support:** send an invalid effort level, require a provider
-  rejection identifying that setting, then test the exact requested level. An
-  endpoint accepting the invalid level may be ignoring the field; stop with
-  support still unknown. An independently verified `supported` override skips
-  this negative control, but still requires the positive settings ping.
-- **Known unsupported:** stop before transport when the user requests the setting.
-  An ellmer warning that a required parameter is being ignored also stops the run.
-- **Accepted settings:** continue with those values. Required settings are never
-  removed during the optional-parameter retry. Rejection later in translation
-  also stops the run.
-- **Timeout, authentication failure, truncation, or exhausted probe budget:** do
-  not infer unsupported capability or cache a success. Transient failures use
-  the existing bounded probe retry policy; unresolved checks stop the run.
+- **Unknown reasoning support:** sas2r sends an invalid effort level, requires a
+  provider rejection identifying that setting, then tests the exact requested
+  level. An endpoint accepting the invalid level may be ignoring the field, so
+  the run stops with support still unknown. An independently verified
+  `supported` override skips this negative control, but still requires the
+  positive settings ping.
+- **Known unsupported:** the run stops before anything is sent when you request
+  the setting. An ellmer warning that a required parameter is being ignored also
+  stops the run.
+- **Accepted settings:** the run continues with those values. Required settings
+  are never removed during the optional-parameter retry. Rejection later in
+  translation also stops the run.
+- **Timeout, authentication failure, truncation, or exhausted probe budget:**
+  sas2r does not infer unsupported capability or cache a success. Transient
+  failures are retried a limited number of times; unresolved checks stop the run.
 
 A fresh adapter probes once per distinct active model/settings profile. Successful
 checks are cached only in that adapter session, keyed by endpoint, model, API and
@@ -689,8 +695,7 @@ reasoning default because that connector cannot forward an explicit effort.
 Upgrading to ellmer 0.5.0 does not remove that DeepSeek limitation: its
 [versioned parameter mapping](https://github.com/tidyverse/ellmer/blob/v0.5.0/R/provider-deepseek.R#L69-L83)
 includes `max_tokens` but omits `reasoning_effort`. The startup check therefore
-remains necessary on both versions; upgrading the connector alone does not
-repair sas2r's earlier omission of unconfirmed settings.
+applies on both versions.
 
 Token summaries distinguish known total input/output usage from cached and
 reasoning categories. Reasoning is already included in total output where the
