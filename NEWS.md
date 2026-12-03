@@ -1,5 +1,14 @@
 # sas2r 0.6.2
 
+- Work with haven 2.6.0. That version keeps a column's SAS format in a new
+  attribute and reads every SAS date format as a date. A dataset read from a
+  SAS file now has the same column attributes with haven 2.6.0 as with earlier
+  versions, so format checks and format comparisons give the same result, and
+  nothing haven-specific is carried into a dataset a program writes. A column
+  given a date format is stored as a date for every format the installed haven
+  reads back as one: every SAS date format with haven 2.6.0, the earlier list
+  with an earlier haven.
+
 - Send requests to Anthropic as a stream, so the connection stays active while
   the model works. A network that closes a silent connection after a fixed
   time no longer ends every long request. Requests for native structured

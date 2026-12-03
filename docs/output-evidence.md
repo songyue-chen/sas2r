@@ -212,10 +212,18 @@ untouched, is written as one. A dataset whose name is worked out while a
 program runs is read back as day numbers within that run; a program run on its
 own in another session reads it as stored.
 
-The formats covered are the ones a SAS file's date columns are read back with:
-`DATE`, `YYMMDD`, `MMDDYY` and `DDMMYY` with their separator variants,
-`E8601DA`, `B8601DA`, `IS8601DA` and `WEEKDATE`. Datetime and time formats are
-not covered and stay numbers.
+The formats covered are the ones the installed haven package reads back as
+dates from a SAS file, because a reference dataset is read with haven. With
+haven 2.6.0 or later that is every SAS date format, such as `DATE`, `YYMMDD`,
+`MONYY`, `YYQ` and `JULIAN`. With an earlier haven it is `DATE`, `YYMMDD`,
+`MMDDYY` and `DDMMYY` with their separator variants, `E8601DA`, `B8601DA`,
+`IS8601DA` and `WEEKDATE`. Datetime and time formats are not covered and stay
+numbers.
+
+haven 2.6.0 also reads more columns of a SAS file as dates, date-times and
+times than earlier versions did, in input files and in references. Run a
+migration again after upgrading haven, so the generated programs match the
+columns they now read.
 
 ---
 

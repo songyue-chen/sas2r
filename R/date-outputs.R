@@ -23,11 +23,41 @@
 
 # The SAS format names haven reads back as `Date`. A reference dataset is read
 # with haven, so a format typed here and not there would turn every such column
-# into a type difference. lib_write() carries the same list, because the
-# runtime is a standalone file; tests/testthat/test-date-outputs.R holds the
-# two together, and both to what haven does.
+# into a type difference. Which formats those are depends on the installed
+# haven: 2.6.0 and later read every SAS date format as a date, earlier versions
+# a shorter list. lib_write() carries the same two lists, because the runtime
+# is a standalone file; tests/testthat/test-date-outputs.R holds the two
+# together, and both to what the installed haven does.
+#
+# The first pattern is the list sas2r has always used with haven before 2.6.0.
+# The second says what haven 2.6.0 does (its src/datetime.cpp): a name that
+# starts with a date format name is a date, unless it starts with DATETIME or
+# DATEAMPM; the short names in the last group, which a user-written format
+# may start with, count only when a width or nothing follows.
 SAS_DATE_FORMAT_PATTERN <-
   "^(DATE|WEEKDATE|(YYMMDD|MMDDYY|DDMMYY)[BCDNPS]?|E8601DA|B8601DA|IS8601DA)[0-9]*$"
+SAS_DATE_FORMAT_PATTERN_HAVEN_2_6 <- paste0(
+  "^(?!DATETIME|DATEAMPM)(?:DATE|NLDATE|DOWNAME|IS8601DA|B8601DA|E8601DA|MMDDYY|DDMMYY|YYMMDD|",
+  "MMYY|YYMM|YY|WORDDAT|NENGO|JULIAN|JULDAY|PDJULG|PDJULI|",
+  "(?:DAY|WEEKDATE|WEEKDATX|WEEKDAY|WEEKU|WEEKV|WEEKW|MONNAME|MONTH|MONYY|MON|QTR|QTRR|YEAR)(?:[0-9]|$))")
+
+# Whether the haven in use reads every SAS date format as a date. The version
+# is the loaded namespace's, which is the haven that reads the files.
+haven_reads_all_sas_dates <- function() {
+  tryCatch(package_version(getNamespaceVersion("haven")) >= "2.6.0", error = function(e) FALSE)
+}
+
+#' Whether a SAS format name is one haven reads back as a date
+#'
+#' @param name Upper-case format names with their width and without a period,
+#'   such as `YYMMDD10`.
+#' @param recent Whether to answer for haven 2.6.0 and later.
+#' @return A logical vector as long as `name`.
+#' @noRd
+is_sas_date_format <- function(name, recent = haven_reads_all_sas_dates()) {
+  if (isTRUE(recent)) grepl(SAS_DATE_FORMAT_PATTERN_HAVEN_2_6, name, perl = TRUE)
+  else grepl(SAS_DATE_FORMAT_PATTERN, name)
+}
 
 #' The date format a SAS format token names, if it names one
 #'
@@ -38,7 +68,7 @@ sas_date_format_name <- function(token) {
   hit <- regmatches(token, regexec("^([A-Za-z_][A-Za-z0-9_]*)\\.$", token))[[1]]
   if (length(hit) != 2L) return(NA_character_)
   name <- toupper(hit[2])
-  if (grepl(SAS_DATE_FORMAT_PATTERN, name)) name else NA_character_
+  if (is_sas_date_format(name)) name else NA_character_
 }
 
 is_sas_format_token <- function(token) grepl("^\\$?[A-Za-z0-9_]*\\.[0-9]*$", token)
@@ -127,7 +157,7 @@ parse_format_declaration <- function(text) {
 declared_date_format_name <- function(token) {
   if (!is.character(token) || length(token) != 1L || is.na(token)) return(NA_character_)
   name <- toupper(sub("[.][0-9]*$", "", trimws(token)))
-  if (grepl(SAS_DATE_FORMAT_PATTERN, name)) name else NA_character_
+  if (is_sas_date_format(name)) name else NA_character_
 }
 
 #' The formats generated R declares where it writes datasets

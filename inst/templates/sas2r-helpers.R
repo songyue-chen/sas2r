@@ -578,6 +578,23 @@ lib_read <- function(libref, member, ...) {
   df <- if (target$type == "rds") readRDS(target$path)
   else if (target$type == "sas7bdat") haven::read_sas(target$path)
   else if (target$type == "xpt") haven::read_xpt(target$path)
+  # haven 2.6.0 and later keep a column's SAS format in a `haven_meta`
+  # attribute, with its period; earlier versions kept it in `format.sas`,
+  # without. A program gets the earlier form from either, so it sees the same
+  # columns whichever haven is installed, and what it writes carries the
+  # format it was given, not one left over from the dataset it read.
+  for (at in seq_along(df)) {
+    meta <- attr(df[[at]], "haven_meta", exact = TRUE)
+    if (is.null(meta)) next
+    x <- df[[at]]
+    shown <- attr(meta, "format", exact = TRUE)
+    attr(x, "haven_meta") <- NULL
+    if (is.character(shown) && length(shown) == 1L && !is.na(shown) && nzchar(shown)) {
+      attr(x, "format.sas") <- sub("[.]$", "", shown)
+    }
+    df[[at]] <- x
+  }
+  attr(df, "haven_meta") <- NULL
   # SAS keeps a date as a number of days from 1960-01-01 and a format that says
   # to show it as a date. A column a program gave a date format when it wrote
   # the dataset is stored as an R Date (see lib_write()) and handed back here
@@ -660,12 +677,19 @@ lib_write <- function(df, libref, member, formats = NULL, ...) {
   # not, such as some fractional day counts, leaves the whole column as it is.
   # A missing value is never computed on, which keeps a special missing
   # value's tag. A column that is already a Date is left.
-  # The date formats are the ones haven reads back as a date.
+  # The date formats are the ones the installed haven reads back as a date:
+  # every SAS date format from haven 2.6.0 on, a shorter list before it.
   stored <- df
   dates <- character()
   if (length(formats)) {
     declared <- toupper(sub("[.][0-9]*$", "", trimws(formats)))
-    is_date <- grepl("^(DATE|WEEKDATE|(YYMMDD|MMDDYY|DDMMYY)[BCDNPS]?|E8601DA|B8601DA|IS8601DA)[0-9]*$", declared)
+    recent <- tryCatch(package_version(getNamespaceVersion("haven")) >= "2.6.0", error = function(e) FALSE)
+    is_date <- if (isTRUE(recent)) grepl(paste0(
+      "^(?!DATETIME|DATEAMPM)(?:DATE|NLDATE|DOWNAME|IS8601DA|B8601DA|E8601DA|MMDDYY|DDMMYY|YYMMDD|",
+      "MMYY|YYMM|YY|WORDDAT|NENGO|JULIAN|JULDAY|PDJULG|PDJULI|",
+      "(?:DAY|WEEKDATE|WEEKDATX|WEEKDAY|WEEKU|WEEKV|WEEKW|MONNAME|MONTH|MONYY|MON|QTR|QTRR|YEAR)(?:[0-9]|$))"),
+      declared, perl = TRUE)
+    else grepl("^(DATE|WEEKDATE|(YYMMDD|MMDDYY|DDMMYY)[BCDNPS]?|E8601DA|B8601DA|IS8601DA)[0-9]*$", declared)
     dates <- declared[is_date]
     names(dates) <- tolower(names(formats)[is_date])
   }
