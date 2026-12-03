@@ -1,4 +1,4 @@
-# sas2r: SAS to R for clinical programming
+# sas2r: SAS to R for statistical programming
 
 **sas2r** helps statistical programmers and biostatisticians translate SAS
 programs for SDTM, ADaM, tables, listings and figures into R. It combines
@@ -9,11 +9,9 @@ The package **does not require SAS** to translate or run generated R. Comparing
 results with SAS requires matching reference outputs. AI review does not replace
 independent programming or your organization's statistical QC procedures.
 
-**Release status:** sas2r 0.5.8 is available on [CRAN](https://CRAN.R-project.org/package=sas2r).
-`main` currently includes an **unsubmitted release-candidate fix** for execution
-error diagnostics; this fix is not yet on CRAN. Ongoing development and the complete test suite
-live on [`develop`](https://github.com/songyue-chen/sas2r/tree/develop).
-See the [release workflow](https://github.com/songyue-chen/sas2r/blob/develop/docs/releasing.md) for validation and branch roles.
+**This README describes sas2r 0.6.2.** `packageVersion("sas2r")` shows the
+version you have installed, and the [change log](https://github.com/songyue-chen/sas2r/blob/main/NEWS.md) lists
+what each version added.
 
 [Quickstart](#quickstart) · [AI models](#choosing-an-ai-model) ·
 [Parallel translation](#parallel-translation-opt-in) ·
@@ -66,9 +64,9 @@ for review timing and how earlier passing results are protected.
 
 ### 1. Install
 
-AI translation requires **ellmer 0.4.2 or newer**. We recommend **ellmer 0.5.0**
-for new installations; both versions pass our offline compatibility tests.
-Deterministic workflows can run without ellmer.
+AI translation requires **ellmer 0.4.2 or newer** and offers the chat
+connectors your installed ellmer version provides. Deterministic workflows can
+run without ellmer.
 
 <!-- sas2r-example: network install -->
 ```r
@@ -85,6 +83,8 @@ Installed examples are available without a GitHub checkout. Locate them with
 `system.file("examples", package = "sas2r")`; its README explains how to copy the
 migration demo into a writable directory and prepare its synthetic input. The
 annotated YAML is a configuration reference to adapt to your own study.
+Try the [package-bug reporting beta demo](https://github.com/songyue-chen/sas2r/blob/main/inst/examples/README.md#try-the-package-bug-reporting-beta)
+to export a saved synthetic triage result without SAS or an API key.
 
 ### 2. Describe your study in `_sas2r.yml`
 
@@ -201,7 +201,7 @@ and finishes without interruption. Uncomment `budget_usd` or `usage_limits` to
 enforce a limit, knowing that the run stops when it is reached. How many
 requests and tool calls a program or macro needs varies by model, reasoning
 setting and study, so size ceilings from the usage summary of a completed run
-rather than from a rule of thumb. As one labelled example, a 17-component
+rather than from a rule of thumb. As one example, a 17-component
 study with GPT-5.6 Luna at high reasoning used about 340 requests, 390 tool
 executions and an hour with four workers. `usage_limits = list(max_calls = 0)`
 remains the way to forbid provider calls entirely.
@@ -212,6 +212,13 @@ Open `file.path(result$out_dir, result$run_id, "START_HERE.html")` first. It lin
 outputs, diagnostics and comparison reports, and states what ran, what was
 skipped, and why a run was blocked or failed. Saved code can be incomplete or
 unvalidated; file existence alone does not establish success.
+
+Preserve the format requested by the SAS source, including PDF and non-PDF
+outputs such as RTF, Word DOCX, HTML and images. `sas_print_table()` writes only
+PDF; other formats need an appropriate writer. DOCX is recognized as a report
+target, but has no built-in format validator. It and other unsupported report
+formats require review even if their files exist. This does not establish their
+content, layout or equivalence to SAS output.
 
 ### The four statuses
 
@@ -264,8 +271,9 @@ saved code from execution that could not run. Use `execute = FALSE` for code onl
 omitting SAS references still permits execution. Unusable configuration and
 pipeline omissions remain errors.
 
-Start with one, then compare two on representative programs. Equal live-model
-quality and a particular speedup are not established by the offline tests.
+Start with one, then compare two on representative programs. sas2r has not
+measured whether more workers give the same translation quality, or how much
+time they save.
 The [speed FAQ](#will-two-workers-halve-the-run-time-or-four-workers-quarter-it)
 explains why more workers do not give proportional time savings.
 See [parallel details](https://github.com/songyue-chen/sas2r/blob/main/docs/running-migrations.md#parallel-translation-opt-in)
@@ -278,7 +286,7 @@ of speed, cost and coding capability, making them our recommended first choice
 for translation trials. Confirm accuracy on representative study programs with
 the same code review, execution and output checks you would use with a frontier
 model. Use a frontier model when the first choice leaves unresolved translation
-problems. See the current [Gemini model documentation](https://ai.google.dev/gemini-api/docs/latest-model)
+problems. See the current [Gemini model documentation](https://aistudio.google.com/docs/latest-model)
 and [DeepSeek model and pricing information](https://api-docs.deepseek.com/quick_start/pricing/).
 
 For OpenAI, start with **GPT-5.6 Luna**, which is designed for cost-sensitive,
@@ -287,8 +295,8 @@ See the [official Luna model documentation](https://developers.openai.com/api/do
 
 ### Recommended starting settings
 
-These are suggested profiles, not automatic package defaults. Model availability
-and settings were checked on **September 18, 2026**. Use the documented maximum
+These are suggested profiles. Published output limits were checked on
+**November 17, 2026**. Availability depends on your account. Use the documented maximum
 output allowance when your endpoint accepts it and the request fits the context
 window, to give reasoning and complete R code room to finish.
 
@@ -317,16 +325,16 @@ window, to give reasoning and complete R code room to finish.
   `llm.max_output_tokens`. Strict dollar budgets reserve worst-case costs before
   requests; larger ceilings may need more budget, especially with parallel work.
 
-**Claude qualification:** Sonnet 5 replaces the older Sonnet 4.6 recommendation.
-Its 128,000-token maximum is conditional guidance for this package: sas2r currently
-uses non-streaming requests, and very long responses need transport validation.
-Anthropic recommends streaming or batch processing for long requests; increasing
-the token ceiling or timeout does not enable either. See the
+Anthropic lists the Sonnet 5 model used in this example as legacy.
+Its 128,000-token maximum is conditional guidance for this package: sas2r sends
+requests to Anthropic as a stream, which keeps the connection active while the
+model works, but completion of responses near the full allowance has not been
+established. See the
 [Claude profile](https://github.com/songyue-chen/sas2r/blob/main/docs/llm-providers.md#anthropic) before using its full allowance.
 
 Use the [provider guide](https://github.com/songyue-chen/sas2r/blob/main/docs/llm-providers.md) for complete connection profiles,
 model availability checks, output allowances, timeouts and tuning guidance.
-The [full configuration template](inst/examples/_sas2r.example.yml) lists the
+The [full configuration template](https://github.com/songyue-chen/sas2r/blob/main/inst/examples/_sas2r.example.yml) lists the
 available study and model settings. The program folder itself is the `path`
 argument of `sas_preflight()` and `sas_translate()`, not a configuration key.
 Called macro folders are configured through
@@ -407,9 +415,9 @@ labels and presentation, as applicable. See the
 A program waits for its required upstream programs to finish initial translation
 and checks. For example, a summary program waits for the derivation it reads.
 Unrelated programs or macros can use the other available workers. The full
-study run still follows dependency order. Parallel mode retains the existing
-checks, but unchanged live-model quality and speedup have not yet been
-established by a paired study run. See [parallel translation](#parallel-translation-opt-in).
+study run still follows dependency order. Parallel mode keeps the same checks;
+whether it changes translation quality, and how much time it saves, has not
+been measured. See [parallel translation](#parallel-translation-opt-in).
 
 ### Will two workers halve the run time, or four workers quarter it?
 
@@ -431,9 +439,8 @@ run one at a time and 40 minutes can be shared perfectly. Even with no extra
 overhead, two workers would take **40 minutes**, and four **30 minutes**.
 This is an example, not a measured sas2r benchmark. Compare elapsed time and
 output checks on the same representative study before increasing the setting.
-One observed point: a 17-component study took 79 minutes with four workers on
-sas2r 0.5.1 and 59 minutes on 0.5.2 with GPT-5.6 Luna at high reasoning; other
-models and studies differ.
+One observed run: a 17-component study took about an hour with four workers
+and GPT-5.6 Luna at high reasoning; other models and studies differ.
 
 ### What should I do when a run is blocked or a comparison fails?
 
@@ -488,4 +495,4 @@ companion site. Its workflow differs from this R package.
 
 ## License
 
-Apache License 2.0. See [LICENSE.md](https://github.com/songyue-chen/sas2r/blob/main/LICENSE.md).
+Licensed under the Apache License, version 2.0 or later. See the [license text](https://github.com/songyue-chen/sas2r/blob/main/LICENSE.md).

@@ -16,6 +16,36 @@ col_kind <- function(x) {
   class(x)[1]
 }
 
+#' Give a dataset read by haven the column attributes every haven version gave
+#'
+#' haven 2.6.0 and later keep a column's SAS format in a `haven_meta`
+#' attribute and say it with its period (`DATE9.`). Earlier versions kept it
+#' in `format.sas`, without the period. Every SAS file sas2r reads goes
+#' through here, so the code after it sees one form: `format.sas`, and no
+#' `haven_meta`. A dataset read by an earlier haven, and one that was never a
+#' SAS file, come back unchanged. lib_read() does the same for a generated
+#' program, in its own copy because the runtime is a standalone file.
+#'
+#' @param data A data frame as haven or `readRDS()` returned it.
+#' @return `data`, with `haven_meta` removed from it and from its columns.
+#' @noRd
+haven_legacy_attributes <- function(data) {
+  if (!is.data.frame(data)) return(data)
+  for (at in seq_along(data)) {
+    meta <- attr(data[[at]], "haven_meta", exact = TRUE)
+    if (is.null(meta)) next
+    x <- data[[at]]
+    format <- attr(meta, "format", exact = TRUE)
+    attr(x, "haven_meta") <- NULL
+    if (is.character(format) && length(format) == 1L && !is.na(format) && nzchar(format)) {
+      attr(x, "format.sas") <- sub("[.]$", "", format)
+    }
+    data[[at]] <- x
+  }
+  attr(data, "haven_meta") <- NULL
+  data
+}
+
 #' Normalize column values and record changes
 #'
 #' @param x A vector.
@@ -53,6 +83,11 @@ normalize_col <- function(x) {
 #' @return A list with `base`, `comp`, `common`, `only_base`, `only_comp`, and `kind_mismatch`.
 #' @noRd
 align_columns <- function(base, comp) {
+  # A frame the caller read with haven 2.6.0 or later says its SAS formats in
+  # another attribute. Every comparison starts here, on the form all haven
+  # versions share.
+  base <- haven_legacy_attributes(base)
+  comp <- haven_legacy_attributes(comp)
   original_base_names <- names(base); original_comp_names <- names(comp)
   bn <- tolower(names(base))
   cn <- tolower(names(comp))

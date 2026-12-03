@@ -1,87 +1,69 @@
-## Unsubmitted source update: 2026-11-08
+## sas2r 0.6.2
 
-This candidate preserves printing and invalid-argument execution diagnostics for
-repair agents, with subprocess and prompt regressions. It has not been submitted
-to CRAN; the version and submission notes must be finalized for the next release.
+This update follows the published 0.5.8 release. The candidate uses the reviewed
+package implementation and complete development tests at
+`286cbcb38c2faee947cde4bdcfc4a4da6642c580`.
 
-Complete compatible release tests, including the new regression, are pinned at
-`d0300efcb91b5d54d6eb18ff9065b8bc5909ca36` and retained by the permanent tag
-`release-tests-0.5.8-20261108`. Unrelated development features are not backported.
+The update includes the changes needed for haven 2.6.0, published on CRAN on
+2026-12-02: the package reads SAS formats from haven's new metadata attribute.
+The checks run with haven 2.6.0 on every platform except R 4.1.3, where haven
+2.6.0 cannot be installed and haven 2.5.5 is used.
 
-The validation below records the previous accepted release, not this candidate.
-Current candidate validation is recorded in its pull request.
+## Earlier review feedback
 
-## Resubmission: sas2r 0.5.8
+- Routine progress can be silenced. The one new note, for a variable that no
+  input supplies, is a `message()`. No function added since 0.5.8 writes to the
+  console with `cat()` or `print()` outside a print method. Execution failures
+  keep their diagnostics.
+- Runtime state stays local. No function writes to the global workspace.
+  `sas_output_path()` compares the calling environment with `globalenv()` only
+  to stop its search for the output root; it assigns nothing. Each `<<-`
+  updates a variable already initialized in an enclosing local scope, as
+  described in the CRAN Cookbook.
+- Examples use explicit or temporary output directories, and internal helpers
+  have no runnable help examples. All 39 help topics with examples document
+  exported functions.
+- The archive ships a representative offline test suite. Full development
+  tests run separately against the installed package. The previous review
+  requested an overall check time under ten minutes on Windows and Linux.
 
-This revision addresses the manual review about console output and writes to
-the global workspace.
+## Submission archive and checks
 
-- Progress and preflight updates now use `message()`. They remain visible by
-  default and can be silenced with `suppressMessages()`. The existing
-  `sas2r.progress` option still controls progress separately.
-- The executor's error diagnostic uses `message()` instead of `cat()`.
-  Worker stdout/stderr files, structured conditions and saved reports are
-  retained even when the calling migration is silenced.
-- Executor callbacks now update explicitly allocated local environments
-  rather than using `<<-`.
-- Package runtime helpers no longer fall back to a registry in `.GlobalEnv`.
-  Interactive examples load the runtime into a dedicated environment.
-  Standalone generated scripts still use the runtime explicitly loaded into
-  their own execution environment, including direct `Rscript` execution.
-- Replay scripts source code locally and restore the working directory on
-  success or error. Tests no longer source helpers into, assign sentinels to,
-  or remove objects from the test runner's global workspace. An unused global
-  sentinel helper was removed. A new regression seeds a workspace registry
-  only in a disposable subprocess and confirms package calls leave it untouched.
-- Help, the runtime template, the helper reference and the vignette were
-  updated together. Regression tests cover message suppression, retained
-  smoke/bundle error logs, local library changes and replay isolation.
+The submission file is `sas2r_0.6.2.tar.gz` (869,984 bytes). It was built with
+R 4.6.2 on Linux from release commit
+`a2ca1dd6383de76346ed49af757bdc04afd4d9c7`. Its SHA-256 is
+`540c07f8728640ff842d02660c165efc41b6f0c1d8d6f811681881dae9f512d1`.
+The package code, namespace, help and installed files match the development
+commit above, apart from three documentation links (one vignette, two installed
+example files) that point to the release branch instead of the development
+branch. This submission record is excluded from the archive.
 
-Other uses of `<<-` update variables already initialized in enclosing local
-scopes, as described in the CRAN Cookbook; they do not create global bindings.
+Each platform checked the same file with `R CMD check --as-cran` and reported
+zero errors, warnings and NOTEs. Windows and Linux R-devel included incoming
+checks. The Linux release and R-devel jobs checked both PDF and HTML manuals.
 
-The release retains 89 representative test files and all previous corrections
-for unexported examples, temporary file destinations and check timing. Complete
-release regression tests are pinned at
-`44313af07a58d22e69176c08624f7dc0a553c05f` and run against the installed release
-archive. The permanent tag `release-tests-0.5.8-20261021` retains that snapshot
-after its working branch is deleted. Development-only features are not included in this revision.
+| Platform | haven | Overall check | Tests |
+| --- | --- | ---: | ---: |
+| Windows R-devel (r90926) | 2.6.0 | 276 s | 162 s |
+| Windows R release (4.6.2) | 2.6.0 | 179 s | 107 s |
+| Linux R-devel (r91009) | 2.6.0 | 150 s | 95 s |
+| Linux R release (4.6.2) | 2.6.0 | 177 s | 117 s |
+| Linux R 4.1.3 | 2.5.5 | 234 s | 148 s |
+| macOS R release (4.6.2) | 2.6.0 | 216 s | 115 s |
 
-## Current validation
+Times are elapsed seconds and exclude runner and dependency setup. The archive
+contains 103 representative test files. Each platform passed 5,838 assertions
+with 12 source-checkout skips.
 
-The current archive passes `R CMD check --as-cran --no-manual` on macOS with
-R 4.4.0: 0 errors, 0 warnings and two NOTEs (New submission and unable to verify
-current time). All 3,285 shipped assertions pass in 34 seconds locally. Examples and rebuilt
-vignettes pass, with no temporary-directory detritus.
+The complete development suite, pinned to the development commit, ran against
+the installed submission file with haven 2.6.0 and passed 13,496 assertions
+with two environment-dependent skips and no failures or test warnings. The
+offline documentation examples and the synthetic migration acceptance run
+passed against the same installed file. The shipped tests also pass against it
+with the global workspace locked (`lockEnvironment(globalenv())`), with haven
+2.5.5 and with haven 2.6.0.
 
-The unchanged runtime implementation also passed all seven offline migration
-acceptance gates and the complete release regression suite against an installed
-archive: 1,779 cases, 10,788 passing assertions, no failures or test warnings,
-and three documented skips. This final archive additionally includes the
-subprocess workspace regression. All 11 CI checks passed for the tested code in
-release PR #60, including the full installed-package suite, Linux, macOS,
-Windows release and Windows R-devel checks:
-https://github.com/songyue-chen/sas2r/pull/60
+CRAN listed no reverse dependencies, including Suggests and Enhances, on
+December 3, 2026.
 
-The final archive also passed win-builder on 2026-10-21 with R Under development
-(2026-10-20 r90728 ucrt), Windows Server 2022 x64:
-
-- 0 errors, 0 warnings, 1 NOTE: CRAN incoming feasibility, "New submission".
-- Installation: 38 seconds; check: 362 seconds (6 minutes 2 seconds).
-- Tests: 152 seconds; 3,285 assertions passed, 0 failures and 0 test warnings.
-  The 12 skipped checks require the source checkout and are covered separately.
-- Examples, rebuilt vignettes, PDF manual and HTML manual passed.
-
-The reported check time is below the ten-minute limit from the earlier review;
-installation plus check time is 400 seconds (6 minutes 40 seconds).
-
-Windows check log:
-https://win-builder.r-project.org/pw4uQ12NRsnW/00check.log
-
-The tested source archive is `sas2r_0.5.8.tar.gz` (736,131 bytes), built from
-release code commit `8746246b3f626eb17ee19b96a7cca6c6b3d80383`.
-Submission notes are excluded from the archive; this results update does not
-require rebuilding the tested package. Source archive SHA-256:
-`2f7dd8d3b65b60e0ac0774976b82ac3f8950f8ca676fe70a9633a734b19ce417`.
-
-Version 0.5.8 remains a first-submission candidate, not an accepted CRAN release.
+[Platform checks and source archive](https://github.com/songyue-chen/sas2r/actions/runs/47051463992)

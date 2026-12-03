@@ -1,11 +1,15 @@
 # LLM Provider Configuration & Authentication Guide
 
-`sas2r` provides a closed registry of twelve native LLM providers powered by the `ellmer` package. All LLM calls route through named public `ellmer` constructor functions. `sas2r` does not implement direct provider HTTP APIs and does not support a generic `openai_compatible` provider route in this release.
+`sas2r` uses public chat constructors from the installed version of `ellmer` for
+all AI workflows. Set `llm.provider` to the constructor name without `chat_`,
+or use one of the sas2r aliases below. The [ellmer provider index](https://ellmer.tidyverse.org/reference/index.html#chatbots)
+describes the connectors and their authentication requirements.
 
-AI translation requires **ellmer 0.4.2 or newer**; **ellmer 0.5.0 is recommended
-for new installations and required for parallel translation**. Older ellmer
-installations visibly use one workflow. Both versions have offline compatibility
-tests; their request-counting units differ as described below.
+AI translation requires **ellmer 0.4.2 or newer**; **ellmer 0.5.0 or newer is
+required for parallel translation**. With an older ellmer, sas2r translates one
+program at a time. sas2r is checked against the minimum and current ellmer
+releases without a provider account; confirm your own provider and model with
+`sas_llm_probe()`.
 Install or update it with `install.packages("ellmer")`, then restart R.
 References to 0.4.2 below describe the minimum supported connector baseline,
 not a requirement to install that exact version. Startup verification checks
@@ -13,13 +17,13 @@ explicit settings against your installed connector and selected model.
 
 ---
 
-## 1. Closed Provider Registry
+## 1. Provider IDs and Connection Settings
 
-The twelve supported provider IDs and their dispatch contracts:
+sas2r has a profile for each provider in this table. Use its Provider ID as `llm.provider`.
 
 | Provider ID | ellmer Constructor | Auth Modes (`default`) | Required Selectors | Optional Selectors | Credential Environment Variables / Ambient Sources | Model Inventory (`sas_llm_models`) | Acceptance Level |
 |---|---|---|---|---|---|---|---|
-| `openai` | `ellmer::chat_openai` | `ambient`, `api_key` (`api_key`) | *(none)* | `base_url`, `credentials`, `api_key` | `OPENAI_API_KEY` (resolved by `ellmer`, never read by `sas2r`) | Available (`models_openai`) | Offline contract |
+| `openai` | `ellmer::chat_openai` | `ambient`, `api_key` (`api_key`) | *(none)* | `base_url`, `credentials`, `api_key` | `OPENAI_API_KEY` (ellmer uses the key for authentication and sas2r reads it for audit redaction) | Available (`models_openai`) | Offline contract |
 | `anthropic` | `ellmer::chat_anthropic` | `api_key` (`api_key`) | *(none)* | `base_url`, `credentials`, `api_key`, `cache` (`5m`/`1h`/`none`) | `ANTHROPIC_API_KEY` | Available (`models_anthropic`) | Offline contract |
 | `bedrock` | `ellmer::chat_aws_bedrock` | `ambient` (`ambient`) | `region` **xor** `base_url` | `profile`, `cache` (`auto`/`5m`/`1h`/`none`) | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`; AWS SSO / IAM Identity Center / CLI credential chain (`aws sso login --profile <profile>`) | Available only with an explicit `region` and a non-inference-profile model; `inventory_unavailable` for inference profiles or a custom `base_url` | Offline contract + opt-in live smoke |
 | `azure` | `ellmer::chat_azure_openai` | `ambient`, `api_key` (`ambient`) | `endpoint`, `api_version`; plus `api_key` when `auth_mode: api_key` | `credentials` | `AZURE_OPENAI_API_KEY`, `AZURE_CLIENT_SECRET`; Azure CLI / Entra ID / Managed Identity (`az login`) | Unavailable (no `models_*` export; deployment-based) | Offline contract + opt-in live smoke |
@@ -28,7 +32,7 @@ The twelve supported provider IDs and their dispatch contracts:
 | `github` | `ellmer::chat_github` | `api_key` (`api_key`) | *(none)* | `base_url`, `models_base_url`, `credentials`, `api_key` | `GITHUB_PAT` | **Retired upstream.** GitHub Models was retired on 2026-07-30 and `ellmer` >= 0.5.0 makes `chat_github()`/`models_github()` defunct; `sas_llm()` and `sas_llm_models()` refuse the provider with `sas2r_llm_provider_retired` unless `ellmer` < 0.5.0 is installed (there: available by default; a custom chat `base_url` makes it `inventory_unavailable` unless `models_base_url` is also set) | Offline contract (ellmer 0.4.2); retirement refusal verified on current ellmer |
 | `gemini` | `ellmer::chat_google_gemini` | `ambient`, `api_key` (`ambient`) | Under `auth_mode: api_key`, one of `api_key`, `credentials`, or `GOOGLE_API_KEY`/`GEMINI_API_KEY` present in the environment | `base_url`, `credentials`, `api_key` | `GOOGLE_API_KEY`, `GEMINI_API_KEY`, or Google Application Default Credentials (`gcloud auth application-default login`) | Available (`models_google_gemini`) | Offline contract |
 | `vertex` | `ellmer::chat_google_vertex` | `ambient` (`ambient`) | `project_id`, `location` | *(none — `credentials` is declared but always rejected; Vertex uses ADC)* | `GOOGLE_APPLICATION_CREDENTIALS`; Google Application Default Credentials (`gcloud auth application-default login`) | Available (`models_google_vertex`) | Offline contract + opt-in live smoke |
-| `ollama` | `ellmer::chat_ollama` | `none` (`none`) | `base_url` | *(none)* | None consumed. `OLLAMA_API_KEY` is on the redaction allowlist only | Available (`models_ollama`) | Offline argument-shape only |
+| `ollama` | `ellmer::chat_ollama` | `none` (`none`) | `base_url` | *(none)* | `OLLAMA_API_KEY` is optional and resolved by ellmer | Available (`models_ollama`) | Offline contract |
 | `posit` | `ellmer::chat_posit` | `ambient` (`ambient`) | *(none)* | `base_url`, `credentials`, `cache` (`5m`/`1h`/`none`) | None documented. `ellmer` owns the Posit OAuth / device sign-in cache | Available (`models_posit`) | Offline contract |
 | `snowflake` | `ellmer::chat_snowflake` | `ambient` (`ambient`) | *(none)* | `account`, `credentials` | `SNOWFLAKE_TOKEN`, `SNOWFLAKE_PRIVATE_KEY`; Workbench or Connect viewer token. `SNOWFLAKE_ACCOUNT` and `SNOWFLAKE_USER` are identity selectors, not credentials | Unavailable (no `models_*` export) | Offline contract |
 
@@ -36,16 +40,41 @@ Every configuration must also name an explicit `model` or a `tiers` mapping; `sa
 
 ### What the acceptance levels mean
 
-The three levels are not interchangeable. Read them as evidence, not as endorsement.
+- **Offline contract**: sas2r's own checks build the connection and request that
+  ellmer expects, on the minimum and current ellmer releases, without a provider
+  account. They do not show that your account, region, deployment or model
+  accepts the request; run `sas_llm_models()` and `sas_llm_probe()` with your
+  own credentials.
+- **Opt-in live smoke**: the installed package also has a credentialed probe
+  script for Bedrock, Azure or Vertex under
+  `system.file("smoke", package = "sas2r")`. Each needs the corresponding
+  `SAS2R_SMOKE_*` flag and provider settings.
 
-- **Offline argument-shape only** — the arguments `sas2r` builds for the provider are checked against the real `ellmer` constructor's published formals, and both exports are confirmed to be in `ellmer`'s namespace. No constructor call against real `ellmer` is made. Only `ollama` sits here; its constructor is exercised solely against the committed `ellmer` S7 test stub.
-- **Offline contract** — everything above, plus the real `ellmer` constructor is actually invoked with registry-built arguments in `tests/real-ellmer/contract.R`, against a loopback replay server on `127.0.0.1`. Credentialed paths are stopped at an explicit offline boundary before any request is built. This job runs unconditionally in CI on every push and pull request, on both the pinned and current `ellmer`, and consumes no secrets.
-- **Opt-in live smoke** — additionally has a credentialed probe script under `inst/smoke/`, gated behind `SAS2R_SMOKE_BEDROCK`, `SAS2R_SMOKE_AZURE`, or `SAS2R_SMOKE_VERTEX` set to `true` plus that provider's endpoint variables. These scripts are never run by CI; the test suite asserts only that they refuse to run without the gate. The other nine providers have no live path in this repository.
+### Other ellmer connectors
 
-No test in this package contacts a provider, starts an OAuth flow, invokes a CLI, or reads a developer credential file.
+The installed ellmer release determines which connectors and connection selectors
+are available. These connectors are available with the supported ellmer baseline.
 
-> [!IMPORTANT]
-> `provider: openai_compatible` and arbitrary constructor names are rejected. Configuration must name one of the twelve validated provider IDs listed above.
+| ellmer connector ID | Connection settings |
+|---|---|
+| `cloudflare` | `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_KEY`. An explicit `account` requires ellmer 0.5.1 or newer. |
+| `groq` | `GROQ_API_KEY`, optional `base_url`. |
+| `huggingface` | `HUGGINGFACE_API_KEY`. |
+| `lmstudio` | Optional `base_url` or `LMSTUDIO_BASE_URL`, defaulting to `http://localhost:1234`. Set `LMSTUDIO_API_KEY` if the server requires it. |
+| `mistral` | `MISTRAL_API_KEY`. |
+| `openai_compatible` | Required `base_url`, `OPENAI_API_KEY` or a key specific to the endpoint, or `auth_mode: none` for an unauthenticated server. |
+| `openrouter` | `OPENROUTER_API_KEY`. |
+| `perplexity` | `PERPLEXITY_API_KEY`, optional `base_url`. |
+| `portkey` | `PORTKEY_API_KEY`, optional `base_url`; use the model identifier configured for your gateway. |
+| `vllm` | Required `base_url` (server root or URL ending in `/v1`) and `VLLM_API_KEY`. |
+
+Ellmer resolves environment credentials. Connectors that expose `api_key` or
+`credentials` also accept those fields through an R configuration list.
+`sas_llm_models()` uses a matching public inventory function when it can query
+the configured endpoint and identity. OpenRouter's public catalog is available
+with ellmer 0.5.1 or newer. It reports `inventory_unavailable` when
+the installed ellmer version has no matching inventory or the inventory cannot
+accept the selected endpoint or credential callback.
 
 ---
 
@@ -56,14 +85,12 @@ translation/review/repair checks. Frontier models remain available for programs
 where the first model leaves material source-based findings. This is a practical
 starting strategy, not a guarantee that any model is sufficient for every study.
 For OpenAI users, start with GPT-5.6 Luna using the profile below.
-The complete provider profiles below are the shared reference for the README
-and migration guides.
 Copy one complete `llm:` block; the model must be available to your account.
 
 ### Recommended starting settings
 
 These are suggested YAML profiles, not automatic provider-specific package
-defaults. Settings/model documentation checked **September 18, 2026**. Startup
+defaults. Published output limits checked **November 17, 2026**. Startup
 verifies explicit parameters against the installed connector and selected model.
 For full-program translation, use the documented maximum output allowance when
 the endpoint accepts it and input plus output fit the context window. This gives
@@ -85,8 +112,8 @@ model can emit its full ceiling before they expire. The package's unset timeout
 default remains 300 seconds. A timeout is per HTTP attempt, not an inactivity
 timer or a whole-translation deadline.
 
-**Claude's full allowance is conditional:** the current sas2r/ellmer route is
-non-streaming. The settings probe can verify parameter acceptance, but cannot
+**Claude's full allowance is conditional:** sas2r streams its requests to
+Anthropic, but the settings probe can only verify parameter acceptance. It cannot
 establish reliable completion of very long responses. Read the
 [Anthropic profile](#anthropic) before relying on its 128,000-token allowance.
 
@@ -111,11 +138,12 @@ there is no universal safe provider concurrency number. This setting counts whol
 translation workflows, not translator/reviewer/fixer roles. Local execution and
 repair remain serial. No CPU-count clamp is applied.
 
-The adapter retains native conversation history, including DeepSeek reasoning
-content and Gemini thought signatures, through tool gathering and finalization.
-Offline replay tests cover multiple tool batches and concurrent workers on
-ellmer 0.5.0; ellmer 0.4.2 retains its serial native loop. These tests establish
-transport behavior, not study-level translation quality or live speedup.
+sas2r keeps each provider's own conversation history, including DeepSeek
+reasoning content and Gemini thought signatures, across tool use and the final
+answer. sas2r's own checks of parallel translation use no real provider or
+study, so they show nothing about translation quality or time saved on yours:
+compare a run at `max_parallel_translations = 1` with one at `2` on the same
+programs.
 
 On ellmer 0.5.0+, `usage_limits.max_calls` counts each request admitted within a
 tool conversation and each finalization request, in either mode. This can reach
@@ -160,8 +188,8 @@ provider charges; concurrent requests share that same available budget.
 Use run-level call, tool, time and dollar limits separately. An unknown monetary
 cost is not zero cost or proof that a dollar ceiling can be enforced.
 
-Sources: [Gemini model/settings](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash),
-[Gemini quotas](https://ai.google.dev/gemini-api/docs/rate-limits),
+Sources: [Gemini model/settings](https://aistudio.google.com/docs/models/gemini-3.8-flash),
+[Gemini quotas](https://aistudio.google.com/docs/rate-limits),
 [DeepSeek request parameters](https://api-docs.deepseek.com/api/create-chat-completion/),
 [DeepSeek thinking](https://api-docs.deepseek.com/guides/thinking_mode/),
 [OpenAI Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna), and
@@ -181,7 +209,7 @@ the model's default is `medium`. The profile uses its **128,000-token** maximum
 output allowance to leave room for reasoning and complete code.
 The **900-second** timeout is our per-request recommendation. Verify translation
 quality on representative programs with the same review and output checks.
-Facts checked September 18, 2026 against the
+Model specifications checked November 17, 2026 against the
 [official Luna model documentation](https://developers.openai.com/api/docs/models/gpt-5.6-luna).
 
 ```bash
@@ -203,21 +231,24 @@ llm:
 
 ### Anthropic
 
-Use **Claude Sonnet 5** (`claude-sonnet-5`) for new direct Claude API evaluations.
-Sonnet 4.6 remains available as a legacy model. Sonnet 5 supports **128,000**
+This profile uses **Claude Sonnet 5** (`claude-sonnet-5`), which Anthropic lists
+as a legacy model. Sonnet 5 supports **128,000**
 output tokens, including thinking; adaptive thinking is on by default and
 `high` effort is supported. Keep sampling parameters unset and use adaptive
 thinking, since manual extended-thinking budgets are rejected. See the
 [model overview](https://platform.claude.com/docs/en/models/sonnet-5/overview)
-and [migration guide](https://platform.claude.com/docs/en/models/sonnet-5/migration-guide).
+and [migration guide for Sonnet 5.5](https://platform.claude.com/docs/en/models/sonnet-5-5/migration-guide).
 
-**Before relying on the full allowance:** sas2r uses non-streaming ellmer calls.
-Anthropic recommends streaming or batch processing for long requests, especially
-beyond ten minutes. The profile below requests the model maximum, but reliable
-very-long-response completion has not been established on this route. Validate
-representative requests before study use; if they need sustained long output,
-use a validated streaming/batch integration or another validated provider route.
-Changing YAML limits does not add streaming support. The separate **300K batch
+**Before relying on the full allowance:** sas2r sends requests to Anthropic as a
+stream, as Anthropic recommends for long requests. A request sent whole carries
+nothing while the model works, and some networks close a connection that stays
+silent; a streamed request carries the provider's keep-alive events instead. A
+request for native structured output (`capabilities.structured_output: native`)
+is the exception and is still sent whole. The profile below uses `fallback`, so
+all of its requests are streamed. `timeout_seconds` still bounds each request
+from start to finish. The profile requests the model maximum, but completion of
+responses near that size has not been established on this route, so validate
+representative requests before study use. The separate **300K batch
 beta** is not this package's Messages API ceiling. See
 [Anthropic's long-request guidance](https://platform.claude.com/docs/en/api/errors#long-requests).
 
@@ -456,6 +487,24 @@ llm:
 
 ---
 
+### Other ellmer connectors
+
+For a local OpenAI-compatible server, set its URL and a model served by that
+endpoint. Choose a model with tool calling for translation, review and repair.
+Use `fallback` for a model that can return JSON as text, or `native` if the
+connector and model both support schema-constrained responses.
+
+```yaml
+llm:
+  provider: openai_compatible
+  base_url: http://localhost:8000/v1
+  auth_mode: none
+  model: your-served-model
+  capabilities:
+    tool_calling: native
+    structured_output: fallback
+```
+
 ## 3. Pre-Flight Verification (`sas_llm_models` and `sas_llm_probe`)
 
 Validate your provider configuration and connectivity before initiating translations:
@@ -480,7 +529,7 @@ print(probe)
 
 ### Inventory vs. Probe Semantics
 - **`sas_llm_models()`**: Queries the provider inventory endpoint where supported. An `inventory_unavailable` status indicates the provider does not expose an inventory endpoint (e.g. Azure, Databricks, Snowflake) or uses custom inference profiles; it does **not** indicate an empty model list.
-- **`sas_llm_probe()`**: Tests authentication, endpoint reachability, structured output, and forwarding of explicitly configured parameters. It uses the configured output ceiling, or 2048 tokens when effort is configured, otherwise 32. A standalone ping does not perform the startup negative control or populate its cache. The ping carries no tools, so it does **not** exercise tool calling; a model that answers the probe may still lack tool support, which surfaces at the first tool-using phase. The attempt is ledgered only when you pass a `usage_budget` carrying a `ledger_path`, as a translation run does through its shared budget. Probe never launches interactive browser logins in automated CI.
+- **`sas_llm_probe()`**: Tests authentication, endpoint reachability, structured output, and forwarding of explicitly configured parameters. It uses the configured output ceiling, or 2048 tokens when effort is configured, otherwise 32. A standalone ping does not perform the startup negative control or populate its cache. The ping carries no tools, so it does **not** exercise tool calling; a model that answers the probe may still lack tool support, which surfaces at the first tool-using phase. The attempt is ledgered only when you pass a `usage_budget` carrying a `ledger_path`, as a translation run does through its shared budget. The probe may invoke provider-managed authentication, including device login.
 
 ---
 
@@ -582,7 +631,7 @@ also checked on installed ellmer 0.5.0 on September 18, 2026:
 
 Sources for model behavior:
 [OpenAI Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna),
-[Gemini thinking](https://ai.google.dev/gemini-api/docs/generate-content/thinking),
+[Gemini thinking](https://aistudio.google.com/docs/thinking?generate-content=true),
 [Claude thinking](https://platform.claude.com/docs/en/build-with-claude/thinking-steering-and-cost),
 [DeepSeek thinking](https://api-docs.deepseek.com/guides/thinking_mode/).
 Use reasoning-capable models in every active `tiers` entry: declarations are
@@ -592,7 +641,7 @@ SAS-to-R equivalence. Defaults can change, and a withheld effort setting does no
 ### Automatic startup settings verification
 
 `sas_translate()` checks each active agent's explicitly configured parameters
-before starting agent work. The same check also protects standalone agent calls.
+before starting agent work.
 Set the desired level and output allowance; sas2r applies verified capabilities
 in memory without rewriting `_sas2r.yml`:
 
@@ -606,19 +655,21 @@ This fragment belongs inside a complete provider profile above. Keep the
 `structured_output` and `tool_calling` declarations: the settings probe is a
 structured ping with no tools, so it does not discover tool support.
 
-- **Unknown reasoning support:** send an invalid effort level, require a provider
-  rejection identifying that setting, then test the exact requested level. An
-  endpoint accepting the invalid level may be ignoring the field; stop with
-  support still unknown. An independently verified `supported` override skips
-  this negative control, but still requires the positive settings ping.
-- **Known unsupported:** stop before transport when the user requests the setting.
-  An ellmer warning that a required parameter is being ignored also stops the run.
-- **Accepted settings:** continue with those values. Required settings are never
-  removed during the optional-parameter retry. Rejection later in translation
-  also stops the run.
-- **Timeout, authentication failure, truncation, or exhausted probe budget:** do
-  not infer unsupported capability or cache a success. Transient failures use
-  the existing bounded probe retry policy; unresolved checks stop the run.
+- **Unknown reasoning support:** sas2r sends an invalid effort level, requires a
+  provider rejection identifying that setting, then tests the exact requested
+  level. An endpoint accepting the invalid level may be ignoring the field, so
+  the run stops with support still unknown. An independently verified
+  `supported` override skips this negative control, but still requires the
+  positive settings ping.
+- **Known unsupported:** the run stops before anything is sent when you request
+  the setting. An ellmer warning that a required parameter is being ignored also
+  stops the run.
+- **Accepted settings:** the run continues with those values. Required settings
+  are never removed during the optional-parameter retry. Rejection later in
+  translation also stops the run.
+- **Timeout, authentication failure, truncation, or exhausted probe budget:**
+  sas2r does not infer unsupported capability or cache a success. Transient
+  failures are retried a limited number of times; unresolved checks stop the run.
 
 A fresh adapter probes once per distinct active model/settings profile. Successful
 checks are cached only in that adapter session, keyed by endpoint, model, API and
@@ -644,8 +695,7 @@ reasoning default because that connector cannot forward an explicit effort.
 Upgrading to ellmer 0.5.0 does not remove that DeepSeek limitation: its
 [versioned parameter mapping](https://github.com/tidyverse/ellmer/blob/v0.5.0/R/provider-deepseek.R#L69-L83)
 includes `max_tokens` but omits `reasoning_effort`. The startup check therefore
-remains necessary on both versions; upgrading the connector alone does not
-repair sas2r's earlier omission of unconfirmed settings.
+applies on both versions.
 
 Token summaries distinguish known total input/output usage from cached and
 reasoning categories. Reasoning is already included in total output where the
@@ -662,6 +712,14 @@ transport attempts beneath sas2r retries and can multiply elapsed time and spend
 Values above 1 require `max_parallel_translations = 1`; incompatible
 effective settings raise a startup configuration error.
 
+A request can also be ended from outside before its timeout: a proxy, VPN or
+firewall that closes a connection after a fixed time, or a time limit at the
+provider. These failures are recorded as `sas2r_llm_transport_error`. When
+several of them end at the same elapsed time, the run summary says so under
+"Requests cut short", with the elapsed time and the configured limit. Requests
+to Anthropic are streamed and are less exposed; requests to other providers are
+sent whole.
+
 ```yaml
 llm:
   timeout_seconds: 900     # per HTTP request, not per run
@@ -676,7 +734,7 @@ both can multiply attempts and spending.
 ### Other behaviour
 
 - If a provider rejects structured JSON output natively, `sas2r` seamlessly falls back to schema-guided repair prompts.
-- All credential values, tokens, and authorization headers are redacted from console output, logs, and `_sas2r.lock`.
+- All credential values, tokens, and authorization headers are redacted from console output, logs, and the usage ledger.
 
 ---
 
