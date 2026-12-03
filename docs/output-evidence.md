@@ -253,7 +253,7 @@ Model settings, usage and saved comparison evidence can be inspected locally; th
 ## 6. Regulatory Review & Validation Disclaimer
 
 > [!WARNING]
-> **THIS IS NOT PARITY**: Output comparison reports evaluate equivalence against supplied reference files under specified tolerances. Successful comparison does not replace required clinical programming double-programming or regulatory validation procedures.
+> **THIS IS NOT PARITY**: Output comparison reports evaluate equivalence against supplied reference files under specified tolerances. Successful comparison does not replace the double programming that your statistical programming process requires, or regulatory validation procedures.
 
 For required metadata and structure checks in a migration, see
 [clinical QC profiles and preflight](clinical-qc-preflight.md).

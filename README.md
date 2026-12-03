@@ -1,4 +1,4 @@
-# sas2r: SAS to R for clinical programming
+# sas2r: SAS to R for statistical programming
 
 **sas2r** helps statistical programmers and biostatisticians translate SAS
 programs for SDTM, ADaM, tables, listings and figures into R. It combines
