@@ -162,5 +162,5 @@ read_evidence_dataset <- function(path, format, limits = output_evidence_limits(
     cli::cli_abort("candidate is not a rectangular dataset",
                    class = "sas2r_evidence_shape_error")
   }
-  enforce_evidence_shape(value, limits)
+  enforce_evidence_shape(haven_legacy_attributes(value), limits)
 }

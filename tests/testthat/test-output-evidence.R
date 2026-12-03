@@ -19,11 +19,15 @@ test_that("read_evidence_dataset reads rds and xpt datasets", {
   expect_identical(dim(loaded), c(5L, 2L))
 
   xpt <- file.path(dir, "adsl.xpt")
-  haven::write_xpt(data.frame(id = 1:3, score = c(10.5, 20.0, 30.5)), xpt)
+  haven::write_xpt(data.frame(id = 1:3, score = c(10.5, 20.0, 30.5),
+                              rate = structure(c(1, 2, 3), format.sas = "8.2")), xpt)
   loaded <- sas2r:::read_evidence_dataset(xpt, "xpt")
   expect_s3_class(loaded, "data.frame")
   expect_equal(nrow(loaded), 3L)
   expect_equal(loaded$score, c(10.5, 20.0, 30.5))
+  # The format is in `format.sas` whichever haven read the file.
+  expect_identical(attr(loaded$rate, "format.sas"), "8.2")
+  expect_null(attr(loaded$rate, "haven_meta"))
 
   expect_error(sas2r:::read_evidence_dataset(rds, "csv"),
                class = "sas2r_evidence_format_error")

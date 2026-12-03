@@ -366,3 +366,21 @@ test_that("compare_datasets_aligned pairs rows by inferred identity, not positio
   # Configured keys that exist in neither frame refuse loudly.
   expect_error(compare_datasets_aligned(b, cm, keys = "nope"))
 })
+
+test_that("a SAS format difference is reported whichever haven read the files", {
+  # haven before 2.6.0 says a column's format in `format.sas`; 2.6.0 and later
+  # say it in an attribute of their own. A caller's frames, read with either,
+  # are compared on the format.
+  dir <- withr::local_tempdir()
+  read_back <- function(name, format) {
+    path <- file.path(dir, paste0(name, ".xpt"))
+    haven::write_xpt(data.frame(ID = c(1, 2), X = structure(c(1.5, 2.5), format.sas = format)),
+                     path, name = "T")
+    haven::read_xpt(path)
+  }
+  same <- compare_datasets(read_back("a", "8.2"), read_back("b", "8.2"), keys = "ID")
+  expect_false(any(same$cosmetic$kind == "attr:format.sas"))
+  differs <- compare_datasets(read_back("c", "8.2"), read_back("d", "COMMA10.2"), keys = "ID")
+  expect_identical(differs$cosmetic$var[differs$cosmetic$kind == "attr:format.sas"], "x")
+  expect_true(passed(differs))
+})
