@@ -67,7 +67,6 @@ succeeds, look under `result$outputs_dir` for
 01, 03 and 05, and 0 for 02 and 04. Rows should be sorted by `TRTP`, then `AVISITN`.
 The PDF should show the resulting table, not a plot.
 
-The package's regression test supplies a fixed translator and reviewer and checks
-these synthetic data plus PDF content when PDF text extraction is available.
-That exercises the workflow; it does not establish live-model quality or
-independent SAS equivalence. No SAS reference output is bundled with this demo.
+No SAS reference output is bundled with this demo, so a run does not establish
+SAS equivalence, and the result depends on the model you configure. Check the
+values listed above in your own run.

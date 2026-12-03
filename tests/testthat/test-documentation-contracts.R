@@ -309,7 +309,7 @@ test_that("output evidence guide covers seven concrete use cases and privacy bou
     end <- if (length(nxt)) nxt[1] - 1L else length(lines)
     block <- paste(lines[i:end], collapse = "\n")
     expect_match(block, "**Inputs**", fixed = TRUE)
-    expect_match(block, "**Internal Work**", fixed = TRUE)
+    expect_match(block, "**What sas2r does**", fixed = TRUE)
     expect_match(block, "**Observable Outputs**", fixed = TRUE)
   }
 

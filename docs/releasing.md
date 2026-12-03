@@ -18,7 +18,12 @@ absence from the CRAN archive does not make them optional release checks.
    Preserve release-only CI and test settings. Include representative tests for
    each feature and the source-faithful repair checks. Align DESCRIPTION, NEWS,
    help, installation instructions and guide links with the candidate version.
-   Label the candidate and identify the version currently published on CRAN.
+   Guide links in `README.md`, the vignettes and `inst/examples/` point to
+   `blob/develop/` on `develop` and to `blob/main/` on the release branch, so
+   replace that prefix in those files; every linked file must already exist on
+   `main`, or the link check fails before the merge. State the version the
+   README describes. Keep branch roles, test and release notes out of the
+   README: it ships with the package and is written for its users.
 3. Set `.github/development-test-ref` on the release branch to the full commit ID
    from step 1. Keep that file absent on `develop`, where CI tests its own current
    sources. The fixed ID prevents future development tests from being run against
@@ -44,8 +49,11 @@ absence from the CRAN archive does not make them optional release checks.
    submission changes to `main`. Verify that the package contents match the
    tested candidate. Submit that tested R source archive through the CRAN form
    and retain its source commit, SHA-256 and check logs.
-7. After CRAN publishes the update, tag the accepted source commit and update
-   the release status in the documentation on both branches.
+7. After CRAN publishes the update, tag the accepted source commit as
+   `v<version>` and publish a GitHub release on that tag, titled
+   `sas2r <version>`, with that version's `NEWS.md` section as its notes:
+   `gh release create v<version> --verify-tag --title "sas2r <version>" --notes-file <section>`.
+   Confirm first that the files CRAN distributes equal the tagged commit.
 
 Release-only test reductions and `.github/development-test-ref` must not be merged
 back into `develop`. Bring shared documentation and CI improvements across

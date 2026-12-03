@@ -88,9 +88,7 @@ The runtime follows the sas2r version, and every vendored copy states the
 version that generated it. Existing helper contracts are stable, but
 correctness fixes may change erroneous results. A helper is retired only after a
 replacement ships and the old name has warned for at least one minor
-version. Tests hold the source files, the vendored template, the help
-pages, and the lint allowlist in sync. A separate \code{sas2r.runtime} package
-is a future option when usage justifies it.
+version.
 }
 
 \seealso{

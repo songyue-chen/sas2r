@@ -177,10 +177,10 @@ cosmetic in the ordinary comparator unless its policy says otherwise. Named
 profiles are explicit study contracts, not built-in claims of ADaM or SDTM
 compliance. Passing them alone does not produce reference-validated evidence.
 
-CI runs the marked offline R and configuration examples directly from these
-documents using `Rscript tools/run-doc-examples.R --installed`. Study-dependent
-saved-output examples use synthetic fixtures; provider and installation examples
-are parsed but are not advertised as offline execution tests.
+The R and configuration examples in these guides that need no provider are run
+as written when the package is checked; those that depend on saved study
+outputs use synthetic data. Provider and installation examples are checked for
+syntax only, so run them with your own account.
 
 With a source path, an explicit R configuration list supplies the complete
 configuration; it does not inherit a discovered model provider. With a reused
@@ -216,8 +216,7 @@ All output assessment records carry a `reason` in JSON and Markdown. Unavailable
 checks are labeled as not evaluated, separately from failures. `output-contracts.json`
 is always an array of target records, including for zero or one target, and
 preserves the configured numeric precision. Matching checkpoints reuse completed
-revisions; the parallel checkpoint format also imports compatible version-8
-checkpoints. Incompatible checkpoints regenerate, and resume reports the reason
+revisions. Incompatible checkpoints regenerate, and resume reports the reason
 before new provider calls. See the [resume contract](migration-evidence.md#coverage-limits-and-reuse)
 for retained reviews, smoke results and repair allowances.
 
