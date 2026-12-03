@@ -207,6 +207,7 @@ assess_dataset_target <- function(contract, attempt, comparison_rules = list(), 
       ),
       error = function(e) NULL
     )
+    cand_data <- haven_legacy_attributes(cand_data)
 
     if (is.null(cand_data) || !inherits(cand_data, "data.frame")) {
       checks$candidate_readable <- list(
@@ -269,6 +270,7 @@ assess_dataset_target <- function(contract, attempt, comparison_rules = list(), 
         ),
         error = function(e) NULL
       )
+      ref_data <- haven_legacy_attributes(ref_data)
 
       if (is.null(ref_data) || !inherits(ref_data, "data.frame")) {
         checks$reference_readable <- list(

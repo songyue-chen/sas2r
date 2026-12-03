@@ -43,10 +43,21 @@ date_runtime <- function(write = "rds", dir = NULL, dates = list(), envir = pare
 dated <- c(adt = "yymmdd10.")
 
 test_that("the date formats are exactly the ones haven reads back as a date", {
+  # Which formats haven reads back as a date depends on its version: 2.6.0 and
+  # later read every SAS date format as one. The lists here follow the
+  # installed haven, and this test holds them to it, whichever is installed.
+  recent <- haven_reads_all_sas_dates()
+  expect_identical(recent, utils::packageVersion("haven") >= "2.6.0")
   formats <- c("DATE", "DATE9", "DATE11", "YYMMDD10", "YYMMDDD10", "YYMMDDN8", "YYMMDDS10",
     "MMDDYY10", "MMDDYYS10", "DDMMYY10", "DDMMYYP10", "E8601DA", "E8601DA10", "B8601DA8",
     "IS8601DA10", "WEEKDATE29", "WEEKDATX", "DATETIME20", "E8601DT", "TIME8", "MONYY7",
-    "YYQ6", "YYMM", "WORDDATE18", "JULIAN7", "NLDATE", "YEAR4", "BEST12")
+    "YYQ6", "YYMM", "WORDDATE18", "JULIAN7", "NLDATE", "YEAR4", "BEST12",
+    "DTDATE9", "MDYAMPM", "NLDATM", "TOD8", "HHMM", "MMYY", "YYMON7", "QTR", "DAY2",
+    "MONTH", "MONNAME", "DOWNAME", "JULDAY3", "WEEKDAY", "WORDDATX", "NENGO",
+    "DAYSV", "MONFMT", "YESNO", "COMMA10")
+  # A name that only starts like a date format. haven 2.6.0 reads these as
+  # dates too; an earlier haven read some, which the earlier list leaves out.
+  if (recent) formats <- c(formats, "DATEX", "YYFMT", "NLDATEMD", "MONX", "YEARX", "DTFMT")
   columns <- paste0("v", seq_along(formats))
   df <- as.data.frame(stats::setNames(
     lapply(formats, function(f) structure(c(19000, 0), format.sas = f)), columns))
@@ -59,9 +70,10 @@ test_that("the date formats are exactly the ones haven reads back as a date", {
   expect_identical(sas_date_format_name("yymmdd10."), "YYMMDD10")
   expect_identical(sas_date_format_name("date9.2"), NA_character_)
   expect_identical(sas_date_format_name("$char10."), NA_character_)
-  # DATEAMPM is a datetime format in SAS; haven reads it as a date. It stays a
-  # number here, so such a column is reported as a type difference.
+  # DATEAMPM is a datetime format in SAS. haven before 2.6.0 reads it as a
+  # date. It stays a number here with every haven.
   expect_identical(sas_date_format_name("dateampm."), NA_character_)
+  expect_identical(sas_date_format_name("datetime20."), NA_character_)
 
   # lib_write() carries its own copy of the list, because the runtime is a
   # standalone file. It stores as a date exactly the formats above.
@@ -77,6 +89,23 @@ test_that("the date formats are exactly the ones haven reads back as a date", {
   expect_identical(declared_date_format_name("8.2"), NA_character_)
   expect_identical(declared_date_format_name("datetime20."), NA_character_)
   expect_identical(declared_date_format_name(NA_character_), NA_character_)
+})
+
+test_that("each haven version has its own list of date formats", {
+  # Both lists, whichever haven is installed. Every format of the earlier list
+  # is in the later one, so upgrading haven never stops a column being stored
+  # as a date.
+  early <- c("DATE", "DATE9", "WEEKDATE29", "YYMMDD10", "YYMMDDN8", "MMDDYYS10", "DDMMYYP10",
+             "E8601DA10", "B8601DA8", "IS8601DA10")
+  later <- c("MONYY7", "YYQ6", "YYMM", "MMYY", "YYMON7", "WORDDATE18", "WORDDATX", "JULIAN7",
+             "JULDAY3", "NLDATE", "YEAR4", "QTR", "DAY2", "MONTH", "MONNAME", "DOWNAME",
+             "WEEKDATX", "WEEKDAY", "WEEKU", "NENGO")
+  never <- c("DATETIME20", "DATEAMPM", "DTDATE9", "E8601DT", "MDYAMPM", "NLDATM", "TIME8",
+             "TOD8", "HHMM", "BEST12", "COMMA10", "DAYSV", "MONFMT", "YESNO", "$CHAR10", "")
+  expect_true(all(is_sas_date_format(early, recent = FALSE)))
+  expect_false(any(is_sas_date_format(c(later, never), recent = FALSE)))
+  expect_true(all(is_sas_date_format(c(early, later), recent = TRUE)))
+  expect_false(any(is_sas_date_format(never, recent = TRUE)))
 })
 
 test_that("a FORMAT or ATTRIB statement is read exactly or not at all", {
@@ -217,10 +246,55 @@ test_that("an XPT output carries the date once, with the declared SAS format", {
   rt <- date_runtime(write = "xpt")
   df <- data.frame(USUBJID = c("S1", "S2", "S3"), ADT = sas_day(c("1959-12-31", "2024-02-29", NA)))
   rt$h$lib_write(df, "adam", "adv", formats = dated)
-  stored <- haven::read_xpt(rt$file)
+  # haven says the format in `format.sas` before 2.6.0 and in its own
+  # attribute, with a period, from 2.6.0 on. The package reads either as one.
+  stored <- haven_legacy_attributes(haven::read_xpt(rt$file))
   expect_identical(format(stored$ADT), c("1959-12-31", "2024-02-29", NA))
   expect_identical(attr(stored$ADT, "format.sas"), "YYMMDD10")
   expect_identical(rt$h$lib_read("adam", "adv")$ADT, df$ADT)
+})
+
+test_that("a dataset read from a SAS file has the same attributes with every haven", {
+  # A program reads a SAS file and writes what it read. Nothing haven-specific
+  # travels into the stored dataset, and the format is where it always was.
+  rt <- date_runtime(write = "xpt")
+  source <- data.frame(ID = c(1, 2), VISITDT = structure(c(23000, NA), format.sas = "DATE9"),
+                       SCORE = structure(c(1.25, 2.5), format.sas = "8.2", label = "Score"),
+                       NAME = c("a", "bb"))
+  haven::write_xpt(source, file.path(rt$dir, "source.xpt"), name = "SOURCE")
+  read <- rt$h$lib_read("adam", "source")
+  for (column in names(read)) expect_null(attr(read[[column]], "haven_meta"), info = column)
+  expect_null(attr(read, "haven_meta"))
+  expect_s3_class(read$VISITDT, "Date")
+  expect_identical(attr(read$VISITDT, "format.sas"), "DATE9")
+  expect_identical(attr(read$SCORE, "format.sas"), "8.2")
+  expect_identical(attr(read$SCORE, "label"), "Score")
+  expect_identical(attributes(read$ID), NULL)
+  expect_identical(attributes(read$NAME), NULL)
+  # The package's own readers give the same columns.
+  expect_identical(lapply(haven_legacy_attributes(haven::read_xpt(file.path(rt$dir, "source.xpt"))), attributes),
+                   lapply(unclass(read)[names(read)], attributes))
+  # Written again as RDS, the stored dataset holds data, labels and formats.
+  rds <- date_runtime(write = "rds")
+  rds$h$lib_write(read, "adam", "adv")
+  kept <- unique(unlist(lapply(readRDS(rds$file), function(x) names(attributes(x)))))
+  expect_setequal(kept, c("class", "format.sas", "label"))
+  # A dataset that was never read by haven comes back as it is.
+  plain <- data.frame(a = 1:2, b = c("x", "y"))
+  expect_identical(haven_legacy_attributes(plain), plain)
+  expect_identical(haven_legacy_attributes(NULL), NULL)
+  # The newer form, made by hand, so this holds with an earlier haven too.
+  made <- data.frame(d = 1:2, n = c(1, 2), k = c(3, 4))
+  attr(made$d, "haven_meta") <- structure(list(), format = "YYMMDD10.")
+  attr(made$n, "haven_meta") <- structure(list(), format = "8.2")
+  attr(made$k, "haven_meta") <- structure(list(), format = NULL)
+  attr(made, "haven_meta") <- structure(list(), table = "MADE")
+  fixed <- haven_legacy_attributes(made)
+  expect_identical(attr(fixed$d, "format.sas"), "YYMMDD10")
+  expect_identical(attr(fixed$n, "format.sas"), "8.2")
+  expect_identical(attributes(fixed$k), NULL)
+  expect_null(attr(fixed, "haven_meta"))
+  expect_null(attr(fixed$d, "haven_meta"))
 })
 
 test_that("a stored date is compared by calendar value against the reference", {

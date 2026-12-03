@@ -2,7 +2,12 @@
 
 This update follows the published 0.5.8 release. The candidate uses the reviewed
 package implementation and complete development tests at
-`9db168fb1ad0c2a38c8bb12da93c473a0e595374`.
+`286cbcb38c2faee947cde4bdcfc4a4da6642c580`.
+
+The update includes the changes needed for haven 2.6.0, published on CRAN on
+2026-12-02: the package reads SAS formats from haven's new metadata attribute.
+The checks run with haven 2.6.0 on every platform except R 4.1.3, where haven
+2.6.0 cannot be installed and haven 2.5.5 is used.
 
 ## Earlier review feedback
 

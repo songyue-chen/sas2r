@@ -16,6 +16,11 @@
   package. Optional AI bug triage (`migration.bug_reports: true`) names the
   package step it suspects, and `sas_bug_report()` writes an issue draft from
   what the run recorded.
+- **haven 2.6.0.** Works with haven 2.6.0, which keeps SAS formats in a new
+  attribute and reads every SAS date format as a date. Format checks, format
+  comparisons and the datasets a program writes do not depend on the haven
+  version, and a column given a date format is stored as a date for every
+  format the installed haven reads as one.
 - **Bug fixes.** More reliable handling of program order, translation repairs
   and run results.
 - A configuration file that sets `verification` is now rejected, with a message

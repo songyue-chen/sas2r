@@ -311,7 +311,7 @@ read_assessed_dataset <- function(path) {
   data <- tryCatch(switch(tolower(tools::file_ext(path)),
     rds = readRDS(path), xpt = haven::read_xpt(path), sas7bdat = haven::read_sas(path), NULL),
     error = function(e) NULL)
-  if (inherits(data, "data.frame")) data
+  if (inherits(data, "data.frame")) haven_legacy_attributes(data)
 }
 
 # The number SAS itself stores for a value of this R class, with the name of
