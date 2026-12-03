@@ -683,7 +683,7 @@ lib_write <- function(df, libref, member, formats = NULL, ...) {
   dates <- character()
   if (length(formats)) {
     declared <- toupper(sub("[.][0-9]*$", "", trimws(formats)))
-    recent <- tryCatch(package_version(getNamespaceVersion("haven")) >= "2.6.0", error = function(e) FALSE)
+    recent <- tryCatch(package_version(getNamespaceVersion("haven")[[1L]]) >= "2.6.0", error = function(e) FALSE)
     is_date <- if (isTRUE(recent)) grepl(paste0(
       "^(?!DATETIME|DATEAMPM)(?:DATE|NLDATE|DOWNAME|IS8601DA|B8601DA|E8601DA|MMDDYY|DDMMYY|YYMMDD|",
       "MMYY|YYMM|YY|WORDDAT|NENGO|JULIAN|JULDAY|PDJULG|PDJULI|",

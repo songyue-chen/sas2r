@@ -42,9 +42,10 @@ SAS_DATE_FORMAT_PATTERN_HAVEN_2_6 <- paste0(
   "(?:DAY|WEEKDATE|WEEKDATX|WEEKDAY|WEEKU|WEEKV|WEEKW|MONNAME|MONTH|MONYY|MON|QTR|QTRR|YEAR)(?:[0-9]|$))")
 
 # Whether the haven in use reads every SAS date format as a date. The version
-# is the loaded namespace's, which is the haven that reads the files.
+# is the loaded namespace's, which is the haven that reads the files. It comes
+# with a name, which an R before 4.2 keeps on the comparison; `[[` drops it.
 haven_reads_all_sas_dates <- function() {
-  tryCatch(package_version(getNamespaceVersion("haven")) >= "2.6.0", error = function(e) FALSE)
+  isTRUE(tryCatch(package_version(getNamespaceVersion("haven")[[1L]]) >= "2.6.0", error = function(e) FALSE))
 }
 
 #' Whether a SAS format name is one haven reads back as a date
