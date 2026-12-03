@@ -119,14 +119,13 @@ Complete coverage is separate from input availability and translation quality;
 preflight can still report `needs_attention` for other findings.
 
 Supported literal LIBNAME statements in configured autoexec files, including
-resolved includes, now supply the same startup bindings in preflight, smoke
+resolved includes, supply the same startup bindings in preflight, smoke
 execution, full runs and exported bundles. Assignments and CLEAR follow source
 order; CLEAR restores a configured `libraries:` fallback when one exists.
 An unconditional startup LIBNAME with a usable local path takes precedence over
 `libraries:`. The configured path is a fallback after CLEAR, or when the source
-binding is unavailable or conditional; it is not an override. Previously,
-execution could use the configured path while preflight selected the source
-path. Both now select the source path. When a dataset read or write uses a
+binding is unavailable or conditional; it is not an override. Preflight and
+execution both select the source path. When a dataset read or write uses a
 startup source path that differs from its configured fallback, preflight reports
 `autoexec_library_shadows_config` with both paths. This advisory keeps the final
 status at `needs_review`. Remove an unnecessary `libraries:` entry, make it match
@@ -195,15 +194,15 @@ Paths are relative to the configuration file. With an in-memory configuration
 list they are relative to the scanned project directory. `path` and `recursive`
 still select the source scope; the order does not silently add or filter files.
 Missing, duplicate or out-of-scope entries produce a configuration error. List
-root programs only: startup, called macros and included modules retain their
-existing roles. Driver-file discovery and separate batch-session modes are not
-part of this option.
+root programs only: startup files, called macros and included modules keep
+their usual roles. sas2r does not read the order from a driver program, and the
+listed programs run in one shared session, not each in a session of its own.
 
 The list governs root translation dependencies, component smoke replays and the
 final bundle. Roots wait for the preceding root even when parallel translation
 is enabled; independent helper translation can still use available workers.
 `check$pipeline$order_source` reports `configured` or `inferred`. Without this
-setting, existing dependency inference is unchanged. Changing an order on a
+setting, sas2r infers the order from the SAS sources. Changing an order on a
 previously scanned project requires rescanning the sources.
 
 Execution uses one shared WORK session. Each read sees the latest completed
@@ -323,7 +322,6 @@ observation stays in local diagnostics; agents receive no rows, row counts or
 reference comparison answers. Independent source-grounded defects remain
 repairable. Execution blockers take priority within the existing limits.
 
-Dependency context gives SAS and R bodies paired space and marks truncation.
 A scheduled follow-up can recover an unavailable review by explicitly reviewing
 the full component with extra focus. A clean focused-only review does not replace
 a full review; the report shows both outcomes.
@@ -425,7 +423,8 @@ to show it again. This is an R session option, not an `_sas2r.yml` setting.
 It controls console output only: translation, parallelism and quality checks
 run the same way. The final outcome and report locations remain visible, and
 saved diagnostics and HTML reports are still written. The final outcome also
-includes the pipeline summary. Tests disable routine progress by default.
+includes the pipeline summary. Routine progress is also off by default when
+code runs under testthat.
 Wrap `sas_translate()` in `suppressMessages()` to hide all routine messages,
 including progress, the final summary and report locations. This does not
 suppress errors or change returned results, saved reports or execution logs.
@@ -437,7 +436,7 @@ directory and are separate from these disposable parsing caches.
 
 | Log message | What it establishes |
 | --- | --- |
-| `reviewer ...: review completed: repair_required, 3 tool calls` | The request completed and the review found a material issue. The tool count describes tool use, not findings. Older logs use `ok` for request completion alone. |
+| `reviewer ...: review completed: repair_required, 3 tool calls` | The request completed and the review found a material issue. The tool count describes tool use, not findings. Logs from earlier sas2r versions use `ok` for request completion alone. |
 | `coordinator ...: mechanical checks passed` | Generated code passed syntax and mechanical contract checks. |
 | `coordinator ...: review completed -- reviewed_no_material_finding` | The review found no material issue. Execution and reference comparison remain separate checks. |
 | `coordinator ...: review unavailable` | No usable review was obtained. The reason is recorded, and smoke execution may continue. |
@@ -612,13 +611,8 @@ refreshing`. Changes to shared worker prompts, skills, policy or runtime helpers
 can invalidate the checkpoint itself and regenerate translations as well. So
 does installing a different sas2r version: a checkpoint is reused only by the
 version that saved it. Finish or resume a run before upgrading the package if
-you want to keep its saved translations.
-Version 0.4.5 changes the shared agent policy, so checkpoints created with an
-earlier policy regenerate translations under the current resume rules.
-The parallel checkpoint format can import compatible version-8 checkpoints while
-preserving repair counts. Unrecorded historical revisit counts remain unknown;
-resume does not grant a new automatic revisit allowance. Other incompatible
-checkpoints regenerate. Progress reports the reason when a checkpoint cannot be reused.
+you want to keep its saved translations. Progress reports the reason when a
+checkpoint cannot be reused.
 
 Every limit is commented out in the examples by default, so a run records usage
 in observe mode and finishes without interruption. Uncomment `budget_usd` or a
@@ -717,9 +711,9 @@ Ordinary data such as `SASHELP.CLASS`, `SASUSER.*` and `WORK.*` retain their rea
 input/producer requirements. No whole library or SYS prefix is exempted.
 Resuming reassesses saved dependency observations; old blockers are not simply
 carried into the new run.
-Automatic graph correction/reassignment is a separate planned change. Offline
-parity checks do not establish unchanged live-model quality or a particular speedup;
-parallel execution remains opt-in until the paired live comparison is completed.
+sas2r has not measured whether parallel translation gives the same translation
+quality as translating one program at a time, or how much time it saves. It is
+off by default; compare both on your own study before relying on it.
 See the [migration evidence guide](migration-evidence.md#parallel-coordination-and-evidence)
 for requested/effective concurrency, process logs and interrupted-work accounting.
 
@@ -757,9 +751,9 @@ earlier evidence for unchanged code; its outcome remains in the attempt
 diagnostics. Macros already awaiting a repair enter the existing queue without
 another callee review.
 
-Translations must not invent metadata or punctuation restrictions. A rejection
-needs source-required behavior or a demonstrated limitation, and a source-required
-failure must remain visible. The advisory `regex_bracket_escape` notice identifies
+Generated R should reject an input only where the SAS source requires it or a
+reported limitation applies. If it rejects names or punctuation that the SAS
+program accepts, treat that as a translation error. The advisory `regex_bracket_escape` notice identifies
 literal base R patterns where backslash-letter escapes inside brackets can match
 letters instead of control characters or character classes. It does not automatically
 reject code or authorize removing a source check. Dynamic patterns and engine
@@ -802,10 +796,8 @@ or output checks. This opt-in is independent of the dataset explanations
 controlled by `migration.report_diagnosis`. Without a reviewer or request budget,
 the run report explains why triage could not run.
 
-Triage uses the same ellmer-backed reviewer as the migration. It requests native
-structured output when the model and connector are configured for it. Otherwise
-it includes the response schema in the prompt and validates the returned JSON
-locally. The same `bug_reports` setting applies across providers.
+Triage uses the reviewer model configured for the migration, and the same
+`bug_reports` setting works with every supported provider.
 
 For a failed dataset the request also says, for each differing column, which
 party handled it: the SAS source, the generated R, a runtime helper, the write
@@ -870,7 +862,7 @@ dialect: tidyverse
 allowlist: [base, dplyr, tidyr, ggplot2, stringr, forcats, purrr, lubridate, tibble, haven, stats, utils, graphics, grDevices, grid]
 ```
 
-`dialect: tidyverse` is the default. Ordinary transformations now explicitly prefer
+`dialect: tidyverse` is the default. Ordinary transformations prefer
 `|>` with `dplyr::mutate`, `filter`, `select`, `rename`, `group_by` and `summarise`
 when faithful to SAS. Fixers preserve that style but do not restyle unrelated code.
 For additional preferences, put a plain-language style instruction in `dialect`,
@@ -894,8 +886,8 @@ allowlisted but not installed is named as unusable. The reviewer never grades
 style; it judges SAS fidelity only. The bundle README lists the packages the
 generated code references. Changing either key invalidates resume checkpoints.
 The translation report carries an advisory style observation, counting
-tidyverse package calls against base data-frame operations, so live runs can
-be compared before and after a style change.
+tidyverse package calls against base data-frame operations, so you can compare
+runs made before and after a style change.
 
 ## Called macros in separate folders
 
@@ -922,10 +914,8 @@ programs run. `sas_write()` exports the macro scripts and generated
 parameters and known defaults; execution and SAS-reference comparison provide
 separate evidence about behavior.
 
-Resolved project macro calls are tracked separately from runtime helpers.
-Repairs refresh helper-use metadata without treating project functions as
-unknown runtime helpers. Standalone smoke tests use an available caller's first
-top-level call with literal arguments, preserving multiline calls. A caller
+Standalone smoke tests use an available caller's first top-level call with
+literal arguments, including a call that spans several lines. A caller
 that has not been generated reports `caller_not_generated`; calls requiring
 prior setup, variables, loops or other enclosing context report
 `caller_context_required` and run as part of their containing program. A smoke
@@ -947,10 +937,10 @@ supported dataset names without reading rows, using the same lookup as
 lists, including `_ALL_` when the listing and deletion contracts cover that
 library. Deleting a member backed by a separate input directory remains
 unsupported, with input files preserved. Ranges, prefix lists, views and name
-literals still require supported source-specific handling. Member listing is a
-runtime helper, not an additional agent tool.
-Unresolved dynamic expressions remain explicit limitations; agents must not
-bypass them with `eval()`/`parse()` or silently drop meaningful operations.
+literals still require supported source-specific handling.
+Dynamic expressions that sas2r cannot resolve are reported as limitations. The
+AI roles are told not to bypass them with `eval()`/`parse()` or to drop
+meaningful operations; check for that when you review generated code.
 
 Inspect `sas_preflight(...)$called_macros` for the discovered definitions and
 planned file paths. Macro translation requires an AI provider. Dynamic macro
@@ -976,7 +966,7 @@ warning, rather than a missing-macro-file diagnosis. Macro text inside ordinary
 SAS `* comment;` statements also requires expansion and is reported separately.
 Unquoting a variable alone, such as `%UNQUOTE(&condition)` in a WHERE expression,
 is advisory: it does not prove that a user macro is called. Such generated text
-remains unverified; offline mapping does not fully execute the macro language.
+remains unverified: sas2r does not execute the SAS macro language.
 
 For literal SQL patterns, use single quotes, for example `like '%Total%'`.
 In `like "%Total%"`, SAS attempts to invoke `%Total`, even without parentheses.
@@ -1000,7 +990,7 @@ are counted, and the marked forms `%(`, `%)`, `%'`, `%"` and `%%` are read as
 text. Other quoting functions, such as `%BQUOTE`, and text produced when a
 macro runs are not followed: simplify those forms or supply expanded source
 before translation. If an argument is never closed, the statement is split at
-each semicolon as before, and preflight lists a `scanner_fallback` finding with
+each semicolon, and preflight lists a `scanner_fallback` finding with
 the file and line. The finding is advisory. Similarly,
 `call execute('%my_macro(' || id || ')')` constructs code at runtime, so its
 single-quoted text is not mapped as a static call. Provide expanded source and

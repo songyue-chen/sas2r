@@ -90,7 +90,7 @@ environment:
 # Requires ellmer >= 0.4.2. Parallel translation requires ellmer >= 0.5.0.
 # Use the installed public ellmer chat connector name without chat_, or an
 # existing sas2r provider ID. See the provider guide for auth and model settings.
-# https://github.com/songyue-chen/sas2r/blob/develop/docs/llm-providers.md
+# https://github.com/songyue-chen/sas2r/blob/main/docs/llm-providers.md
 # NOTE: Secrets must NEVER be placed in this file. Provide them via environment
 # variables (e.g., OPENAI_API_KEY, ANTHROPIC_API_KEY, DEEPSEEK_API_KEY, GITHUB_PAT).
 # NOTE: github (GitHub Models) was retired upstream on 2026-07-30 and needs

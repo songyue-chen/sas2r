@@ -36,7 +36,6 @@ All available selected code is included, even if it failed checks or execution.
 Missing code is identified in the run manifest. The bundle runs without sas2r
 installed: `autoexec.R` loads its own runtime, formats, and macro definitions.
 Install the R packages listed in its README and configure input paths there.
-The runtime is generated from the same `R/runtime-*.R` source as the package.
 
 ## Running a program
 
@@ -216,8 +215,7 @@ The promise behind that:
 - Existing helper contracts are stable, but correctness fixes may change erroneous results. Exported bundles retain their own runtime until regenerated.
 - A helper is retired only after a replacement ships and the old name has warned for at least
   one minor version.
-- The lint allowlist, the help topic, and the runtime file are held in sync by the package's
-  tests, so a helper cannot be added or removed in one place only.
+- `?sas2r_runtime` lists every helper in a bundle's runtime file.
 
 When finished with this example, remove its temporary copy:
 
@@ -225,13 +223,6 @@ When finished with this example, remove its temporary copy:
 ```r
 unlink(bundle, recursive = TRUE)
 ```
-
-## Where this is going
-
-The runtime is now an exported, versioned source of truth inside sas2r, vendored into bundles
-from that source. When usage justifies it, it becomes a separate `sas2r.runtime` package that
-organizations can validate once, with an opt-in mode that writes `library(sas2r.runtime)` into
-bundles.
 
 ## Report output paths
 

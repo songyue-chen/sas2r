@@ -88,8 +88,8 @@ when source, input data, configuration, helpers, and worker prompts still
 match. Full-bundle execution and output checks use fresh attempts; passing
 or deferred smoke results can be reused when their full context matches.
 Changing only the parallel translation limit does not invalidate reuse.
-Missing or edited revision files trigger regeneration. Compatible version-8
-checkpoints are imported; other incompatible checkpoints regenerate with an
+Missing or edited revision files trigger regeneration. A checkpoint saved
+by another sas2r version, or otherwise incompatible, regenerates with an
 explanation before new provider calls. Defaults to FALSE.}
 
 \item{keep_raw_attempts}{Logical; retain raw outputs from unselected attempts,

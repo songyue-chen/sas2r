@@ -35,8 +35,8 @@ A complete migration workflow follows six coordinated phases:
 6. **Authoritative reporting**: Produces machine-readable (`report/report.json`) and human-readable (`report/translation.md`) evidence, including unavailable checks and unresolved findings.
 
 The coordinator owns selected revisions, checkpoints and the shared usage budget.
-Each process uses the existing translator, reviewer and fixer context builders,
-tools and settings with a snapshot of the selected dependencies. Processes report
+Each process uses the same translator, reviewer and fixer tools and settings,
+with a snapshot of the selected dependencies. Processes report
 results to the coordinator; they do not share a live conversation. In parallel
 mode, an unresolved dependency finding defers its component and known descendants
 while independent work continues. Required deferred execution or incomplete
@@ -101,11 +101,10 @@ live quality and performance validation remains outstanding.
 
 Gemini Flash and DeepSeek Flash are suggested starting points for evaluation;
 stronger frontier models remain available. Choose using source review and output
-evidence for the actual study. See the [provider settings guide](https://github.com/songyue-chen/sas2r/blob/develop/docs/llm-providers.md)
+evidence for the actual study. See the [provider settings guide](https://github.com/songyue-chen/sas2r/blob/main/docs/llm-providers.md)
 for provider-specific output limits, timeouts and capabilities.
-The adapter preserves native provider conversation history through tool calls.
-Offline replay tests cover tool continuation and parallel workers on ellmer
-0.5.0; they do not establish live-model translation quality or study-level accuracy.
+sas2r does not establish how well a given model translates your study; judge a
+model by the review findings and output checks of your own run.
 
 ## Inspect the setup offline
 

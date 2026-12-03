@@ -8,37 +8,37 @@
 
 ### Use Case 1: Source Only (No LLM, No Data)
 - **Inputs**: SAS source files (`.sas`). No data files, no configuration, no LLM required.
-- **Internal Work**: Scanner parses source, isolates translation units (DATA steps, PROCs, macros), extracts lineage, and applies deterministic transpiler rules. Generates baseline R scripts and helper runtimes.
+- **What sas2r does**: Scanner parses source, isolates translation units (DATA steps, PROCs, macros), extracts lineage, and applies deterministic transpiler rules. Generates baseline R scripts and helper runtimes.
 - **Observable Outputs**: Staged R scripts, standalone runtime files (`autoexec.R`, `sas2r-helpers.R`, `_sas2r_formats.R`), and execution logs.
 
 ### Use Case 2: Source Plus LLM (No Data)
 - **Inputs**: SAS source files plus an active LLM configuration (`_sas2r.yml`). No customer data required.
-- **Internal Work**: Translator agent generates candidate R code under strict tool budgets, while the reviewer agent audits candidate code against semantic rules and domain guidelines.
+- **What sas2r does**: Translator agent generates candidate R code under strict tool budgets, while the reviewer agent audits candidate code against semantic rules and domain guidelines.
 - **Observable Outputs**: Repaired R code units, audit summaries, and usage ledger logs (`<out_dir>/.sas2r/usage.jsonl`).
 
 ### Use Case 3: Saved Final Outputs
 - **Inputs**: SAS source, authentic SAS outputs (`.sas7bdat` / `.xpt`) that you name as references, and candidate R output datasets (`.rds` / `.xpt`).
-- **Internal Work**: References are not discovered by scanning folders. Standalone comparison functions take data frames that you read yourself. Migration reference checks use the configured `outputs.references` paths and optional assertions for keys and tolerances.
+- **What sas2r does**: References are not discovered by scanning folders. Standalone comparison functions take data frames that you read yourself. Migration reference checks use the configured `outputs.references` paths and optional assertions for keys and tolerances.
 - **Observable Outputs**: Bounded comparison reports, written by `write_comparison_report()` to the file you name, or under `<dir>/output-review/<run_id>/` when you pass `run_id` and `dir`. The separate migration summary is saved in the run folder as `report/report.json` and `report/translation.md`; `.sas2r/report.json` also tracks the latest run.
 
 ### Use Case 4: TLF (Table, Listing, Figure) Preparation Data
 - **Inputs**: SAS programs producing intermediate datasets that feed report procedures (`PROC REPORT`, `PROC TABULATE`, `PROC PRINT`, `PROC SGPLOT`, `PROC SGPANEL`, `PROC SGRENDER`).
-- **Internal Work**: A preparation dataset that the program saves is compared like any other saved dataset, with the comparison functions below. Rendered artifact checks belong to the separate migration output gate.
+- **What sas2r does**: A preparation dataset that the program saves is compared like any other saved dataset, with the comparison functions below. Rendered artifact checks belong to the separate migration output gate.
 - **Observable Outputs**: Comparison reports for the preparation data. Rendered tables, listings, and figures are assessed in the migration report.
 
 ### Use Case 5: Equal Content with SAS-Missing-First vs. R-NA-Last Ordering
 - **Inputs**: Saved datasets with identical row sets but differing sort orders due to SAS placing missing values first while R sorts `NA` last.
-- **Internal Work**: Row alignment separates content matching from sort order analysis. Applies explicit SAS sort collation semantics to verify content equivalence independently of row sequence.
+- **What sas2r does**: Row alignment separates content matching from sort order analysis. Applies explicit SAS sort collation semantics to verify content equivalence independently of row sequence.
 - **Observable Outputs**: `order_equivalent = FALSE` can accompany equal content. Without a source ordering contract the reason is `incidental_reorder`; when order is meaningful, inspect the order diagnostics as well as content differences.
 
 ### Use Case 6: Duplicate Keys Reordered Within a Group
 - **Inputs**: Datasets with non-unique key values where rows within a key group appear in different relative positions.
-- **Internal Work**: Executes exact multiset matching on normalized rows, followed by bounded minimum-cost residual assignment via Hungarian matching (`clue::solve_LSAP`) up to safety limits.
-- **Observable Outputs**: Preserves exact multiset row counts and reports ambiguous tie groups without exponential combinatorial search.
+- **What sas2r does**: Pairs identical rows first, then pairs the remaining rows in each key group by a bounded minimum-cost assignment, up to safety limits.
+- **Observable Outputs**: Keeps row counts exact and reports a group whose rows can be paired equally well in more than one way as an ambiguous tie.
 
 ### Use Case 7: Evidence Missing, Ambiguous, or Resource-Limited
 - **Inputs**: Partial output folders, missing candidate files, or datasets exceeding fixed evidence limits.
-- **Internal Work**: Fails closed per target. In a migration, a target with no candidate output is reported as `missing_candidate`, and a configured reference that cannot be found fails its `reference_exists` check; neither counts as verified. In a comparison, ambiguous row pairing or a resource limit is recorded in the report instead of being resolved by guessing.
+- **What sas2r does**: Fails closed per target. In a migration, a target with no candidate output is reported as `missing_candidate`, and a configured reference that cannot be found fails its `reference_exists` check; neither counts as verified. In a comparison, ambiguous row pairing or a resource limit is recorded in the report instead of being resolved by guessing.
 - **Observable Outputs**: Translation results remain intact; the migration report and comparison reports carry explicit diagnostic statuses without halting or corrupting code generation.
 
 ---

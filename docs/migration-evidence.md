@@ -84,7 +84,7 @@ Mechanical failures, attributable runtime errors, malformed/missing artifacts an
 
 Selection compares individual components and required non-reference checks. Better reference agreement cannot compensate for a source regression, and losing an inconsistent reference match does not veto a source-supported correction. Required reference failures still produce `blocked`; the output assessment separately records `reference_issue` and `source_evidence`. Unverified source checks remain unverified, and a clean static review is not a proof of semantic equivalence.
 
-Across runs, source-review and population comparisons apply to components still present with unchanged source. Population check identities use component and output names, so project-wide statement renumbering does not invalidate them. Required output checks are compared within unchanged source lineage. Removing or editing SAS programs changes that comparison scope; it does not make an older source task permanently selected. A missing external input remains an input problem. A missing intermediate with a uniquely identified, completed upstream writer is routed to that writer for repair, retaining the reader's actual execution error.
+Across runs, source-review and population comparisons apply to components still present with unchanged source. Required output checks are compared within unchanged source lineage. Removing or editing SAS programs changes that comparison scope; it does not make an older source task permanently selected. A missing external input remains an input problem. A missing intermediate with a uniquely identified, completed upstream writer is routed to that writer for repair, retaining the reader's actual execution error.
 
 ### Repair reasons and evidence records
 
@@ -101,8 +101,6 @@ Across runs, source-review and population comparisons apply to components still 
 | `diagnostics.selection_rejections` | Per-attempt replacement-rejection details; the retained-selection progress message also includes the reason and previous attempt location. |
 | `reference_issue` | An unresolved reference mismatch, separate from code correctness. |
 | `source_evidence` | Existing component review verdicts, evidence identifiers and supported source-check counts for an output's lineage. |
-
-After focused review, lineage and status are refreshed from the same attempt's saved target observations; unchanged datasets are not compared a second time.
 
 ### Copy-on-Write Attempt Isolation
 
@@ -123,9 +121,9 @@ separately. See the [provider guide](llm-providers.md#recommended-starting-setti
 for suggested model settings and gradual concurrency increases.
 
 The coordinator schedules dependency-ready components and owns selected
-revisions, shared request/tool/spending limits, and checkpoints. Separate R
-processes use the existing role context builders and tools with snapshots of
-the selected upstream revisions. Initial translation and review may overlap.
+revisions, shared request/tool/spending limits, and checkpoints. Each worker is
+a separate R process with the same role settings and tools, working from
+snapshots of the selected upstream revisions. Initial translation and review may overlap.
 Smoke execution and complete repair transactions, including affected-consumer
 checks, proceed one at a time. Concurrently completed drafts wait for that
 transaction to finish before being selected. Final reviews use a fixed
@@ -173,30 +171,25 @@ and their completed work is checkpointed before the error is raised. Saved
 drafts are not promoted to passed quality checks. An explicit user interruption
 still cancels the run.
 
-Only standalone identifiers, dataset names (`lib.member`) and macro names
-(`%macro`) are interpreted as dependency findings. Descriptive sentences stay
-in the translation contract for review. When an identifier cannot be reconciled
-with the known graph, the coordinator emits a `dependency_warning`. Available
+When a translator reports a dataset (`lib.member`) or macro (`%macro`) that
+cannot be reconciled with the known dependencies, the run records a
+`dependency_warning`. Available
 source keeps translating, including affected downstream drafts with the finding
 in their context. `diagnostics.dependency_findings` records those findings and
 their affected components; `diagnostics.execution_deferred` records why the
 full bundle could not execute. Such a run requires review (`needs_review`);
 component or mechanical-check failures can instead make it `blocked`. Independent
-components can still receive their smoke checks. Automatic graph correction,
-task reassignment and partial-bundle execution are separate design items.
+components can still receive their smoke checks.
 Resolve required dependencies before expecting complete execution evidence.
 
 All processes draw from one usage ledger. An interrupted admitted request may
 already have reached the provider, so it remains accounted for with unknown
 outcome/cost where appropriate; it is not treated as a free cancelled call.
 Increasing concurrency does not increase the configured budget or repair limits.
-Workers measure the complete request, including native reasoning history, before
-sending accounting messages. Only its size measurements travel with the public
-request fields; the additional native history stays in the worker conversation.
-The coordinator still applies the shared size, token and spending limits.
-Parallel mode remains opt-in pending paired live quality and performance
-validation; common prompts and offline checks alone do not establish equal
-translation quality.
+Size limits count the complete request, including the model's reasoning
+history, and the shared size, token and spending limits apply to the whole run.
+Parallel mode is off by default: sas2r has not measured whether it gives the
+same translation quality as translating one program at a time.
 
 ## Data Residency & Model Boundary
 
@@ -245,14 +238,13 @@ not separately admitted; parallel mode requires `max_tries: 1`. Agent-level
 retries remain individually admitted. Custom adapters retain their own request
 boundary.
 
-The usage ledger records request IDs and their `invocation_id` for grouping;
-`llm_log.jsonl` keeps the existing gathering/finalization entries rather than
-adding a runner entry or user prompt for every tool batch.
+The usage ledger records request IDs and an `invocation_id` that groups the
+requests of one agent call. `llm_log.jsonl` has gathering and finalization
+entries, not an entry for every tool batch.
 
 `resume = TRUE` uses `.sas2r/resume.rds` to reuse exact selected revision records
 and completed reviews when source, input data, configuration, runtime, and worker
 prompts still match. Changing concurrency alone does not invalidate this reuse.
-It does not reconstruct program paths from report labels.
 Missing or edited code files, or changed input bytes, cause regeneration.
 Older runs without a checkpoint regenerate. Passing or deferred smoke results
 can be reused when their complete context still matches; changed code, helpers,
@@ -265,26 +257,22 @@ Parallel checkpoints distinguish drafts from components that have completed
 immediate processing. A saved draft must finish its checks and repair before
 releasing dependent work. Completed final reviews are saved individually.
 Repair invocations and component revisit counts are preserved, including an
-interrupted repair invocation. Checkpoint format 9 imports compatible format-8
-checkpoints with their repair counts intact. Missing historical revisit counts
-stay unknown and do not grant additional automatic revisits. Other incompatible
-checkpoints regenerate with an explicit reason.
+interrupted repair invocation. Incompatible checkpoints regenerate with an
+explicit reason.
 
 For a compatible checkpoint, completed reviews additionally require the same
 review request context. Changed helper documentation, rulebook content,
 installed dependency facts or selected dependency/consumer code can therefore
 trigger a fresh review of retained translations, with additional model calls.
 Reviews saved without a request identity are refreshed with an
-explicit progress reason. Attempt log locations and execution IDs are excluded
-from the static reviewer packet; their observed errors and log content still
-participate in review identity. Full paths remain in local execution records.
+explicit progress reason. Attempt log locations and execution IDs are not sent
+to the reviewer, so a saved review is reused when only those differ; a different
+observed error still leads to a fresh review. Full paths remain in local
+execution records.
 
 Shared worker prompts, skills, policy and runtime helper code also participate
 in the checkpoint identity. Changes to them can regenerate translations, not
-just reviews. The native-graphics changes in 0.5.2 update the shared policy,
-skill catalogue and default package list. Checkpoints saved by 0.5.1 or
-earlier are invalidated and translations can regenerate with fresh model
-calls. The installed sas2r version is part of the checkpoint identity too. A
+just reviews. The installed sas2r version is part of the checkpoint identity too. A
 checkpoint saved by one version is not reused by another, even when no prompt
 or helper changed, so resuming after a package upgrade regenerates
 translations.
@@ -318,7 +306,7 @@ outputs stay in diagnostics. Report destinations retain their source subfolders.
 For example, `table.html` is saved as `tlf/table.html` and `outputs/table.html`
 as `tlf/outputs/table.html`. A second contract spelling the latter path as
 `./outputs/table.html` retains its own assessment and points to the same saved file.
-Regenerate and rerun an older development bundle
+Regenerate and rerun a bundle made by an earlier sas2r version
 if its two source destinations overwrote the same file. Update scripts that read
 a report from the older flattened location. An exported bundle keeps its own
 runtime helpers. Regenerate the bundle to pick up the updated PDF and path
@@ -338,13 +326,11 @@ Input libraries are external dependencies, not copied study data. Update paths
 in `autoexec.R` and any explicit source LIBNAME assignments when inputs move.
 The exported report describes the selected execution, not any later manual rerun.
 
-## Semantic regression corpus
+## Limits of sas2r's own semantic checks
 
-The 14 cases in `tests/testthat/fixtures/semantic-reference` cover missing
-operands, stored flags, computed predicates, WHERE timing, string literals, SQL
-case folding, shared MERGE variables, and unsupported multi-statement bodies.
-Expected CSVs are independently written from documented SAS behavior; they have
-not been SAS-executed. `tools/generate-semantic-references.sas` exports the same
-cases and SAS provenance for independent verification in a SAS environment.
-Offline tests check actual R data values and explicit deferral without claiming
-a project-wide accuracy rate or SAS parity.
+sas2r checks its handling of SAS behaviors such as missing operands, stored
+flags, computed predicates, WHERE timing, string literals, SQL case folding and
+shared MERGE variables against expected values written from documented SAS
+behavior. Those values were not produced by running SAS. The checks compare
+actual R data values; they do not claim a project-wide accuracy rate or SAS
+parity. Compare your own outputs with SAS references.

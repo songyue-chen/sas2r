@@ -1,11 +1,13 @@
-# Discrepancy evidence contract
+# What sas2r records and sends about dataset differences
 
-`dataset_discrepancy_summary()` builds the canonical local summary from results
-already computed by the local comparator. It never opens a dataset, log or detail
-file. `reviewer_discrepancy_summary()` projects categorical differences without counts or measured offset amounts for focused
-investigation and report explanation requests. Fixers and candidate acceptance
-reviews receive neither projection. This is an explicit field projection, not a
-redaction pass over arbitrary comparison JSON.
+When a generated dataset differs from its reference, sas2r builds a summary on
+your machine from the comparison it has already made. It does not open a
+dataset, log or detail file again. A reduced form of that summary, holding
+categorical differences without counts or measured offset amounts, is sent to
+the model for focused investigation and report explanation requests. Fixers and
+candidate acceptance reviews receive neither form. Only the fields listed here
+are sent: this is an explicit field list, not a redaction pass over arbitrary
+comparison JSON.
 
 The following fields are human-report fields, not the provider-bound projection.
 
@@ -134,7 +136,8 @@ limited to 24,000 characters. Code keeps a reserved share of at most 8,000
 characters, and the diagnosis record names each section that was cut
 (`context_truncated_sections`).
 
-Execution diagnostics use a separate execution-facts-v3 projection. Recognized
+Execution failures are sent to the model as classified facts, not as R error
+messages. Recognized
 missing-dataset/object/column/function and argument errors retain names already
 present in supplied code. Multi-line dplyr causes are recognized; arithmetic,
 condition, indexing, row-shape and type failures become fixed technical categories.
@@ -149,6 +152,6 @@ Focused review may locate a source/R contradiction using approved patterns. Its
 findings cite source operations, rather than reference targets. Reference
 inconsistency remains advisory; it cannot authorize changing SAS logic. Human
 report explanations are terminal output, never subsequent agent input, and never
-change comparison results. Categorical patterns are bound into investigation cache
-identity; all retrievable dependency code is bound into source context identity.
-Old checkpoints are invalidated when this evidence contract changes.
+change comparison results. On resume, a
+focused investigation is repeated when the categorical patterns or the
+dependency code it could read have changed.

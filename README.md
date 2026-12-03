@@ -9,12 +9,9 @@ The package **does not require SAS** to translate or run generated R. Comparing
 results with SAS requires matching reference outputs. AI review does not replace
 independent programming or your organization's statistical QC procedures.
 
-**This README describes sas2r 0.6.2.** The
-[CRAN package page](https://CRAN.R-project.org/package=sas2r) shows the version
-CRAN currently distributes. Development and the full test suite live on
-`develop`. The maintainer reserves `main` for CRAN submissions. See
-[what changed since 0.5.8](NEWS.md) and the
-[release workflow](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/releasing.md).
+**This README describes sas2r 0.6.2.** `packageVersion("sas2r")` shows the
+version you have installed, and the [change log](https://github.com/songyue-chen/sas2r/blob/main/NEWS.md) lists
+what each version added.
 
 [Quickstart](#quickstart) · [AI models](#choosing-an-ai-model) ·
 [Parallel translation](#parallel-translation-opt-in) ·
@@ -60,16 +57,16 @@ reference difference prompts investigation against the SAS source before repair.
 Dependencies come from the SAS sources. For example, a summary program waits
 for the program that creates its analysis dataset. Independent translation and
 review can overlap; execution tests, repairs and the full study run happen one
-at a time. See the [workflow guide](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/running-migrations.md#workflow-and-review-order)
+at a time. See the [workflow guide](https://github.com/songyue-chen/sas2r/blob/main/docs/running-migrations.md#workflow-and-review-order)
 for review timing and how earlier passing results are protected.
 
 ## Quickstart
 
 ### 1. Install
 
-AI translation requires **ellmer 0.4.2 or newer** and discovers public chat
-connectors from the installed version. The minimum and current ellmer releases
-are tested offline. Deterministic workflows can run without ellmer.
+AI translation requires **ellmer 0.4.2 or newer** and offers the chat
+connectors your installed ellmer version provides. Deterministic workflows can
+run without ellmer.
 
 <!-- sas2r-example: network install -->
 ```r
@@ -79,17 +76,14 @@ install.packages("sas2r")
 install.packages("ellmer")
 ```
 
-If CRAN does not list 0.6.2 yet, the features described below that are new in
-this version, including `sas_print_table()` and `sas_bug_report()`, need the
-source archive of 0.6.2. Download it and run
-`install.packages("sas2r_0.6.2.tar.gz", repos = NULL, type = "source")`
-from the directory containing the archive.
+For unreleased development changes, install `remotes` and then run
+`remotes::install_github("songyue-chen/sas2r@develop")` instead.
 
 Installed examples are available without a GitHub checkout. Locate them with
 `system.file("examples", package = "sas2r")`; its README explains how to copy the
 migration demo into a writable directory and prepare its synthetic input. The
 annotated YAML is a configuration reference to adapt to your own study.
-Try the [package-bug reporting beta demo](inst/examples/README.md#try-the-package-bug-reporting-beta)
+Try the [package-bug reporting beta demo](https://github.com/songyue-chen/sas2r/blob/main/inst/examples/README.md#try-the-package-bug-reporting-beta)
 to export a saved synthetic triage result without SAS or an API key.
 
 ### 2. Describe your study in `_sas2r.yml`
@@ -131,13 +125,13 @@ llm:                  # a recommended Flash starting profile
 
 Make `DEEPSEEK_API_KEY` available to your R session before translation. For Gemini
 Flash or another provider, replace the `llm:` block with its complete
-[provider profile](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/llm-providers.md#2-configuration-examples-_sas2ryml).
+[provider profile](https://github.com/songyue-chen/sas2r/blob/main/docs/llm-providers.md#2-configuration-examples-_sas2ryml).
 
 Every `budget:` limit is commented out by default: observe mode records usage
 without stopping requests, so translation finishes without interruption.
 Uncomment a limit only if you want the run to stop when it is reached. The
 code style keys `dialect` and `allowlist` are described in
-[code style and packages](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/running-migrations.md#code-style-and-packages).
+[code style and packages](https://github.com/songyue-chen/sas2r/blob/main/docs/running-migrations.md#code-style-and-packages).
 
 ### 3. Check the setup offline
 
@@ -158,8 +152,8 @@ With `diagnose = "off"`, preflight checks the source setup without model calls o
 The default `diagnose = "auto"` reports missing LLM configuration or uses one bounded
 request to suggest corrections for findings. Advice never clears static findings.
 To specify a shared-session program sequence, set `migration.execution_order`;
-see [execution order](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/running-migrations.md#explicit-execution-order).
-Review the findings: missing resources usually allow translation with warnings. See the [preflight guide](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/clinical-qc-preflight.md)
+see [execution order](https://github.com/songyue-chen/sas2r/blob/main/docs/running-migrations.md#explicit-execution-order).
+Review the findings: missing resources usually allow translation with warnings. See the [preflight guide](https://github.com/songyue-chen/sas2r/blob/main/docs/clinical-qc-preflight.md)
 for library paths, output requirements and QC profiles.
 
 ### 4. Run it
@@ -207,7 +201,7 @@ and finishes without interruption. Uncomment `budget_usd` or `usage_limits` to
 enforce a limit, knowing that the run stops when it is reached. How many
 requests and tool calls a program or macro needs varies by model, reasoning
 setting and study, so size ceilings from the usage summary of a completed run
-rather than from a rule of thumb. As one labelled example, a 17-component
+rather than from a rule of thumb. As one example, a 17-component
 study with GPT-5.6 Luna at high reasoning used about 340 requests, 390 tool
 executions and an hour with four workers. `usage_limits = list(max_calls = 0)`
 remains the way to forbid provider calls entirely.
@@ -249,7 +243,7 @@ Wrap the call in `suppressMessages()` to hide all routine messages, including
 progress, the final summary and report locations. Returned results, saved reports
 and execution error logs remain available. Source
 parsing caches use session-temporary storage and do not modify input projects. See
-[logs, repairs and resume](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/running-migrations.md#reading-the-progress-log).
+[logs, repairs and resume](https://github.com/songyue-chen/sas2r/blob/main/docs/running-migrations.md#reading-the-progress-log).
 
 ## Parallel translation (opt-in)
 
@@ -277,12 +271,13 @@ saved code from execution that could not run. Use `execute = FALSE` for code onl
 omitting SAS references still permits execution. Unusable configuration and
 pipeline omissions remain errors.
 
-Start with one, then compare two on representative programs. Equal live-model
-quality and a particular speedup are not established by the offline tests.
+Start with one, then compare two on representative programs. sas2r has not
+measured whether more workers give the same translation quality, or how much
+time they save.
 The [speed FAQ](#will-two-workers-halve-the-run-time-or-four-workers-quarter-it)
 explains why more workers do not give proportional time savings.
-See [parallel details](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/running-migrations.md#parallel-translation-opt-in)
-and [provider settings](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/llm-providers.md#recommended-starting-settings).
+See [parallel details](https://github.com/songyue-chen/sas2r/blob/main/docs/running-migrations.md#parallel-translation-opt-in)
+and [provider settings](https://github.com/songyue-chen/sas2r/blob/main/docs/llm-providers.md#recommended-starting-settings).
 
 ## Choosing an AI model
 
@@ -335,15 +330,15 @@ Its 128,000-token maximum is conditional guidance for this package: sas2r sends
 requests to Anthropic as a stream, which keeps the connection active while the
 model works, but completion of responses near the full allowance has not been
 established. See the
-[Claude profile](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/llm-providers.md#anthropic) before using its full allowance.
+[Claude profile](https://github.com/songyue-chen/sas2r/blob/main/docs/llm-providers.md#anthropic) before using its full allowance.
 
-Use the [provider guide](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/llm-providers.md) for complete connection profiles,
+Use the [provider guide](https://github.com/songyue-chen/sas2r/blob/main/docs/llm-providers.md) for complete connection profiles,
 model availability checks, output allowances, timeouts and tuning guidance.
-The [full configuration template](inst/examples/_sas2r.example.yml) lists the
+The [full configuration template](https://github.com/songyue-chen/sas2r/blob/main/inst/examples/_sas2r.example.yml) lists the
 available study and model settings. The program folder itself is the `path`
 argument of `sas_preflight()` and `sas_translate()`, not a configuration key.
 Called macro folders are configured through
-`macros.search_path`; see [macro setup and limitations](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/running-migrations.md#called-macros-in-separate-folders).
+`macros.search_path`; see [macro setup and limitations](https://github.com/songyue-chen/sas2r/blob/main/docs/running-migrations.md#called-macros-in-separate-folders).
 
 ## Privacy: What Your Model Provider Can Receive
 
@@ -357,7 +352,7 @@ Focused mismatch investigation can receive relative sizes, column/type differenc
 categorical patterns. Fixers and candidate acceptance reviews remain reference-blind:
 SAS is the source of truth. Human report explanations never drive code repairs.
 Use an organization-approved endpoint and confirm its data residency and retention terms.
-Read the [full privacy guidance](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/model-privacy.md) before using confidential
+Read the [full privacy guidance](https://github.com/songyue-chen/sas2r/blob/main/docs/model-privacy.md) before using confidential
 study material; generated R is not a filesystem sandbox.
 
 ## Frequently asked questions
@@ -413,16 +408,16 @@ Dataset comparisons check the configured reference data and tolerances. A
 readable table or figure file alone does not establish that its content is
 correct. Review the analysis populations, denominators, statistics, rounding,
 labels and presentation, as applicable. See the
-[output-evidence guide](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/output-evidence.md) for comparison coverage.
+[output-evidence guide](https://github.com/songyue-chen/sas2r/blob/main/docs/output-evidence.md) for comparison coverage.
 
 ### Can dependent programs translate at the same time?
 
 A program waits for its required upstream programs to finish initial translation
 and checks. For example, a summary program waits for the derivation it reads.
 Unrelated programs or macros can use the other available workers. The full
-study run still follows dependency order. Parallel mode retains the existing
-checks, but unchanged live-model quality and speedup have not yet been
-established by a paired study run. See [parallel translation](#parallel-translation-opt-in).
+study run still follows dependency order. Parallel mode keeps the same checks;
+whether it changes translation quality, and how much time it saves, has not
+been measured. See [parallel translation](#parallel-translation-opt-in).
 
 ### Will two workers halve the run time, or four workers quarter it?
 
@@ -444,9 +439,8 @@ run one at a time and 40 minutes can be shared perfectly. Even with no extra
 overhead, two workers would take **40 minutes**, and four **30 minutes**.
 This is an example, not a measured sas2r benchmark. Compare elapsed time and
 output checks on the same representative study before increasing the setting.
-One observed point: a 17-component study took 79 minutes with four workers on
-sas2r 0.5.1 and 59 minutes on 0.5.2 with GPT-5.6 Luna at high reasoning; other
-models and studies differ.
+One observed run: a 17-component study took about an hour with four workers
+and GPT-5.6 Luna at high reasoning; other models and studies differ.
 
 ### What should I do when a run is blocked or a comparison fails?
 
@@ -456,14 +450,14 @@ Check input paths, missing programs or macros, and the reported code error.
 For comparison failures, first confirm that the SAS reference uses the same
 inputs and specifications. Do not change R code merely to match a reference
 that represents a different analysis. See
-[reference differences](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/running-migrations.md#reference-differences-translation-error-or-different-specification).
+[reference differences](https://github.com/songyue-chen/sas2r/blob/main/docs/running-migrations.md#reference-differences-translation-error-or-different-specification).
 
 ### Must I restart everything after an interruption or a fix?
 
 Use `resume = TRUE` to reuse compatible saved work. Changed source code, inputs
 or other relevant settings can require fresh translation or checks. Repair
 allowances and recorded spending are retained; resume does not reset them.
-See [resume and limit provider calls](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/running-migrations.md#resume-and-limit-provider-calls).
+See [resume and limit provider calls](https://github.com/songyue-chen/sas2r/blob/main/docs/running-migrations.md#resume-and-limit-provider-calls).
 
 ### Can patient data reach the AI provider?
 
@@ -472,7 +466,7 @@ cells, previews or raw runtime logs. Source code, comments and project paths are
 still sent to the configured provider and may themselves contain confidential
 information. Approved aggregate comparison patterns go only to focused
 investigation and human-report diagnosis. Review the
-[privacy details](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/model-privacy.md)
+[privacy details](https://github.com/songyue-chen/sas2r/blob/main/docs/model-privacy.md)
 before using confidential study material.
 
 ### Can our programmers edit and run the R code without sas2r or AI?
@@ -486,12 +480,12 @@ reruns need new QC and do not automatically update the saved migration report.
 
 | I want to… | Read |
 | --- | --- |
-| Set up libraries, required outputs and QC checks | [Preflight and QC](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/clinical-qc-preflight.md) |
-| Understand logs, repairs, resume, macros or exported files | [Running migrations](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/running-migrations.md) |
-| Choose a provider and configure model settings | [AI providers](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/llm-providers.md) |
-| Compare saved datasets and investigate differences | [Output comparisons](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/output-evidence.md) |
-| Understand acceptance rules and recorded evidence | [Migration evidence](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/migration-evidence.md) |
-| Understand what can be sent to an AI provider | [Privacy](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/docs/model-privacy.md) |
+| Set up libraries, required outputs and QC checks | [Preflight and QC](https://github.com/songyue-chen/sas2r/blob/main/docs/clinical-qc-preflight.md) |
+| Understand logs, repairs, resume, macros or exported files | [Running migrations](https://github.com/songyue-chen/sas2r/blob/main/docs/running-migrations.md) |
+| Choose a provider and configure model settings | [AI providers](https://github.com/songyue-chen/sas2r/blob/main/docs/llm-providers.md) |
+| Compare saved datasets and investigate differences | [Output comparisons](https://github.com/songyue-chen/sas2r/blob/main/docs/output-evidence.md) |
+| Understand acceptance rules and recorded evidence | [Migration evidence](https://github.com/songyue-chen/sas2r/blob/main/docs/migration-evidence.md) |
+| Understand what can be sent to an AI provider | [Privacy](https://github.com/songyue-chen/sas2r/blob/main/docs/model-privacy.md) |
 
 For regulated work, review migrated code and outputs under your organization's
 SOPs. Automated translation does not replace required independent review or QC.
@@ -501,4 +495,4 @@ companion site. Its workflow differs from this R package.
 
 ## License
 
-Licensed under the Apache License, version 2.0 or later. See the [license text](https://github.com/songyue-chen/sas2r/blob/4e5bddd7a9f591840247ac2f00a0a5539a6f3d71/LICENSE.md).
+Licensed under the Apache License, version 2.0 or later. See the [license text](https://github.com/songyue-chen/sas2r/blob/main/LICENSE.md).
