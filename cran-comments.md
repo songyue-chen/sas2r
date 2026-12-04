@@ -29,10 +29,10 @@ The checks run with haven 2.6.0 on every platform except R 4.1.3, where haven
 
 ## Submission archive and checks
 
-The submission file is `sas2r_0.6.2.tar.gz` (869,984 bytes). It was built with
+The submission file is `sas2r_0.6.2.tar.gz` (869,177 bytes). It was built with
 R 4.6.2 on Linux from release commit
-`a2ca1dd6383de76346ed49af757bdc04afd4d9c7`. Its SHA-256 is
-`540c07f8728640ff842d02660c165efc41b6f0c1d8d6f811681881dae9f512d1`.
+`0384cf7cda52d1df7c65ae5a5d55880569196aa8`. Its SHA-256 is
+`af8ca6394d3c3307c54c44ade705e8cac3c11519c50cb247551d0964857ff83c`.
 The package code, namespace, help and installed files match the development
 commit above, apart from three documentation links (one vignette, two installed
 example files) that point to the release branch instead of the development
@@ -44,15 +44,15 @@ checks. The Linux release and R-devel jobs checked both PDF and HTML manuals.
 
 | Platform | haven | Overall check | Tests |
 | --- | --- | ---: | ---: |
-| Windows R-devel (r90926) | 2.6.0 | 276 s | 162 s |
-| Windows R release (4.6.2) | 2.6.0 | 179 s | 107 s |
-| Linux R-devel (r91009) | 2.6.0 | 150 s | 95 s |
-| Linux R release (4.6.2) | 2.6.0 | 177 s | 117 s |
-| Linux R 4.1.3 | 2.5.5 | 234 s | 148 s |
-| macOS R release (4.6.2) | 2.6.0 | 216 s | 115 s |
+| Windows R-devel (r90926) | 2.6.0 | 205 s | 113 s |
+| Windows R release (4.6.2) | 2.6.0 | 306 s | 178 s |
+| Linux R-devel (r91021) | 2.6.0 | 234 s | 123 s |
+| Linux R release (4.6.2) | 2.6.0 | 167 s | 94 s |
+| Linux R 4.1.3 | 2.5.5 | 121 s | 69 s |
+| macOS R release (4.6.2) | 2.6.0 | 192 s | 103 s |
 
 Times are elapsed seconds and exclude runner and dependency setup. The archive
-contains 103 representative test files. Each platform passed 5,838 assertions
+contains 103 representative test files. Each platform passed 5,823 assertions
 with 12 source-checkout skips.
 
 The complete development suite, pinned to the development commit, ran against
@@ -64,6 +64,6 @@ with the global workspace locked (`lockEnvironment(globalenv())`), with haven
 2.5.5 and with haven 2.6.0.
 
 CRAN listed no reverse dependencies, including Suggests and Enhances, on
-December 3, 2026.
+December 4, 2026.
 
-[Platform checks and source archive](https://github.com/songyue-chen/sas2r/actions/runs/47051463992)
+[Platform checks and source archive](https://github.com/songyue-chen/sas2r/actions/runs/47240893389)
