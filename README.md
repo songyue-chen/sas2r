@@ -490,8 +490,8 @@ reruns need new QC and do not automatically update the saved migration report.
 For regulated work, review migrated code and outputs under your organization's
 SOPs. Automated translation does not replace required independent review or QC.
 
-For quick browser-based code translation, see the separate [sas2r.ai](https://sas2r.ai)
-companion site. Its workflow differs from this R package.
+For quick browser-based code translation, see the separate sas2r.ai companion
+site. Its workflow differs from this R package.
 
 ## License
 
