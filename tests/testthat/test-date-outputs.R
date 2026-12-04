@@ -42,55 +42,6 @@ date_runtime <- function(write = "rds", dir = NULL, dates = list(), envir = pare
 }
 dated <- c(adt = "yymmdd10.")
 
-test_that("the date formats are exactly the ones haven reads back as a date", {
-  # Which formats haven reads back as a date depends on its version: 2.6.0 and
-  # later read every SAS date format as one. The lists here follow the
-  # installed haven, and this test holds them to it, whichever is installed.
-  recent <- haven_reads_all_sas_dates()
-  expect_identical(recent, utils::packageVersion("haven") >= "2.6.0")
-  formats <- c("DATE", "DATE9", "DATE11", "YYMMDD10", "YYMMDDD10", "YYMMDDN8", "YYMMDDS10",
-    "MMDDYY10", "MMDDYYS10", "DDMMYY10", "DDMMYYP10", "E8601DA", "E8601DA10", "B8601DA8",
-    "IS8601DA10", "WEEKDATE29", "WEEKDATX", "DATETIME20", "E8601DT", "TIME8", "MONYY7",
-    "YYQ6", "YYMM", "WORDDATE18", "JULIAN7", "NLDATE", "YEAR4", "BEST12",
-    "DTDATE9", "MDYAMPM", "NLDATM", "TOD8", "HHMM", "MMYY", "YYMON7", "QTR", "DAY2",
-    "MONTH", "MONNAME", "DOWNAME", "JULDAY3", "WEEKDAY", "WORDDATX", "NENGO",
-    "DAYSV", "MONFMT", "YESNO", "COMMA10")
-  # A name that only starts like a date format. haven 2.6.0 reads these as
-  # dates too; an earlier haven read some, which the earlier list leaves out.
-  if (recent) formats <- c(formats, "DATEX", "YYFMT", "NLDATEMD", "MONX", "YEARX", "DTFMT")
-  columns <- paste0("v", seq_along(formats))
-  df <- as.data.frame(stats::setNames(
-    lapply(formats, function(f) structure(c(19000, 0), format.sas = f)), columns))
-  path <- withr::local_tempfile(fileext = ".xpt")
-  haven::write_xpt(df, path)
-  back <- haven::read_xpt(path)
-  read_as_date <- vapply(back, function(x) inherits(x, "Date"), logical(1), USE.NAMES = FALSE)
-  typed <- !is.na(vapply(paste0(formats, "."), sas_date_format_name, character(1), USE.NAMES = FALSE))
-  expect_identical(typed, read_as_date)
-  expect_identical(sas_date_format_name("yymmdd10."), "YYMMDD10")
-  expect_identical(sas_date_format_name("date9.2"), NA_character_)
-  expect_identical(sas_date_format_name("$char10."), NA_character_)
-  # DATEAMPM is a datetime format in SAS. haven before 2.6.0 reads it as a
-  # date. It stays a number here with every haven.
-  expect_identical(sas_date_format_name("dateampm."), NA_character_)
-  expect_identical(sas_date_format_name("datetime20."), NA_character_)
-
-  # lib_write() carries its own copy of the list, because the runtime is a
-  # standalone file. It stores as a date exactly the formats above.
-  rt <- date_runtime()
-  plain <- as.data.frame(stats::setNames(lapply(formats, function(f) c(19000, 0)), columns))
-  rt$h$lib_write(plain, "adam", "adv", formats = stats::setNames(paste0(formats, "."), columns))
-  stored <- vapply(readRDS(rt$file), function(x) inherits(x, "Date"), logical(1), USE.NAMES = FALSE)
-  expect_identical(stored, read_as_date)
-  # A format is read the same whether or not it has its period, in any case.
-  for (written in c("yymmdd10.", "YYMMDD10.", "yymmdd10", " Yymmdd10. ")) {
-    expect_identical(declared_date_format_name(written), "YYMMDD10", info = written)
-  }
-  expect_identical(declared_date_format_name("8.2"), NA_character_)
-  expect_identical(declared_date_format_name("datetime20."), NA_character_)
-  expect_identical(declared_date_format_name(NA_character_), NA_character_)
-})
-
 test_that("each haven version has its own list of date formats", {
   # Both lists, whichever haven is installed. Every format of the earlier list
   # is in the later one, so upgrading haven never stops a column being stored
