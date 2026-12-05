@@ -1,9 +1,10 @@
-# sas2r 0.6.2 development status
+# sas2r development status
 
-The published version is [sas2r 0.5.8](https://CRAN.R-project.org/package=sas2r).
-Version 0.6.2 is under review on `develop`. The
-[0.5.8 submission record](https://github.com/songyue-chen/sas2r/blob/e28af41d73e5b577c9ed4c628539c635a3340c20/cran-comments.md)
-contains the earlier release's checks and correspondence.
+The published version is [sas2r 0.6.2](https://CRAN.R-project.org/package=sas2r),
+on CRAN since December 4, 2026. Changes for the next version are reviewed on
+`develop`. The
+[0.6.2 submission record](https://github.com/songyue-chen/sas2r/blob/3e5dfb981bb810c3c2679db12ae8136be27d2f6b/cran-comments.md)
+contains that release's archive and checks.
 
 ## Development checks
 
