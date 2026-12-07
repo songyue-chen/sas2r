@@ -20,7 +20,7 @@ from PIL import Image
 from playwright.sync_api import sync_playwright
 
 OUT = Path(__file__).resolve().parent.parent / "man" / "figures"
-W, H, SCALE = 1000, 742, 1.6
+W, H, SCALE = 1000, 742, 1.2
 FONT = "'Avenir Next', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif"
 MONO = "Menlo, Consolas, 'DejaVu Sans Mono', monospace"
 
@@ -82,10 +82,12 @@ EDGES = {
 }
 # text, x, y, anchor
 EDGE_LABELS = [
-    ("yes: next ready program", 234, 207, "middle"),
-    ("no", 104, 520, "start"),
+    ("yes: next ready program or macro", 234, 207, "middle"),
+    ("no", 963, 118, "middle"),
     ("yes, or repair limit reached", 894, 272, "end"), ("no", 892, 374, "start"),
-    ("yes, or", 803, 568, "middle"), ("limit reached", 803, 601, "middle"), ("no", 673, 634, "start"),
+    ("yes, limit", 803, 550, "middle"), ("reached, or", 803, 568, "middle"),
+    ("no supported", 803, 601, "middle"), ("fix", 803, 619, "middle"),
+    ("no", 673, 634, "start"), ("if supported by SAS", 658, 679, "middle"),
 ]
 
 
@@ -209,18 +211,18 @@ def story():
     s.update(node="sas", caption="Preflight checks the SAS programs, macros and inputs")
     frames.append((dict(s), 800))
     go("sas-pre", 1200)
-    go("pre-map", 1200, "Graph 1 finds what each program depends on", "deps")
+    go("pre-map", 1200, "Graph 1 finds dependencies and sets the order", "deps")
     go("map-order", 900, box="deps")
     go("order-next", 1500, "The next program with its dependencies ready goes to graph 2", "deps")
     go("next-trans", 1300, "Graph 2 writes, checks, reviews and runs the R code", "program")
     for edge in ("trans-checks", "checks-review", "review-run"):
-        go(edge, 800, box="program")
+        go(edge, 940, box="program")
     go("run-gate", 1200, "A problem sends the code to the AI fixer", "program", False)
     go("gate-fix", 1500, box="program")
-    go("fix-checks", 800, "The repaired code goes through the same steps again", "program")
-    go("checks-review", 700, box="program")
-    go("review-run", 700, box="program")
-    go("run-gate", 900, box="program", ok=True)
+    go("fix-checks", 940, "The repaired code goes through the same steps again", "program")
+    go("checks-review", 940, box="program")
+    go("review-run", 940, box="program")
+    go("run-gate", 1200, "The code passes, so the next program can start", "program", True)
     go("gate-next", 2000, "This repeats for every program and called macro", "deps")
     go("next-final", 1500, "When none are left, any open review is completed")
     go("final-study", 1400, "Graph 3 runs the whole study and checks its outputs", "whole")
@@ -229,8 +231,8 @@ def story():
     go("sgate-sfix", 1400, box="whole")
     go("sfix-sreview", 1100, "The change is reviewed, then the study runs again", "whole")
     go("sreview-study", 900, box="whole")
-    go("study-outputs", 800, box="whole")
-    go("outputs-sgate", 900, box="whole", ok=True)
+    go("study-outputs", 940, box="whole")
+    go("outputs-sgate", 1200, "The outputs pass their checks", "whole", True)
     go("sgate-report", 3500, "You get the R code, outputs and a report of what passed and what needs attention")
     return frames
 

@@ -41,14 +41,19 @@ which one is active.
    and run. A problem goes to the fixer, and the repaired code goes through the
    same steps again.
 3. The **study graph** runs all programs together and checks the outputs and any
-   supplied references. A repair here is reviewed before the study runs again.
+   supplied references. A problem is repaired only when the SAS source supports
+   the fix, and the repair is reviewed before the study runs again. Otherwise,
+   the problem goes to the report.
+
+Between graphs 2 and 3, the reviewer completes any open reviews: code that has
+no finished review yet, or that needs a new one after a later repair.
 
 <details>
 <summary>The same workflow as a still diagram</summary>
 
 ```mermaid
 flowchart TD
-    source["Preflight: check sources, inputs and dependencies"] --> find
+    source["Preflight: check sources and inputs"] --> find
     subgraph deps["1. Dependency graph"]
         find["Find what each program depends on"] --> order["Set the order"]
         order --> ready{"Coordinator: programs left?"}
@@ -68,11 +73,11 @@ flowchart TD
     subgraph whole["3. Study graph"]
         study["Run the full study pipeline"] --> outputs["Check outputs and supplied references"]
         outputs --> study_passed{"Passed?"}
-        study_passed -->|"No"| study_fixer["AI fixer: repair source-supported problems"]
+        study_passed -->|"No, and SAS supports a fix"| study_fixer["AI fixer: repair source-supported problems"]
         study_fixer --> study_review["AI reviewer: check the change"]
         study_review -->|"Run again"| study
     end
-    study_passed -->|"Yes, or limit reached"| report["Save R, outputs, findings and run status"]
+    study_passed -->|"Yes, limit reached, or no supported fix"| report["Save R, outputs, findings and run status"]
 ```
 
 </details>
@@ -156,9 +161,11 @@ Make `DEEPSEEK_API_KEY` available to your R session before translation. For Gemi
 Flash or another provider, replace the `llm:` block with its complete
 [provider profile](https://github.com/songyue-chen/sas2r/blob/develop/docs/llm-providers.md#2-configuration-examples-_sas2ryml).
 
-Every `budget:` limit is commented out by default: observe mode records usage
-without stopping requests, so translation finishes without interruption.
-Uncomment a limit only if you want the run to stop when it is reached. The
+The example above sets no `budget:` limits: observe mode records usage
+without stopping requests, so translation finishes without interruption. The
+[example configuration](https://github.com/songyue-chen/sas2r/blob/develop/inst/examples/_sas2r.example.yml)
+lists the limits, all commented out. Uncomment a limit only if you want the run
+to stop when it is reached. The
 code style keys `dialect` and `allowlist` are described in
 [code style and packages](https://github.com/songyue-chen/sas2r/blob/develop/docs/running-migrations.md#code-style-and-packages).
 
