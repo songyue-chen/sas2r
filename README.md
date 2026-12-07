@@ -1,4 +1,4 @@
-# sas2r: SAS to R for statistical programming
+# sas2r: SAS to R for statistical programming <img src="man/figures/logo.png" align="right" height="139" alt="sas2r logo" />
 
 **sas2r** helps statistical programmers and biostatisticians translate SAS
 programs for SDTM, ADaM, tables, listings and figures into R. It combines
@@ -30,24 +30,52 @@ version is on [CRAN](https://CRAN.R-project.org/package=sas2r).
 
 ## How a migration runs
 
+A migration moves through three connected graphs. The highlighted box shows
+which one is active.
+
+<img src="man/figures/workflow.gif" width="100%" alt="Animated workflow. Preflight reads the SAS programs. The dependency graph sets the order and picks the next ready program. The program graph translates, checks, reviews and runs it, with a limited repair loop. The study graph runs all programs together and checks the outputs, with its own repair loop. The run ends with the R code, outputs and a report." />
+
+1. The **dependency graph** is built from the SAS sources. It decides which
+   program or called macro is ready next.
+2. The **program graph** handles one program or macro: translate, check, review
+   and run. A problem goes to the fixer, and the repaired code goes through the
+   same steps again.
+3. The **study graph** runs all programs together and checks the outputs and any
+   supplied references. A repair here is reviewed before the study runs again.
+
+<details>
+<summary>The same workflow as a still diagram</summary>
+
 ```mermaid
 flowchart TD
-    source["Preflight: check sources, inputs and dependencies"] --> coordinator["Coordinator: assign programs when dependencies are ready"]
-    coordinator --> translator
-    subgraph program["Each program or called macro"]
+    source["Preflight: check sources, inputs and dependencies"] --> find
+    subgraph deps["1. Dependency graph"]
+        find["Find what each program depends on"] --> order["Set the order"]
+        order --> ready{"Coordinator: programs left?"}
+    end
+    ready -->|"Yes: next ready program or macro"| translator
+    subgraph program["2. Program graph"]
         translator["AI translator: write R from SAS"] --> checks["Automated code checks"]
         checks --> reviewer["AI reviewer: independently check R against SAS"]
         reviewer --> execution["Run R and check execution"]
-        checks -->|"Code problem"| fixer["AI fixer: repair source-supported problems"]
-        reviewer -->|"Review finding"| fixer
-        execution -->|"Execution problem"| fixer
+        execution --> passed{"Passed?"}
+        passed -->|"No"| fixer["AI fixer: repair source-supported problems"]
         fixer -->|"Recheck revised code"| checks
     end
-    execution -->|"Initial processing finished"| final_review["Complete reviews for the selected code"]
-    final_review --> study["Run the full study pipeline and check outputs / supplied references"]
-    study -->|"Source-supported repair; allowance remains"| fixer
-    study --> report["Save R, outputs, findings and run status"]
+    passed -->|"Yes, or repair limit reached"| ready
+    ready -->|"No"| final_review["AI reviewer: complete open reviews"]
+    final_review --> study
+    subgraph whole["3. Study graph"]
+        study["Run the full study pipeline"] --> outputs["Check outputs and supplied references"]
+        outputs --> study_passed{"Passed?"}
+        study_passed -->|"No"| study_fixer["AI fixer: repair source-supported problems"]
+        study_fixer --> study_review["AI reviewer: check the change"]
+        study_review -->|"Run again"| study
+    end
+    study_passed -->|"Yes, or limit reached"| report["Save R, outputs, findings and run status"]
 ```
+
+</details>
 
 The **translator**, **reviewer** and **fixer** are separate AI roles. The
 **coordinator** is package logic that assigns work and controls program order,
