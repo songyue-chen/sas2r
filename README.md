@@ -1,4 +1,4 @@
-# sas2r: SAS to R for statistical programming
+# sas2r: SAS to R for statistical programming <img src="man/figures/logo.png" align="right" height="139" alt="sas2r logo" />
 
 **sas2r** helps statistical programmers and biostatisticians translate SAS
 programs for SDTM, ADaM, tables, listings and figures into R. It combines
@@ -29,34 +29,36 @@ what each version added.
 
 ## How a migration runs
 
-```mermaid
-flowchart TD
-    source["Preflight: check sources, inputs and dependencies"] --> coordinator["Coordinator: assign programs when dependencies are ready"]
-    coordinator --> translator
-    subgraph program["Each program or called macro"]
-        translator["AI translator: write R from SAS"] --> checks["Automated code checks"]
-        checks --> reviewer["AI reviewer: independently check R against SAS"]
-        reviewer --> execution["Run R and check execution"]
-        checks -->|"Code problem"| fixer["AI fixer: repair source-supported problems"]
-        reviewer -->|"Review finding"| fixer
-        execution -->|"Execution problem"| fixer
-        fixer -->|"Recheck revised code"| checks
-    end
-    execution -->|"Initial processing finished"| final_review["Complete reviews for the selected code"]
-    final_review --> study["Run the full study pipeline and check outputs / supplied references"]
-    study -->|"Source-supported repair; allowance remains"| fixer
-    study --> report["Save R, outputs, findings and run status"]
-```
+Preflight first checks the SAS programs, macros and inputs. The migration then
+moves through three connected graphs. The highlighted box shows which one is
+active.
+
+<img src="man/figures/workflow.gif" width="100%" alt="Animated workflow. Preflight reads the SAS programs. The dependency graph sets the order and picks the next ready program. The program level translates, checks, reviews and runs it, with a limited repair loop. The study level runs all programs together and checks the outputs, and looks for the cause of a problem before any repair. The run ends with the R code, outputs and a report." />
+
+1. The **dependency graph** is built from the SAS sources. It decides which
+   program or called macro is ready next.
+2. The **program level** handles one program or macro: translate, check, review
+   and run. A problem goes to the fixer, and the repaired code goes through the
+   same steps again.
+3. The **study level** runs all programs together and checks the outputs and any
+   supplied references. sas2r looks for the cause of a problem before any
+   repair. When outputs differ from a reference, the reviewer first compares the
+   R code with the SAS source. A problem is repaired only when the SAS source
+   supports the fix, and the reviewer checks the repair before the study runs
+   again. Otherwise, the problem goes to the report.
+
+Between the program and study levels, the reviewer completes any open reviews:
+code that has no finished review yet, or that needs a new one after a later
+repair.
 
 The **translator**, **reviewer** and **fixer** are separate AI roles. The
 **coordinator** is package logic that assigns work and controls program order,
-repair limits and spending. Repairs return through the checks; unresolved
-problems are reported rather than treated as successful translations. A
-reference difference prompts investigation against the SAS source before repair.
+repair limits and spending. When a repair limit is reached, the run moves on;
+unresolved problems are reported rather than treated as successful translations.
 
-Dependencies come from the SAS sources. For example, a summary program waits
-for the program that creates its analysis dataset. Independent translation and
-review can overlap; execution tests, repairs and the full study run happen one
+A program waits for the programs it depends on. For example, a summary program
+waits for the program that creates its analysis dataset. Independent translation
+and review can overlap; execution tests, repairs and the full study run happen one
 at a time. See the [workflow guide](https://github.com/songyue-chen/sas2r/blob/main/docs/running-migrations.md#workflow-and-review-order)
 for review timing and how earlier passing results are protected.
 
@@ -127,9 +129,11 @@ Make `DEEPSEEK_API_KEY` available to your R session before translation. For Gemi
 Flash or another provider, replace the `llm:` block with its complete
 [provider profile](https://github.com/songyue-chen/sas2r/blob/main/docs/llm-providers.md#2-configuration-examples-_sas2ryml).
 
-Every `budget:` limit is commented out by default: observe mode records usage
-without stopping requests, so translation finishes without interruption.
-Uncomment a limit only if you want the run to stop when it is reached. The
+The example above sets no `budget:` limits: observe mode records usage
+without stopping requests, so translation finishes without interruption. The
+[example configuration](https://github.com/songyue-chen/sas2r/blob/main/inst/examples/_sas2r.example.yml)
+lists the limits, all commented out. Uncomment a limit only if you want the run
+to stop when it is reached. The
 code style keys `dialect` and `allowlist` are described in
 [code style and packages](https://github.com/songyue-chen/sas2r/blob/main/docs/running-migrations.md#code-style-and-packages).
 
