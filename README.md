@@ -9,8 +9,7 @@ The package **does not require SAS** to translate or run generated R. Comparing
 results with SAS requires matching reference outputs. AI review does not replace
 independent programming or your organization's statistical QC procedures.
 
-**This README describes the development version of sas2r.** The released
-version is on [CRAN](https://CRAN.R-project.org/package=sas2r).
+The released version is on [CRAN](https://CRAN.R-project.org/package=sas2r).
 `packageVersion("sas2r")` shows the version you have installed, and the
 [change log](https://github.com/songyue-chen/sas2r/blob/develop/NEWS.md) lists what each version added.
 
@@ -30,8 +29,9 @@ version is on [CRAN](https://CRAN.R-project.org/package=sas2r).
 
 ## How a migration runs
 
-A migration moves through three connected graphs. The highlighted box shows
-which one is active.
+Preflight first checks the SAS programs, macros and inputs. The migration then
+moves through three connected graphs. The highlighted box shows which one is
+active.
 
 <img src="man/figures/workflow.gif" width="100%" alt="Animated workflow. Preflight reads the SAS programs. The dependency graph sets the order and picks the next ready program. The program level translates, checks, reviews and runs it, with a limited repair loop. The study level runs all programs together and checks the outputs, and looks for the cause of a problem before any repair. The run ends with the R code, outputs and a report." />
 
@@ -51,51 +51,14 @@ Between the program and study levels, the reviewer completes any open reviews:
 code that has no finished review yet, or that needs a new one after a later
 repair.
 
-<details>
-<summary>The same workflow as a still diagram</summary>
-
-```mermaid
-flowchart TD
-    source["Preflight: check sources and inputs"] --> find
-    subgraph deps["1. Dependency graph"]
-        find["Find what each program depends on"] --> order["Set the order"]
-        order --> ready{"Coordinator: programs left?"}
-    end
-    ready -->|"Yes: next ready program or macro"| translator
-    subgraph program["2. Program level"]
-        translator["AI translator: write R from SAS"] --> checks["Automated code checks"]
-        checks --> reviewer["AI reviewer: independently check R against SAS"]
-        reviewer --> execution["Run R and check execution"]
-        execution --> passed{"Passed?"}
-        passed -->|"No"| fixer["AI fixer: repair source-supported problems"]
-        fixer -->|"Recheck revised code"| checks
-    end
-    passed -->|"Yes, or repair limit reached"| ready
-    ready -->|"No"| final_review["AI reviewer: complete open reviews"]
-    final_review --> study
-    subgraph whole["3. Study level"]
-        study["Run the full study pipeline"] --> outputs["Check outputs and supplied references"]
-        outputs --> study_passed{"Passed?"}
-        study_passed -->|"No"| cause["Find the cause, with the AI reviewer if needed"]
-        cause -->|"Fix supported by SAS"| study_fixer["AI fixer: repair source-supported problems"]
-        study_fixer --> study_review["AI reviewer: check the change"]
-        study_review -->|"Run again"| study
-    end
-    study_passed -->|"Yes, or limit reached"| report["Save R, outputs, findings and run status"]
-    cause -->|"No supported fix"| report
-```
-
-</details>
-
 The **translator**, **reviewer** and **fixer** are separate AI roles. The
 **coordinator** is package logic that assigns work and controls program order,
-repair limits and spending. Repairs return through the checks; unresolved
-problems are reported rather than treated as successful translations. A
-reference difference prompts investigation against the SAS source before repair.
+repair limits and spending. When a repair limit is reached, the run moves on;
+unresolved problems are reported rather than treated as successful translations.
 
-Dependencies come from the SAS sources. For example, a summary program waits
-for the program that creates its analysis dataset. Independent translation and
-review can overlap; execution tests, repairs and the full study run happen one
+A program waits for the programs it depends on. For example, a summary program
+waits for the program that creates its analysis dataset. Independent translation
+and review can overlap; execution tests, repairs and the full study run happen one
 at a time. See the [workflow guide](https://github.com/songyue-chen/sas2r/blob/develop/docs/running-migrations.md#workflow-and-review-order)
 for review timing and how earlier passing results are protected.
 
