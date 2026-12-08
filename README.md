@@ -33,20 +33,23 @@ version is on [CRAN](https://CRAN.R-project.org/package=sas2r).
 A migration moves through three connected graphs. The highlighted box shows
 which one is active.
 
-<img src="man/figures/workflow.gif" width="100%" alt="Animated workflow. Preflight reads the SAS programs. The dependency graph sets the order and picks the next ready program. The program graph translates, checks, reviews and runs it, with a limited repair loop. The study graph runs all programs together and checks the outputs, with its own repair loop. The run ends with the R code, outputs and a report." />
+<img src="man/figures/workflow.gif" width="100%" alt="Animated workflow. Preflight reads the SAS programs. The dependency graph sets the order and picks the next ready program. The program level translates, checks, reviews and runs it, with a limited repair loop. The study level runs all programs together and checks the outputs, and looks for the cause of a problem before any repair. The run ends with the R code, outputs and a report." />
 
 1. The **dependency graph** is built from the SAS sources. It decides which
    program or called macro is ready next.
-2. The **program graph** handles one program or macro: translate, check, review
+2. The **program level** handles one program or macro: translate, check, review
    and run. A problem goes to the fixer, and the repaired code goes through the
    same steps again.
-3. The **study graph** runs all programs together and checks the outputs and any
-   supplied references. A problem is repaired only when the SAS source supports
-   the fix, and the repair is reviewed before the study runs again. Otherwise,
-   the problem goes to the report.
+3. The **study level** runs all programs together and checks the outputs and any
+   supplied references. sas2r looks for the cause of a problem before any
+   repair. When outputs differ from a reference, the reviewer first compares the
+   R code with the SAS source. A problem is repaired only when the SAS source
+   supports the fix, and the reviewer checks the repair before the study runs
+   again. Otherwise, the problem goes to the report.
 
-Between graphs 2 and 3, the reviewer completes any open reviews: code that has
-no finished review yet, or that needs a new one after a later repair.
+Between the program and study levels, the reviewer completes any open reviews:
+code that has no finished review yet, or that needs a new one after a later
+repair.
 
 <details>
 <summary>The same workflow as a still diagram</summary>
@@ -59,7 +62,7 @@ flowchart TD
         order --> ready{"Coordinator: programs left?"}
     end
     ready -->|"Yes: next ready program or macro"| translator
-    subgraph program["2. Program graph"]
+    subgraph program["2. Program level"]
         translator["AI translator: write R from SAS"] --> checks["Automated code checks"]
         checks --> reviewer["AI reviewer: independently check R against SAS"]
         reviewer --> execution["Run R and check execution"]
@@ -70,14 +73,16 @@ flowchart TD
     passed -->|"Yes, or repair limit reached"| ready
     ready -->|"No"| final_review["AI reviewer: complete open reviews"]
     final_review --> study
-    subgraph whole["3. Study graph"]
+    subgraph whole["3. Study level"]
         study["Run the full study pipeline"] --> outputs["Check outputs and supplied references"]
         outputs --> study_passed{"Passed?"}
-        study_passed -->|"No, and SAS supports a fix"| study_fixer["AI fixer: repair source-supported problems"]
+        study_passed -->|"No"| cause["Find the cause, with the AI reviewer if needed"]
+        cause -->|"Fix supported by SAS"| study_fixer["AI fixer: repair source-supported problems"]
         study_fixer --> study_review["AI reviewer: check the change"]
         study_review -->|"Run again"| study
     end
-    study_passed -->|"Yes, limit reached, or no supported fix"| report["Save R, outputs, findings and run status"]
+    study_passed -->|"Yes, or limit reached"| report["Save R, outputs, findings and run status"]
+    cause -->|"No supported fix"| report
 ```
 
 </details>
