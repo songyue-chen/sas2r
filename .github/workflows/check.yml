@@ -9,10 +9,27 @@ jobs:
   source-archive:
     name: Build submission archive
     runs-on: ubuntu-latest
+    outputs:
+      released_docs_only: ${{ steps.released.outputs.docs_only }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      # A version is tagged after CRAN publishes it. If only documentation
+      # changed since that tag, the version may stay the same. Any other change,
+      # or a version without a tag, keeps the full version check.
+      - name: Compare with the released version
+        id: released
+        run: |
+          tag="refs/tags/v$(sed -n 's/^Version: *//p' DESCRIPTION)"
+          docs_only=false
+          if git fetch --quiet --depth=1 origin "$tag:$tag" &&
+             git diff --quiet "$tag" HEAD -- . ':!README.md' ':!man/figures' \
+               ':!cran-comments.md' ':!docs' ':!.github'; then
+            docs_only=true
+          fi
+          echo "$tag: only documentation changed since release: $docs_only"
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
       - uses: r-lib/actions/setup-r@v2
         with: { r-version: release, use-public-rspm: true }
       - uses: r-lib/actions/setup-pandoc@v2
@@ -57,6 +74,8 @@ jobs:
       _R_CHECK_LIMIT_CORES_: "true"
       # Run incoming checks on the current Linux and Windows development builds.
       _R_CHECK_CRAN_INCOMING_: ${{ matrix.r == 'devel' && 'true' || 'false' }}
+      # Skips only the comparison with the version on CRAN.
+      _R_CHECK_CRAN_INCOMING_SKIP_VERSIONS_: ${{ needs.source-archive.outputs.released_docs_only == 'true' && 'true' || 'false' }}
       # Use TinyTeX directly instead of the host's texi2dvi shell driver.
       R_TEXI2DVICMD: "emulation"
       SAS2R_WORKER_FAILURE_LOG_DIR: ${{ github.workspace }}/worker-failure-logs
