@@ -300,19 +300,27 @@ sas2r_lib_member_path <- function(dir, member, ext) {
 #' @param reg A resolved library registry entry.
 #' @param member A dataset member name, without a path or extension.
 #' @return A list containing `type` and `path`, or `NULL` for an absent member.
-#'   The write directory precedes the read directory; formats are tried in
-#'   RDS, SAS7BDAT, XPT order. Directories are not dataset member files.
+#'   The write directory precedes the read directory. In each, the
+#'   library's own format is tried first (its `write` format in the write
+#'   directory, its `engine` in the read directory), then RDS, SAS7BDAT and
+#'   XPT. Directories are not dataset member files.
+#' @param list_files Optional function that returns the member files of a
+#'   directory. A caller that looks up many members passes one that lists
+#'   each directory once.
 #' @keywords internal
-sas2r_lib_member_file <- function(reg, member) {
+sas2r_lib_member_file <- function(reg, member, list_files = NULL) {
   sas2r_lib_member_path("", member, "")
+  if (is.null(list_files)) list_files <- function(path) {
+    files <- list.files(path, full.names = TRUE)
+    files[!dir.exists(files)]
+  }
   write_dir <- if (!is.null(reg$write_path)) reg$write_path else reg$path
   read_dir <- if (!is.null(reg$read_path)) reg$read_path else reg$path
   locations <- list(list(path = write_dir, types = unique(c(reg$write, "rds", "sas7bdat", "xpt"))),
                     list(path = read_dir, types = unique(c(reg$engine, "rds", "sas7bdat", "xpt"))))
   for (location in locations) {
     if (is.null(location$path) || is.na(location$path) || !nzchar(location$path)) next
-    files <- list.files(location$path, full.names = TRUE)
-    files <- files[!dir.exists(files)]
+    files <- list_files(location$path)
     for (type in location$types) {
       hits <- files[tolower(basename(files)) == paste0(tolower(member), ".", type)]
       if (length(hits) > 1L) stop("Ambiguous dataset member: ", member, call. = FALSE)

@@ -165,3 +165,107 @@ test_that("chained DATA-step conditions no longer require an LLM fallback", {
   expect_true(any(lint$kind == "nested_comparison" & lint$level == "warn"))
   expect_false(any(lint$kind == "nested_comparison" & lint$level == "error"))
 })
+
+eval_sas_value <- function(text, data) {
+  eval(parse(text = sas_value_to_r(text))[[1L]], data, asNamespace("sas2r"))
+}
+
+test_that("division by zero gives a missing value, as in SAS", {
+  skip_if_not_installed("dplyr")
+  # SAS sets the result to missing and writes a note; R would give Inf or NaN.
+  expect_identical(eval_sas_value("10/denom", list(denom = c(0, 1, NA))), c(NA, 10, NA))
+  expect_identical(eval_sas_value("(aval - base) / base * 100",
+    list(aval = c(5, 5, 0), base = c(4, 0, 0))), c(25, NA, NA))
+  expect_identical(eval_sas_value("a / (b - c)", list(a = 1, b = c(2, 3), c = c(2, 1))), c(NA, 0.5))
+  expect_identical(eval_sas_value("a / b / c", list(a = 8, b = c(2, 0, 2), c = c(2, 2, 0))), c(2, NA, NA))
+  expect_identical(eval_sas_value("a / (b / c)", list(a = 8, b = c(4, 0, 4), c = c(2, 2, 0))), c(4, NA, NA))
+  expect_identical(eval_sas_value("x / 0", list(x = c(1, 0))), c(NA_real_, NA_real_))
+  expect_identical(eval_sas_value("n / d", list(n = 6L, d = c(0L, 3L))), c(NA, 2))
+})
+
+test_that("only a divisor that can be zero is guarded", {
+  expect_identical(sas_value_to_r("10/denom"), "10 / dplyr::na_if(denom, 0)")
+  expect_identical(sas_value_to_r("a / (b - c) * 100"), "a / dplyr::na_if((b - c), 0) * 100")
+  # A nonzero constant cannot be zero, so the expression is left as written.
+  expect_identical(sas_value_to_r("wt / 2"), "wt / 2")
+  expect_identical(sas_value_to_r("x / 100.5 + y / -4"), "x / 100.5 + y / - 4")
+  # Arithmetic on constants is a constant too; one that is zero is guarded.
+  expect_identical(sas_value_to_r("secs / (60 * 60 * 24)"), "secs / (60 * 60 * 24)")
+  expect_identical(sas_value_to_r("x / (2 - 2)"), "x / dplyr::na_if((2 - 2), 0)")
+  # A slash inside a quoted value is text, not a division.
+  quoted <- sas_cond_to_r("unit = 'mg/dL' and a / b > 1")
+  expect_match(quoted, '"mg/dL"', fixed = TRUE)
+  expect_match(quoted, "dplyr::na_if(b, 0)", fixed = TRUE)
+  # Guarding an expression twice changes nothing.
+  once <- sas_value_to_r("a / b / (c / d)")
+  expect_identical(tidy_expr(once), once)
+})
+
+test_that("a condition on a quotient sees the missing value", {
+  skip_if_not_installed("dplyr")
+  keep <- eval(parse(text = sas_cond_to_r("num / den > 0"))[[1L]],
+    list(num = c(10, 10, -1), den = c(0, 2, 2)), asNamespace("sas2r"))
+  expect_identical(keep, c(FALSE, TRUE, FALSE))
+})
+
+eval_sas_cond <- function(text, data) {
+  eval(parse(text = sas_cond_to_r(text))[[1L]], data, asNamespace("sas2r"))
+}
+
+special_keys <- function() {
+  list(key = c(NA_real_, haven::tagged_na("a"), haven::tagged_na("b"), haven::tagged_na("_"), 1, 2))
+}
+
+test_that("a special missing literal is one value, not a dot followed by a name", {
+  expect_identical(sas_value_to_r(".A"), 'haven::tagged_na("a")')
+  expect_identical(sas_value_to_r(".z"), 'haven::tagged_na("z")')
+  expect_identical(sas_value_to_r("._"), 'haven::tagged_na("_")')
+  expect_identical(sas_cond_to_r("key = .A"), 'chr_cmp(key, haven::tagged_na("a"), "==")')
+  # The literal names no variable.
+  expect_identical(expr_vars("key = .A"), "key")
+  expect_identical(expr_vars("key in (.A, .B)"), "key")
+  # The ordinary missing value and decimal numbers are written as before.
+  expect_identical(sas_cond_to_r("key = ."), 'chr_cmp(key, NA_real_, "==")')
+  expect_identical(sas_value_to_r("x * .5"), "x * .5")
+  # A dot that follows a name is not a missing literal; this stays refused.
+  expect_error(sas_cond_to_r("first.a"), class = "sas2r_expr_parse_error")
+})
+
+test_that("a comparison with a special missing value follows SAS", {
+  keys <- special_keys()
+  # Equal only to itself.
+  expect_identical(eval_sas_cond("key = .A", keys), c(FALSE, TRUE, FALSE, FALSE, FALSE, FALSE))
+  expect_identical(eval_sas_cond("key ne ._", keys), c(TRUE, TRUE, TRUE, FALSE, TRUE, TRUE))
+  # SAS order: ._ < . < .A to .Z < numbers.
+  expect_identical(eval_sas_cond("key > .A", keys), c(FALSE, FALSE, TRUE, FALSE, TRUE, TRUE))
+  expect_identical(eval_sas_cond("key <= .", keys), c(TRUE, FALSE, FALSE, TRUE, FALSE, FALSE))
+  # Assigned, the value keeps its tag.
+  expect_identical(haven::na_tag(eval_sas_value(".B", list())), "b")
+})
+
+test_that("an IN list holding a missing value matches that missing value only", {
+  keys <- special_keys()
+  # `.` is the ordinary missing value; .A, .B and ._ are other values.
+  expect_identical(eval_sas_cond("key in (., 1)", keys), c(TRUE, FALSE, FALSE, FALSE, TRUE, FALSE))
+  expect_identical(eval_sas_cond("key in (. 1)", keys), c(TRUE, FALSE, FALSE, FALSE, TRUE, FALSE))
+  expect_identical(eval_sas_cond("key in (.)", keys), c(TRUE, FALSE, FALSE, FALSE, FALSE, FALSE))
+  expect_identical(eval_sas_cond("key not in (., 1)", keys), c(FALSE, TRUE, TRUE, TRUE, FALSE, TRUE))
+  expect_identical(eval_sas_cond("key in (.A, .B)", keys), c(FALSE, TRUE, TRUE, FALSE, FALSE, FALSE))
+  expect_identical(eval_sas_cond("key in (.a ._ 2)", keys), c(FALSE, TRUE, FALSE, TRUE, FALSE, TRUE))
+  expect_identical(eval_sas_cond("key not in (.A, ., 2)", keys), c(FALSE, FALSE, TRUE, TRUE, TRUE, FALSE))
+  # Used as a value, the membership test is 1 or 0.
+  expect_identical(eval_sas_value("key in (., .A)", keys), c(1, 1, 0, 0, 0, 0))
+  # In a longer condition.
+  expect_identical(eval_sas_cond("key in (., 1) and key ne 1", keys),
+                   c(TRUE, FALSE, FALSE, FALSE, FALSE, FALSE))
+})
+
+test_that("an IN list without a missing value is written as before", {
+  expect_identical(sas_cond_to_r("key in (1, 2)"), "key %in% c(1, 2)")
+  expect_identical(sas_cond_to_r("key not in (1 2)"), "key %notin% c(1, 2)")
+  expect_identical(sas_cond_to_r("grp in ('A', 'B ')"), 'sub("\\\\s+$", "", grp) %in% c("A", "B")')
+  # No missing value in the list: a missing key is not in it, whatever its tag.
+  keys <- special_keys()
+  expect_identical(eval_sas_cond("key in (1, 2)", keys), c(FALSE, FALSE, FALSE, FALSE, TRUE, TRUE))
+  expect_identical(eval_sas_cond("key not in (1, 2)", keys), c(TRUE, TRUE, TRUE, TRUE, FALSE, FALSE))
+})

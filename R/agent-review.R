@@ -216,7 +216,9 @@ review_program_revision <- function(
     helper_reference = helper_reference(), rulebook = load_rulebook(),
     worker = worker_binding_hash("reviewer", catalog,
       project_dir = project_dir %||% context$project$project_dir, schema = "program_review_v1"),
-    reviewer = llm[c("provider", "model", "model_parameters", "endpoint", "api_version")]
+    reviewer = llm_role_identity(llm, "reviewer",
+      project_dir = project_dir %||% context$project$project_dir,
+      fields = c("provider", "model", "model_parameters", "endpoint", "api_version"))
   ))
   if (isTRUE(identity_only)) return(review_key)
   events <- current_component_evidence(history_obj)$events %||% list()
@@ -225,7 +227,8 @@ review_program_revision <- function(
   events <- utils::tail(Filter(function(e) e$type %in%
     c("review_completed", "review_unavailable"), events), 1L)
   reusable <- Filter(function(e) identical(e$review_key, review_key) &&
-    e$review_record$verdict %in% c("reviewed_no_material_finding", "repair_required"), events)
+    e$review_record$verdict %in% c("reviewed_no_material_finding", "repair_required") &&
+    !length(review_verdict_problems(e$review_record$verdict, e$review_record$findings)), events)
   if (length(reusable)) {
     cached <- reusable[[length(reusable)]]$review_record
     cached$history <- history_obj
@@ -252,6 +255,8 @@ review_program_revision <- function(
     config = context$config %||% list()
   ))
 
+  classify <- function(raw) classify_review_findings(raw %||% list(), guidance, r_code, contract,
+    available = names(context$selected_revisions %||% list()))
   agent_res <- run_agent(
     spec = spec,
     llm = llm,
@@ -268,7 +273,9 @@ review_program_revision <- function(
     log_dir = if (!is.null(paths)) paths$logs else tempdir(),
     prompt_vars = prompt_vars,
     audit_context = audit_context,
-    usage_budget = usage_budget
+    usage_budget = usage_budget,
+    validate = function(data) review_verdict_problems(
+      data$verdict %||% "reviewed_no_material_finding", classify(data$findings))
   )
 
   verdict <- NULL
@@ -282,8 +289,7 @@ review_program_revision <- function(
     verdict <- data$verdict %||% "reviewed_no_material_finding"
     static_runnability <- data$static_runnability %||% "looks_runnable"
     unresolved_deps <- unique(as.character(unlist(data$unresolved_dependencies %||% character())))
-    findings <- classify_review_findings(data$findings %||% list(), guidance, r_code, contract,
-      available = names(context$selected_revisions %||% list()))
+    findings <- classify(data$findings)
     if (identical(verdict, "review_unavailable")) {
       reason <- if (length(unresolved_deps)) {
         paste("Unresolved review dependencies:", paste(unresolved_deps, collapse = ", "))
@@ -297,6 +303,13 @@ review_program_revision <- function(
     static_runnability <- "unknown"
     err_msg <- paste(as.character(if (is.list(agent_res$error)) agent_res$error$message else (agent_res$error %||% "")), collapse = "; ")
     reason <- if (nzchar(err_msg)) err_msg else as.character(agent_res$status %||% "review_unavailable")[1L]
+    if (!is.null(agent_res$rejected)) {
+      # The reviewer never gave a consistent answer. Its findings stay on the
+      # record for diagnosis; they are not a verdict and start no repair.
+      findings <- classify(agent_res$rejected$data$findings)
+      reason <- paste("Reviewer answer was inconsistent:",
+        paste(agent_res$rejected$errors, collapse = "; "))
+    }
   }
 
   review_id <- paste0("revw_", substr(migration_hash(list(component_id, revision_id, verdict, Sys.time(), tempfile("review-"))), 1L, 16L))
@@ -336,6 +349,12 @@ review_program_revision <- function(
       review_scope = review_scope,
       phase = phase,
       review_key = review_key,
+      # An answer the reviewer was asked to correct, kept whether or not a
+      # consistent answer followed.
+      inconsistent_answer = if (!is.null(agent_res$rejected)) list(
+        verdict = agent_res$rejected$data$verdict,
+        findings = agent_res$rejected$data$findings,
+        problem = agent_res$rejected$errors),
       status = if (identical(verdict, "review_unavailable")) "review_unavailable" else "ok",
       reason = if (identical(verdict, "review_unavailable")) reason else NULL,
       spend_usd = agent_res$spend_usd %||% 0,

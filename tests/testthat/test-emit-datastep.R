@@ -12,7 +12,7 @@ test_that("emitted code is complete, ordered, and parseable", {
   expect_match(em$code, '"Y", "==")', fixed = TRUE)
   expect_match(em$code, "mutate(bmi = wt / 2)", fixed = TRUE)
   expect_match(em$code, "filter\\(!\\(\\(is.na\\(bad\\) \\| bad < 0\\)\\)\\)")
-  expect_match(em$code, "select\\(usubjid, bmi, agegr\\)")
+  expect_match(em$code, "select(dplyr::everything() & c(usubjid, bmi, agegr))", fixed = TRUE)
   expect_match(em$code, "# sas L1")
   expect_type(em$stmt_map, "integer")
   expect_type(em$flags, "character")
@@ -145,4 +145,70 @@ test_that("T1 emission is case-insensitive about variable names, like SAS", {
   eval(parse(text = em$code), envir = e)
   out <- get("out1", envir = e)
   expect_identical(out$aval_double, c(20, 40))
+})
+
+run_data_step_emission <- function(src, input, name = "out") {
+  u <- sas_units(sas_statements(src))
+  em <- emit_data_step(parse_data_step(u[u$unit_type == "data_step", ]))
+  e <- new.env(parent = globalenv())
+  sys.source(system.file("templates", "sas2r-helpers.R", package = "sas2r"), e)
+  e$.sas2r_registry <- list(work = list(read_path = withr::local_tempdir(),
+                                        write_path = withr::local_tempdir(),
+                                        engine = "rds", write = "rds"))
+  e$lib_read <- function(libref, member) input
+  eval(parse(text = em$code), envir = e)
+  get(name, envir = e)
+}
+
+test_that("KEEP leaves the kept variables in the order the dataset has them", {
+  skip_if_not_installed("dplyr")
+  # A KEEP statement names variables; it does not move them.
+  out <- run_data_step_emission("data out; set work.src; keep b a; run;",
+    tibble::tibble(a = 1, b = 2, c = 3))
+  expect_identical(names(out), c("a", "b"))
+
+  # A variable the step creates comes after the ones it read.
+  made <- run_data_step_emission("data out; set work.src; d = a + b; keep d c a; run;",
+    tibble::tibble(a = 1, b = 2, c = 3))
+  expect_identical(names(made), c("a", "c", "d"))
+  expect_identical(made$d, 3)
+})
+
+test_that("KEEP still stops on a variable the dataset does not have", {
+  skip_if_not_installed("dplyr")
+  expect_error(run_data_step_emission("data out; set work.src; keep a nosuch; run;",
+    tibble::tibble(a = 1, b = 2)), "nosuch")
+})
+
+test_that("a comparison with the ordinary missing value leaves special missing values out", {
+  skip_if_not_installed("dplyr")
+  special <- tibble::tibble(
+    key = c(NA_real_, haven::tagged_na("a"), haven::tagged_na("b"), 1), obs = 1:4)
+  out <- run_data_step_emission("data out; set work.src; where key=.; run;", special)
+  expect_identical(out$obs, 1L)
+  rest <- run_data_step_emission("data out; set work.src; where key ne .; run;", special)
+  expect_identical(rest$obs, 2:4)
+})
+
+test_that("a flag computed from a quotient follows SAS division by zero", {
+  skip_if_not_installed("dplyr")
+  out <- run_data_step_emission("data out; set work.src; ratio=10/denom; pos=(ratio>0); run;",
+    tibble::tibble(denom = c(0, 1)))
+  expect_identical(out$ratio, c(NA, 10))
+  expect_identical(out$pos, c(0, 1))
+})
+
+test_that("special missing values in a WHERE list and an assignment follow SAS", {
+  skip_if_not_installed("dplyr")
+  special <- tibble::tibble(
+    key = c(NA_real_, haven::tagged_na("a"), haven::tagged_na("b"), 1), obs = 1:4)
+  listed <- run_data_step_emission("data out; set work.src; where key in (., .A); run;", special)
+  expect_identical(listed$obs, 1:2)
+  ordinary <- run_data_step_emission("data out; set work.src; where key in (., 1); run;", special)
+  expect_identical(ordinary$obs, c(1L, 4L))
+  flagged <- run_data_step_emission(
+    "data out; set work.src; is_a = (key = .A); reason = .B; run;", special)
+  expect_identical(flagged$is_a, c(0, 1, 0, 0))
+  expect_identical(haven::na_tag(flagged$reason), rep("b", 4L))
+  expect_named(flagged, c("key", "obs", "is_a", "reason"))
 })

@@ -389,7 +389,8 @@ AGENT_TOOL_LIMIT_MESSAGE <- paste(
 
 run_agent <- function(spec, llm, tools, user_content, log_dir = tempdir(),
                       prompt_vars = list(), on_charge = NULL,
-                      usage_budget = NULL, audit_context = list()) {
+                      usage_budget = NULL, audit_context = list(),
+                      validate = NULL) {
   # The console line a person watches names the agent and its target, so the
   # signal carries the audit context the agent already has. A failure that
   # escapes the loop is reported as one, then rethrown.
@@ -398,7 +399,8 @@ run_agent <- function(spec, llm, tools, user_content, log_dir = tempdir(),
   result <- tryCatch(
     run_agent_impl(spec, llm, tools, user_content, log_dir = log_dir,
                    prompt_vars = prompt_vars, on_charge = on_charge,
-                   usage_budget = usage_budget, audit_context = audit_context),
+                   usage_budget = usage_budget, audit_context = audit_context,
+                   validate = validate),
     error = function(error) {
       signal_agent_event("agent_finished", agent, audit_context,
                          status = "error", reason = conditionMessage(error))
@@ -428,7 +430,8 @@ AGENT_SKILLS_HEADING <- "Routed package skills (package guidance; apply as writt
 
 run_agent_impl <- function(spec, llm, tools, user_content, log_dir = tempdir(),
                            prompt_vars = list(), on_charge = NULL,
-                           usage_budget = NULL, audit_context = list()) {
+                           usage_budget = NULL, audit_context = list(),
+                           validate = NULL) {
   if (is.null(usage_budget)) usage_budget <- new_usage_budget()
   assert_usage_budget(usage_budget)
   start_known <- usage_budget$known_amount
@@ -502,7 +505,21 @@ run_agent_impl <- function(spec, llm, tools, user_content, log_dir = tempdir(),
   parent_request_id <- NULL
   invocation_id <- NULL
   retry_of <- NULL
+  # `validate` is the caller's own check on an answer that already fits the
+  # schema. It returns the problems it found, as text the model can act on. An
+  # answer with problems is sent back the way a schema-invalid one is, within
+  # the same retry limit. The last such answer is returned with the result.
+  rejected <- NULL
+  check_answer <- function(data) {
+    checked <- validate_output(data, spec$output_schema)
+    if (!checked$ok || !is.function(validate)) return(checked)
+    problems <- as.character(validate(data))
+    if (!length(problems)) return(checked)
+    rejected <<- list(data = data, errors = problems)
+    list(ok = FALSE, errors = problems)
+  }
   result_costs <- function(result) {
+    result$rejected <- rejected
     result$known_cost_usd <- usage_budget$known_amount - start_known
     result$estimated_cost_usd <- usage_budget$estimated_amount - start_estimated
     result$spend_usd <- usage_budget$billed_amount - start_billed
@@ -575,6 +592,7 @@ run_agent_impl <- function(spec, llm, tools, user_content, log_dir = tempdir(),
     gathered_answer <- if (identical(phase, "gathering") &&
                            identical(resp$action, "final"))
       gathered_final_answer(resp$data, spec$output_schema) else NULL
+    if (!is.null(gathered_answer) && !check_answer(gathered_answer)$ok) gathered_answer <- NULL
     accept_gathered <- isTRUE(getOption("sas2r.accept_gathered_answer", TRUE))
     if (is.function(on_charge)) on_charge(call_cost)
     if (identical(resp$status, "budget_exhausted")) {
@@ -796,7 +814,7 @@ run_agent_impl <- function(spec, llm, tools, user_content, log_dir = tempdir(),
       tool_limit_finalized <- tool_state$count >= tool_state$limit
       parent_request_id <- request$request_id
     } else if (identical(resp$action, "final")) {
-      v <- validate_output(resp$data, spec$output_schema)
+      v <- check_answer(resp$data)
       if (v$ok) return(result_costs(list(
         status = "ok", data = resp$data, tool_calls = tool_calls,
         fallback_json = identical(schema_mode, "fallback"),

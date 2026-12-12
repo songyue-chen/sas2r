@@ -23,7 +23,10 @@
 #'
 #' SAS comparison of possibly-missing values. Character operands ignore
 #' trailing blanks, and a missing character value (`""` or `NA`) sorts below
-#' every non-missing one; numeric missing sorts below every number.
+#' every non-missing one; numeric missing sorts below every number. Special
+#' missing values are distinct, as in SAS: `._`, `.`, then `.A` to `.Z`, each
+#' equal only to itself, so a comparison with `.` is false for `.A`. Use
+#' [sas_missing()] to test for any missing value.
 #'
 #' @param a,b Vectors to compare; recycled to a common length.
 #' @param op `NULL` for a three-way comparison, or one of `"=="`, `"!="`,
@@ -48,6 +51,39 @@ chr_cmp <- function(a, b, op = NULL) {
       !op %in% c("==", "!=", "<", "<=", ">", ">="))) {
     stop('chr_cmp: op must be NULL or one of "==", "!=", "<", "<=", ">", ">=". Use op = "==" for equality.',
          call. = FALSE)
+  }
+  # Numeric operands in SAS order, as -1, 0 or 1. A missing value is below
+  # every number, and missing values are ordered among themselves: ._, then .,
+  # then .A to .Z. Each is equal only to itself, so `x = .` is false for .A.
+  # Special missing values are haven tagged NAs, read with lower-case tags
+  # while R code may write upper-case ones. A missing value with no tag, NaN
+  # included, is the ordinary one.
+  sas2r_numeric_order <- function(a, b) {
+    if (!length(a) || !length(b)) return(integer())
+    n <- max(length(a), length(b))
+    a <- rep_len(a, n); b <- rep_len(b, n)
+    # 0 for ._, 1 for ., 2-27 for .A-.Z, 28 for a number.
+    rank_of <- function(x) {
+      out <- rep(28L, length(x))
+      miss <- is.na(x)
+      if (!any(miss)) return(out)
+      out[miss] <- 1L
+      if (is.double(x)) {
+        tag <- tolower(haven::na_tag(x[miss]))
+        tag[is.na(tag)] <- "."
+        rank <- match(tag, c("_", ".", letters)) - 1L
+        rank[is.na(rank)] <- 1L
+        out[miss] <- rank
+      }
+      out
+    }
+    a_rank <- rank_of(a); b_rank <- rank_of(b)
+    a_val <- as.numeric(a); b_val <- as.numeric(b)
+    a_val[a_rank < 28L] <- 0; b_val[b_rank < 28L] <- 0
+    order <- (a_rank > b_rank) - (a_rank < b_rank)
+    tied <- order == 0L
+    order[tied] <- (a_val[tied] > b_val[tied]) - (a_val[tied] < b_val[tied])
+    as.integer(order)
   }
   if (missing(op) || is.null(op)) {
     if (is.character(a) || is.character(b)) {
@@ -77,15 +113,7 @@ chr_cmp <- function(a, b, op = NULL) {
       }
       return(res)
     } else {
-      a_val <- ifelse(is.na(a), -Inf, a)
-      b_val <- ifelse(is.na(b), -Inf, b)
-      res <- integer(max(length(a), length(b)))
-      lt <- a_val < b_val
-      gt <- a_val > b_val
-      res[lt] <- -1L
-      res[gt] <- 1L
-      res[!lt & !gt] <- 0L
-      return(res)
+      return(sas2r_numeric_order(a, b))
     }
   }
   if (is.character(a) || is.character(b)) {
@@ -126,15 +154,14 @@ chr_cmp <- function(a, b, op = NULL) {
     }
     return(res)
   } else {
-    a_val <- ifelse(is.na(a), -Inf, a)
-    b_val <- ifelse(is.na(b), -Inf, b)
+    order <- sas2r_numeric_order(a, b)
     switch(op,
-      "==" = a_val == b_val,
-      "!=" = a_val != b_val,
-      "<"  = a_val < b_val,
-      "<=" = a_val <= b_val,
-      ">"  = a_val > b_val,
-      ">=" = a_val >= b_val
+      "==" = order == 0L,
+      "!=" = order != 0L,
+      "<"  = order < 0L,
+      "<=" = order <= 0L,
+      ">"  = order > 0L,
+      ">=" = order >= 0L
     )
   }
 }

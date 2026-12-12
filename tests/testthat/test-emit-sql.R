@@ -133,3 +133,85 @@ test_that("created SQL tables persist to the target library, not just a local va
   em2 <- emit_sql_create("create table t as select a from work.x", 1L)
   expect_match(em2$code, 'lib_write\\(t, "work", "t"\\)')
 })
+
+run_sql_emission <- function(sql, input, name) {
+  em <- emit_sql_create(sql, 1L)
+  e <- new.env(parent = globalenv())
+  sys.source(system.file("templates", "sas2r-helpers.R", package = "sas2r"), e)
+  e$.sas2r_registry <- list(work = list(path = withr::local_tempdir(), engine = "rds", write = "rds"))
+  e$lib_read <- function(libref, member) input
+  eval(parse(text = em$code), envir = e)
+  get(name, envir = e)
+}
+
+test_that("an alias named like an input column does not feed the later aggregates", {
+  skip_if_not_installed("dplyr")
+  # SQL computes every aggregate from the input column, whatever the aliases.
+  s <- run_sql_emission(
+    "create table s as select trt, avg(x) as x, max(x) as hi, sum(x) as total from work.src group by trt",
+    tibble::tibble(trt = c("A", "A", "B"), x = c(1, 2, 6)), "s")
+  expect_identical(s$x, c(1.5, 6))
+  expect_identical(s$hi, c(2, 6))
+  expect_identical(s$total, c(3, 6))
+  expect_identical(names(s), c("trt", "x", "hi", "total"))
+})
+
+test_that("aliases that swap two input columns are each computed from the input", {
+  skip_if_not_installed("dplyr")
+  s <- run_sql_emission("create table s as select sum(a) as b, sum(b) as a from work.src",
+    tibble::tibble(a = c(1, 2), b = c(10, 20)), "s")
+  expect_identical(s$b, 3)
+  expect_identical(s$a, 30)
+  expect_identical(names(s), c("b", "a"))
+})
+
+test_that("an alias no later aggregate reads needs no extra step", {
+  em <- emit_sql_create("create table s as select trt, count(*) as n, sum(x) as x from work.src group by trt", 1L)
+  expect_false(grepl("dplyr::rename", em$code, fixed = TRUE))
+})
+
+test_that("a grouped query writes only the selected columns, in the order selected", {
+  skip_if_not_installed("dplyr")
+  input <- tibble::tibble(trt = c("B", "A", "A"), x = c(6, 1, 2))
+  # The grouping column is not in the SELECT list, so it is not in the table.
+  only_n <- run_sql_emission("create table s as select count(*) as n from work.src group by trt", input, "s")
+  expect_identical(names(only_n), "n")
+  expect_identical(sort(only_n$n), c(1L, 2L))
+
+  # The SELECT list sets the column order.
+  reordered <- run_sql_emission(
+    "create table s as select sum(x) as total, trt from work.src group by trt", input, "s")
+  expect_identical(names(reordered), c("total", "trt"))
+
+  # ORDER BY may name a grouping column the SELECT list leaves out.
+  sorted <- run_sql_emission(
+    "create table s as select count(*) as n from work.src group by trt order by trt", input, "s")
+  expect_identical(names(sorted), "n")
+  expect_identical(sorted$n, c(2L, 1L))
+})
+
+test_that("a grouped query that selects its grouping columns first needs no extra step", {
+  em <- emit_sql_create(
+    "create table s as select trt, count(*) as n from work.src group by trt order by trt", 1L)
+  expect_false(grepl("dplyr::select", em$code, fixed = TRUE))
+})
+
+test_that("ORDER BY may name a column a plain SELECT leaves out", {
+  skip_if_not_installed("dplyr")
+  s <- run_sql_emission("create table s as select a from work.src order by b",
+    tibble::tibble(a = c(1, 2, 3), b = c(30, 10, 20)), "s")
+  expect_identical(names(s), "a")
+  expect_identical(s$a, c(2, 3, 1))
+})
+
+test_that("a WHERE list with missing values selects those missing values only", {
+  skip_if_not_installed("dplyr")
+  special <- tibble::tibble(
+    key = c(NA_real_, haven::tagged_na("a"), haven::tagged_na("b"), 1), obs = 1:4)
+  listed <- run_sql_emission(
+    "create table s as select obs from work.src where key in (., .B)", special, "s")
+  expect_identical(listed$obs, c(1L, 3L))
+  others <- run_sql_emission(
+    "create table s as select obs from work.src where key not in (., 1)", special, "s")
+  expect_identical(others$obs, 2:3)
+})

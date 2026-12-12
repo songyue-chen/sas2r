@@ -1,3 +1,72 @@
+# sas2r 0.6.5
+
+- Do not accept a review whose verdict contradicts its own findings. A
+  reviewer answer that says no material finding was found while listing a
+  material finding is sent back with the contradiction named, within the
+  existing retry limit. If the answer stays inconsistent, the review is
+  recorded as unavailable and the program needs review; the findings are kept
+  in the record. The contradiction alone never starts a repair. Before, such a
+  program could be reported as validated.
+
+- Record a text assertion on a PNG or JPEG output as not checked. Text drawn
+  in an image cannot be read back, so the output is marked `needs_review`.
+  Before, the output passed without the text being looked for.
+
+- Track input files read through a library that only a `LIBNAME` statement in
+  the SAS source binds. A change to such a file during a run blocks the run,
+  and a change between runs makes `resume = TRUE` discard the saved work, as
+  for a library bound in the configuration. Only the members the programs
+  read are tracked, and a member the study itself writes is not.
+
+- Report in `sas_preflight()` the input file the generated R reads. When a
+  library folder holds one member in several formats, the configured engine's
+  file comes first, as in the read itself. Before, preflight always named the
+  RDS file.
+
+- Refresh saved work on `resume = TRUE` when the model behind a `tiers` entry
+  changes. Before, only the adapter's base `model` was compared, so a review
+  made by one model was reused after the tier was pointed at another.
+
+- Refuse a scanned project whose SAS source files changed after the scan.
+  `sas_translate()` and `sas_preflight()` stop with a rescan instruction and
+  write nothing. Before, the code came from the scan and the review read the
+  edited file.
+
+- Rule-based translation follows SAS in more cases:
+  - `PROC MEANS` and a `PROC SQL` summary compute every statistic from the
+    input when an output name equals the name of an input variable, as in
+    `mean=x n=n_obs`. Before, a later statistic was computed from the first
+    result.
+  - `KEEP` keeps the variables in the order of the dataset, not in the order
+    the statement lists them.
+  - `PROC SQL` writes the columns of the `SELECT` list, in that order, also
+    for a grouped query, and `ORDER BY` may name a column the query does not
+    select.
+  - A division by zero gives a missing value: `x / y` is written as
+    `x / dplyr::na_if(y, 0)` unless the divisor is a nonzero constant.
+    Before, the result was `Inf` or `NaN`, and a later comparison treated
+    `Inf` as a number.
+  - Special missing values (`._`, `.A` to `.Z`) compare as in SAS: each is
+    equal only to itself, and they sort before every number. `x = .` no
+    longer selects `.A`. The literals `.A` to `.Z` and `._` are translated
+    as tagged missing values, and an `IN` list that holds a missing value
+    matches that missing value only: `x in (., 1)` no longer selects `.A`.
+    One limit remains: SAS gives `.` for a calculation on a special missing
+    value, while R keeps the tag, so a calculated value does not compare
+    equal to `.` in rule-based code. `sas_missing()` is true for both.
+  - `PROC SORT NODUPKEY` is translated to `sas_sort(..., nodupkey = TRUE)`,
+    a new argument. BY values are compared as SAS compares them: trailing
+    blanks are ignored, a blank value equals a missing one, and special
+    missing values stay distinct. The first row of each BY group is kept.
+
+- The header of a generated program names no translation route. Before, a
+  program written by the AI translator was also labelled a deterministic
+  translation.
+
+- Find the end marker of a PDF output that holds binary data near its end.
+  Before, such a file could fail the structure check although it was
+  complete; a file cut off before its end marker is still rejected.
+
 # sas2r 0.6.2
 
 - Work with haven 2.6.0. That version keeps a column's SAS format in a new

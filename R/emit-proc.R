@@ -1,7 +1,8 @@
 #' Emit R code for a PROC SORT step
 #'
 #' Translates a SAS `proc sort` step into a `sas_sort()` call with library I/O,
-#' optional descending sort variables, and optional deduplication via `dplyr::distinct()`.
+#' optional descending sort variables, `NODUPKEY` as `nodupkey = TRUE`, and
+#' `NODUP` as `dplyr::distinct()`.
 #'
 #' @param stmts A tibble of statements corresponding to a single `proc_step` unit.
 #' @return A list with elements `code` (character), `stmt_map` (integer), and `flags` (character).
@@ -60,20 +61,20 @@ emit_proc_sort <- function(stmts) {
   src <- split_ds(norm_ds(data_in[1]))
   target <- if (length(out) && nzchar(out[1])) split_ds(norm_ds(out[1])) else src
 
-  code <- sprintf('%s <- sas_sort(sas2r_fold_names(lib_read("%s", "%s")), by = c(%s)%s)',
+  # NODUPKEY is part of the sort call: sas_sort() compares BY values the way
+  # SAS does, which dplyr::distinct() does not for padded character values,
+  # blank against missing, or special missing values.
+  code <- sprintf('%s <- sas_sort(sas2r_fold_names(lib_read("%s", "%s")), by = c(%s)%s%s)',
                   target[["member"]], src[["lib"]], src[["member"]],
                   paste(sprintf('"%s"', by), collapse = ", "),
                   if (length(descending))
                     sprintf(', descending = c(%s)',
                             paste(sprintf('"%s"', descending), collapse = ", "))
-                  else "")
+                  else "",
+                  if (has_nodupkey) ", nodupkey = TRUE" else "")
 
 
-  if (has_nodupkey) {
-    code <- paste0(code,
-      sprintf(' |>\n  dplyr::distinct(dplyr::pick(dplyr::all_of(c(%s))), .keep_all = TRUE)',
-              paste(sprintf('"%s"', by), collapse = ", ")))
-  } else if (has_nodup) {
+  if (has_nodup) {
     code <- paste0(code, ' |>\n  dplyr::distinct(.keep_all = TRUE)')
   }
 

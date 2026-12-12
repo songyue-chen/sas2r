@@ -49,7 +49,7 @@ migration_resume_fingerprint <- function(state, version = RESUME_CHECKPOINT_VERS
     helper = paste(readLines(state$runtime$helpers, warn = FALSE), collapse = "\n"),
     workers = lapply(roles, worker_binding_hash, skills = skills,
                      project_dir = state$project$project_dir),
-    llm = llm[c("provider", "model", "endpoint", "api_version", "model_parameters")],
+    llm = llm_role_identity(llm, roles, project_dir = state$project$project_dir),
     evidence_policy = state$agent_evidence
   ))
 }

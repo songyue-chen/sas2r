@@ -36,6 +36,10 @@ emit_sql_create <- function(stmt_text, stmt_id) {
 
   if (nzchar(where))
     lines <- c(lines, sprintf("  dplyr::filter(%s)", sas_cond_to_r(where)))
+  order_by <- if (nzchar(ord)) trimws(strsplit(ord, ",", fixed = TRUE)[[1L]]) else character()
+  # A column selection that has to follow the ORDER BY: the sort may use a
+  # column the table does not keep.
+  projection <- NULL
   if (has_agg) {
     # Check if there are non-aggregate columns not accounted for by group by
     non_agg_str <- trimws(gsub("(?:^|,)\\s*(?:count\\(\\s*\\*\\s*\\)|sum\\(\\s*\\w+\\s*\\)|avg\\(\\s*\\w+\\s*\\)|min\\(\\s*\\w+\\s*\\)|max\\(\\s*\\w+\\s*\\))\\s+as\\s+\\w+\\s*", "", sel, ignore.case = TRUE))
@@ -52,12 +56,12 @@ emit_sql_create <- function(stmt_text, stmt_id) {
       lines <- c(lines, sprintf("  dplyr::group_by(%s)",
                                 paste(trimws(strsplit(grp, "\\s*,\\s*")[[1]]), collapse = ", ")))
     aggs <- regmatches(sel, gregexpr(agg_pat, sel, ignore.case = TRUE))[[1]]
-    parts <- vapply(aggs, function(a) {
+    agg_parts <- lapply(aggs, function(a) {
       g <- regmatches(a, regexec(agg_pat, a, ignore.case = TRUE))[[1]]
       fn <- tolower(g[2]); alias <- g[3]
+      v <- if (grepl("^count", fn)) character() else sub("^\\w+\\(\\s*(\\w+)\\s*\\)$", "\\1", fn)
       body <- if (grepl("^count", fn)) "dplyr::n()"
         else {
-          v <- sub("^\\w+\\(\\s*(\\w+)\\s*\\)$", "\\1", fn)
           # SQL aggregates ignore NULLs and return NULL over an all-NULL group;
           # the all-NA guard also keeps min/max from warning Inf/-Inf.
           switch(sub("\\(.*$", "", fn),
@@ -66,19 +70,33 @@ emit_sql_create <- function(stmt_text, stmt_id) {
                  min = sprintf("if (all(is.na(%s))) NA_real_ else min(%s, na.rm = TRUE)", v, v),
                  max = sprintf("if (all(is.na(%s))) NA_real_ else max(%s, na.rm = TRUE)", v, v))
         }
-      sprintf("%s = %s", alias, body)
-    }, character(1))
+      list(alias = alias, body = body, reads = v)
+    })
+    aggregates <- summarise_from_input(
+      vapply(agg_parts, `[[`, "", "alias"), vapply(agg_parts, `[[`, "", "body"),
+      reads = lapply(agg_parts, `[[`, "reads"))
     lines <- c(lines, sprintf("  dplyr::summarise(%s, .groups = \"drop\")",
-                              paste(parts, collapse = ", ")))
+                              paste(aggregates$parts, collapse = ", ")),
+               aggregates$rename)
+    # summarise() returns the grouping columns and then the aggregates. The
+    # table holds what the SELECT list names, in the order it names them.
+    selected <- vapply(trimws(strsplit(sel, ",", fixed = TRUE)[[1L]]), function(item) {
+      g <- regmatches(item, regexec(paste0("^", agg_pat, "$"), item, ignore.case = TRUE))[[1L]]
+      if (length(g)) g[3L] else item
+    }, character(1), USE.NAMES = FALSE)
+    grouped <- if (nzchar(grp)) trimws(strsplit(grp, "\\s*,\\s*")[[1L]]) else character()
+    if (!identical(selected, c(grouped, vapply(agg_parts, `[[`, "", "alias"))))
+      projection <- sprintf("  dplyr::select(%s)", paste(selected, collapse = ", "))
   } else if (sel != "*") {
     sel_items <- trimws(strsplit(sel, "\\s*,\\s*")[[1]])
     if (!all(grepl("^[A-Za-z_][A-Za-z0-9_]*$", sel_items))) return(reject)
-    lines <- c(lines, sprintf("  dplyr::select(%s)",
-                              paste(sel_items, collapse = ", ")))
+    plain <- sprintf("  dplyr::select(%s)", paste(sel_items, collapse = ", "))
+    if (all(order_by %in% sel_items)) lines <- c(lines, plain) else projection <- plain
   }
   if (nzchar(ord))
     lines <- c(lines, sprintf("  sas_sort(by = c(%s))",
-      paste(vapply(trimws(strsplit(ord, ",", fixed = TRUE)[[1L]]), deparse, ""), collapse = ", ")))
+      paste(vapply(order_by, deparse, ""), collapse = ", ")))
+  lines <- c(lines, projection)
   code <- paste(lines, collapse = " |>\n")
   writes <- emit_lib_writes(target[["member"]],
                             paste0(target[["lib"]], ".", target[["member"]]))

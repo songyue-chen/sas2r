@@ -12,6 +12,9 @@ tokenize_expr <- function(txt) {
   pat <- paste0(
     "('([^']|'')*')|(\"([^\"]|\"\")*\")",
     "|(\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)|(\\.\\d+(?:[eE][+-]?\\d+)?)",
+    # A special missing value: a dot and one letter or underscore that stand
+    # alone. A dot after a name or a number (first.x, 8.) is not one.
+    "|((?<![\\w.])\\.[A-Za-z_](?![\\w.]))",
     "|([A-Za-z_]\\w*)",
     "|(\\^=|~=|<=|>=|=|<|>|\\|\\||&|\\||!|\\(|\\)|,|\\+|\\-|\\*\\*|\\*|/|\\.)"
   )
@@ -38,6 +41,10 @@ translate_expr <- function(txt) {
       value <- gsub(paste0(quote, quote), quote, substr(t, 2L, nchar(t) - 1L), fixed = TRUE)
       out[i] <- deparse(value)
     }
+    # .A to .Z and ._ are the SAS special missing values. haven reads them
+    # from a SAS file as tagged missing values with a lower-case tag, so the
+    # literal is written the same way and chr_cmp() tells them apart.
+    else if (grepl("^\\.[A-Za-z_]$", t)) out[i] <- sprintf('haven::tagged_na("%s")', substr(tl, 2L, 2L))
     # A bare . is the SAS numeric missing literal; NA_real_ keeps the column
     # numeric, and wrap_missing routes comparisons against it through chr_cmp.
     else if (t == ".") out[i] <- "NA_real_"
@@ -211,6 +218,46 @@ rewrite_outside_strings <- function(text, rewrite) {
   out
 }
 
+# SAS sets the result of a division by zero to missing and writes a note. R
+# gives Inf, -Inf or NaN, and a later comparison or statistic then treats the
+# first two as numbers. A divisor that can be zero is therefore written as
+# dplyr::na_if(divisor, 0), which makes the quotient NA. A divisor made of
+# constants only, with a value other than zero, is left alone. The text is edited at the divisor's own
+# position, one divisor per pass, so the rest of the expression stays as
+# written; quoted values are already masked by the caller.
+guard_division <- function(x) {
+  can_be_zero <- function(text) {
+    e <- parse(text = text)[[1L]]
+    # Arithmetic on constants alone, such as (60 * 60 * 24), has one value.
+    if (!length(all.vars(e)) && all(all.names(e) %in% c("(", "+", "-", "*", "/", "^"))) {
+      value <- tryCatch(eval(e, baseenv()), error = function(err) NA_real_)
+      return(!(is.numeric(value) && length(value) == 1L && is.finite(value) && value != 0))
+    }
+    while (is.call(e) && identical(e[[1L]], quote(`(`))) e <- e[[2L]]
+    !(is.call(e) && identical(e[[1L]], quote(dplyr::na_if)))
+  }
+  repeat {
+    parsed <- tryCatch(parse(text = x, keep.source = TRUE), error = function(e) NULL)
+    tokens <- if (is.null(parsed)) NULL else utils::getParseData(parsed)
+    if (is.null(tokens) || any(tokens$line1 != 1L | tokens$line2 != 1L)) return(x)
+    divisor <- NULL
+    for (k in which(tokens$token == "'/'")) {
+      rhs <- tokens[tokens$parent == tokens$parent[k] & tokens$col1 > tokens$col1[k], , drop = FALSE]
+      rhs <- rhs[which.min(rhs$col1), , drop = FALSE]
+      text <- substr(x, rhs$col1, rhs$col2)
+      # A position that does not hold the parser's own text would edit the
+      # wrong place: refuse, so the unit is deferred and not mistranslated.
+      if (!identical(text, utils::getParseText(tokens, rhs$id)))
+        cli::cli_abort("cannot locate a divisor in {.code {x}}", class = "sas2r_expr_parse_error")
+      if (can_be_zero(text)) { divisor <- rhs; break }
+    }
+    if (is.null(divisor)) return(x)
+    x <- paste0(substr(x, 1L, divisor$col1 - 1L), "dplyr::na_if(",
+                substr(x, divisor$col1, divisor$col2), ", 0)",
+                substr(x, divisor$col2 + 1L, nchar(x)))
+  }
+}
+
 tidy_expr <- function(r_expr) {
   x <- rewrite_outside_strings(r_expr, function(x) {
     x <- fix_in_lists(x)
@@ -219,7 +266,7 @@ tidy_expr <- function(r_expr) {
     x <- gsub("\\s+,", ",", x); x <- gsub(",\\s*", ", ", x)
     x <- gsub("!\\s+", "!", x)
     x <- trimws(gsub("\\s+", " ", x))
-    x
+    guard_division(x)
   })
   ok <- tryCatch({ parse(text = x); TRUE }, error = function(e) FALSE)
   if (!ok) cli::cli_abort("translated expression does not parse: {.code {x}}",
@@ -257,6 +304,26 @@ wrap_missing <- function(r_expr, vars) {
       }
       if (is_char_rhs && is.name(lhs) && tolower(as.character(lhs)) %in% vars) {
         lhs <- substitute(sub("\\s+$", "", X), list(X = lhs))
+      }
+      # R's %in% takes every missing value for the same one. SAS does not: `.`,
+      # `._` and `.A` to `.Z` are different values. Each missing value in the
+      # list is therefore compared on its own, and only the other elements
+      # stay in the list.
+      elements <- if (is.call(rhs) && identical(rhs[[1L]], quote(c))) as.list(rhs)[-1L] else list(rhs)
+      is_missing <- vapply(elements, function(x) {
+        (is.numeric(x) && length(x) == 1L && is.na(x)) ||
+          (is.call(x) && identical(x[[1L]], quote(haven::tagged_na)))
+      }, logical(1))
+      if (any(is_missing)) {
+        terms <- lapply(elements[is_missing], function(value) {
+          substitute(chr_cmp(LHS, VALUE, "=="), list(LHS = lhs, VALUE = value))
+        })
+        if (!all(is_missing)) {
+          terms <- c(terms, list(call("%in%", lhs, as.call(c(list(quote(c)), elements[!is_missing])))))
+        }
+        listed <- Reduce(function(a, b) call("|", a, b), terms)
+        if (length(terms) > 1L || fn == "%notin%") listed <- call("(", listed)
+        return(if (fn == "%notin%") call("!", listed) else listed)
       }
       node[[2]] <- lhs
       node[[3]] <- rhs

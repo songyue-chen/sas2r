@@ -296,6 +296,9 @@ missing required text. This checks presence across the PDF; it does not verify
 each page, layout or statistical values. Those still need review or suitable
 reference evidence.
 
+Text drawn in a PNG or JPEG image cannot be read back. A text assertion on an
+image is recorded as not checked, and the output is marked `needs_review`.
+
 ## Moving a deliverable
 
 `result$outputs_dir` contains selected contract deliverables under

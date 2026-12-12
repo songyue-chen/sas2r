@@ -480,8 +480,10 @@ assess_tlf_target <- function(contract, attempt, comparison_rules = list(), repo
     seek(con, where = max(0L, file_size - tail_n), origin = "start")
     tail_bytes <- readBin(con, what = "raw", n = tail_n)
     close(con)
-    tail_str <- tryCatch(rawToChar(tail_bytes), error = function(e) "")
-    is_pdf_tail <- grepl("%%EOF", tail_str, useBytes = TRUE) || grepl("startxref", tail_str, useBytes = TRUE)
+    # The end of a PDF can hold compressed data, which may contain a zero
+    # byte, so the markers are looked for in the bytes and not in a string.
+    is_pdf_tail <- length(grepRaw("%%EOF", tail_bytes, fixed = TRUE)) > 0L ||
+      length(grepRaw("startxref", tail_bytes, fixed = TRUE)) > 0L
 
     checks$trailer_valid <- list(
       name = "trailer_valid",
@@ -632,6 +634,18 @@ assess_tlf_target <- function(contract, attempt, comparison_rules = list(), repo
         name = "signature_valid",
         passed = is_jpg_sig,
         details = if (is_jpg_sig) "Valid JPEG signature" else "Invalid JPEG signature"
+      )
+    }
+    # Text drawn in an image is pixels, so a text requirement cannot be
+    # evaluated here. Say so instead of passing the image without looking.
+    if (length(req_text) > 0L) {
+      has_unavail <- TRUE
+      checks$text_extraction <- list(
+        name = "text_extraction",
+        status = "unavailable",
+        passed = NA,
+        details = paste0("Required text was not checked: text cannot be read from a .", ext,
+          " image. Review this output for: ", paste(req_text, collapse = ", "))
       )
     }
   } else {

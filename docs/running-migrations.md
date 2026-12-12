@@ -486,7 +486,7 @@ need source-grounded review.
 For debugging a failed bundle, use `sas_translate(..., keep_raw_attempts = TRUE)`
 to retain each component smoke execution's separate library folders and `run.R`
 replay script. The component's `smoke_execution` in `report.json` lists the
-output paths, hashes, configured-input hashes from run startup and replay path. These are partial
+output paths, hashes, input hashes from run startup and replay path. These are partial
 execution artifacts, not reference-validated final datasets. By default, raw
 unselected outputs are pruned; smoke records and logs remain available under
 `smoke_attempt_001/logs/` in the run folder.

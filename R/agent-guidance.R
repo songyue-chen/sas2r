@@ -281,6 +281,22 @@ actionable_review_findings <- function(review) {
     c("awaiting_context", "source_syntax_claim_only", "context_available")), review$findings %||% list())
 }
 
+# The clean verdict says the review found nothing material. A finding graded
+# material that the coordinator would hand to the fixer says the opposite, so
+# one of the two is wrong and the answer cannot be recorded as a clean review.
+# A material finding that is not a repair item (context still awaited, a claim
+# about the SAS source's own syntax) does not contradict the verdict. The text
+# is returned to the reviewer, so it names both ways out and prefers neither.
+review_verdict_problems <- function(verdict, findings) {
+  if (!identical(verdict, "reviewed_no_material_finding")) return(character())
+  material <- Filter(function(f) identical(f$severity, "material"),
+    actionable_review_findings(list(findings = findings)))
+  if (!length(material)) return(character())
+  paste0("verdict \"reviewed_no_material_finding\" stands beside ", length(material),
+    " material finding", if (length(material) > 1L) "s", ". Use \"repair_required\" when ",
+    "the finding holds, or grade the finding lower when it is not material.")
+}
+
 program_review_needs_repair <- function(review) {
   identical(review$verdict, "repair_required") &&
     (!length(review$findings) || length(actionable_review_findings(review)) > 0L)
