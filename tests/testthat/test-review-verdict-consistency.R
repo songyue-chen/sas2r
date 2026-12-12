@@ -4,11 +4,12 @@
 # accepting the verdict would accept the component over the reviewer's own
 # evidence.
 
-review_defect <- function(category = "translation_defect", severity = "material") {
+review_defect <- function(category = "translation_defect", severity = "material",
+                          unresolved_dependencies = list()) {
   list(category = category, severity = severity,
        sas_evidence = "y = x * 2 doubles x.", r_evidence = "y = x * 3 triples x.",
        affected_outputs = list("work.target"), confidence = 0.95,
-       unresolved_dependencies = list())
+       unresolved_dependencies = unresolved_dependencies)
 }
 
 clean_review_with <- function(finding) {
@@ -50,6 +51,57 @@ test_that("a clean verdict that keeps its material defect ends as an unresolved 
   expect_identical(review$inconsistent_answer$verdict, "reviewed_no_material_finding")
 })
 
+test_that("a clean verdict beside a source-grounded high translation defect is sent back", {
+  # The bundle repair policy treats such a finding as grounds for a repair,
+  # so the clean verdict cannot stand beside it either.
+  fx <- review_fix_fixture()
+  high <- review_defect(severity = "high")
+  expect_length(source_grounded_review_findings(list(findings = list(high))), 1L)
+  answers <- list(
+    clean_review_with(high),
+    valid_program_review_response(verdict = "repair_required",
+      static_runnability = "material_issue", findings = list(high)))
+  reviewer <- recording_reviewer(function(req) answers[[length(reviewer$requests())]])
+  review <- review_program_revision(fx$revision, fx$context, reviewer, paths = fx$paths)
+  expect_identical(review$verdict, "repair_required")
+  expect_length(reviewer$requests(), 2)
+  asked_again <- utils::tail(reviewer$requests()[[2L]]$messages, 1L)[[1L]]$content
+  expect_match(asked_again, "high-severity translation defect", fixed = TRUE)
+  expect_identical(review$inconsistent_answer$findings[[1L]]$severity, "high")
+
+  # A finding without a category is read as a defect, as a material one is.
+  uncategorised <- high[setdiff(names(high), "category")]
+  expect_length(review_verdict_problems("reviewed_no_material_finding", list(uncategorised)), 1L)
+  expect_length(review_verdict_problems("repair_required", list(high), "material_issue"), 0L)
+
+  # An answer that keeps the contradiction ends as an unresolved review.
+  stubborn <- recording_reviewer(function(req) clean_review_with(high))
+  unresolved <- review_program_revision(fx$revision, fx$context, stubborn, paths = fx$paths)
+  expect_identical(unresolved$verdict, "review_unavailable")
+  expect_length(stubborn$requests(), 3)
+  expect_identical(unresolved$findings[[1L]]$severity, "high")
+})
+
+test_that("a clean verdict beside a reported material issue is sent back", {
+  fx <- review_fix_fixture()
+  answers <- list(
+    valid_program_review_response(static_runnability = "material_issue"),
+    valid_program_review_response())
+  reviewer <- recording_reviewer(function(req) answers[[length(reviewer$requests())]])
+  review <- review_program_revision(fx$revision, fx$context, reviewer, paths = fx$paths)
+  expect_identical(review$verdict, "reviewed_no_material_finding")
+  expect_length(reviewer$requests(), 2)
+  asked_again <- utils::tail(reviewer$requests()[[2L]]$messages, 1L)[[1L]]$content
+  expect_match(asked_again, "material_issue", fixed = TRUE)
+  expect_identical(review$inconsistent_answer$verdict, "reviewed_no_material_finding")
+
+  stubborn <- recording_reviewer(function(req)
+    valid_program_review_response(static_runnability = "material_issue"))
+  unresolved <- review_program_revision(fx$revision, fx$context, stubborn, paths = fx$paths)
+  expect_identical(unresolved$verdict, "review_unavailable")
+  expect_match(unresolved$reason, "material_issue", fixed = TRUE)
+})
+
 test_that("a consistent review records no inconsistent answer", {
   fx <- review_fix_fixture()
   reviewer <- recording_reviewer(function(req) valid_program_review_response())
@@ -61,8 +113,22 @@ test_that("a clean verdict stands beside findings that are not repair items", {
   fx <- review_fix_fixture()
   for (finding in list(review_defect(severity = "medium"),
                        review_defect(severity = "low"),
-                       review_defect(category = "source_syntax_claim"))) {
+                       review_defect(category = "source_syntax_claim"),
+                       # A high finding counts only as a translation defect the
+                       # review grounds in the source without an open dependency.
+                       review_defect(category = "source_syntax_claim", severity = "high"),
+                       review_defect(category = "unsupported_capability", severity = "high"),
+                       review_defect(category = "missing_context", severity = "high"),
+                       review_defect(severity = "high", unresolved_dependencies = list("work.lookup")))) {
     reviewer <- recording_reviewer(function(req) clean_review_with(finding))
+    review <- review_program_revision(fx$revision, fx$context, reviewer, paths = fx$paths)
+    expect_identical(review$verdict, "reviewed_no_material_finding")
+    expect_length(reviewer$requests(), 1)
+  }
+  # The other runnability values say nothing against a clean verdict.
+  for (runnability in c("looks_runnable", "known_blocker", "unknown")) {
+    reviewer <- recording_reviewer(function(req)
+      valid_program_review_response(static_runnability = runnability))
     review <- review_program_revision(fx$revision, fx$context, reviewer, paths = fx$paths)
     expect_identical(review$verdict, "reviewed_no_material_finding")
     expect_length(reviewer$requests(), 1)
@@ -90,6 +156,20 @@ test_that("a saved clean review that carries a material defect is not reused", {
   expect_false(isTRUE(again$reused))
   expect_identical(again$verdict, "repair_required")
   expect_length(repair$requests(), 1)
+
+  # The same holds for a saved high translation defect and a saved material issue.
+  for (change in list(
+    function(record) { record$findings <- list(review_defect(severity = "high")); record },
+    function(record) { record$static_runnability <- "material_issue"; record })) {
+    saved <- first$history
+    saved$revisions[[rev]]$events[[last]]$review_record <-
+      change(saved$revisions[[rev]]$events[[last]]$review_record)
+    fresh <- recording_reviewer(function(req) valid_program_review_response())
+    again <- review_program_revision(fx$revision, fx$context, fresh,
+      history = saved, paths = fx$paths)
+    expect_false(isTRUE(again$reused))
+    expect_length(fresh$requests(), 1)
+  }
 })
 
 test_that("a matching reference on another output does not accept the contradicted one", {
@@ -109,17 +189,26 @@ test_that("a matching reference on another output does not accept the contradict
                   sas_evidence = "x=x+2 adds two.", r_evidence = "df$x <- df$x + 1 adds one.",
                   affected_outputs = list("work.out"), confidence = 0.97,
                   unresolved_dependencies = list())
+  high <- finding
+  high$severity <- "high"
+  reviews <- list(
+    material = clean_review_with(finding),
+    high = clean_review_with(high),
+    high_with_material_issue = valid_program_review_response(
+      static_runnability = "material_issue", findings = list(high)))
 
-  tr <- suppressMessages(sas_translate(program,
-    config = list(
-      outputs = list(datasets = c("work.copy", "work.out"),
-                     references = list(work.copy = reference)),
-      libraries = list(raw = list(path = input, engine = "rds", write = "rds"))),
-    out_dir = file.path(root, "run"),
-    llm = mock_llm(list(good_translation(code), clean_review_with(finding))),
-    execute = TRUE, max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
+  for (case in names(reviews)) {
+    tr <- suppressMessages(sas_translate(program,
+      config = list(
+        outputs = list(datasets = c("work.copy", "work.out"),
+                       references = list(work.copy = reference)),
+        libraries = list(raw = list(path = input, engine = "rds", write = "rds"))),
+      out_dir = file.path(root, paste0("run_", case)),
+      llm = mock_llm(list(good_translation(code), reviews[[case]])),
+      execute = TRUE, max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
 
-  expect_identical(tr$status, "needs_review")
-  # The unaffected output still matches its reference.
-  expect_true(tr$output_assessments[["work.copy"]]$reference_passed)
+    expect_identical(tr$status, "needs_review", info = case)
+    # The unaffected output still matches its reference.
+    expect_true(tr$output_assessments[["work.copy"]]$reference_passed, info = case)
+  }
 })

@@ -315,6 +315,20 @@ test_that("the PDF end marker is found beside binary data near the end of the fi
   # A marker further back than the end of the file does not count.
   writeBin(c(charToRaw("%PDF-1.4\n%%EOF\n"), rep(stream, 400L)), file.path(tmp, "early.pdf"))
   expect_false(check("early.pdf")$checks$trailer_valid$passed)
+
+  # Cut off after the cross-reference pointer: only the last line is gone.
+  writeBin(c(body, charToRaw("startxref\n9\n")), file.path(tmp, "no-eof.pdf"))
+  no_eof <- check("no-eof.pdf")
+  expect_false(no_eof$checks$trailer_valid$passed)
+  expect_identical(no_eof$status, "failed")
+
+  # The marker is the last line: line ends after it are fine, other bytes are not.
+  for (ending in c("", "\n", "\r\n", "\r", " \n")) {
+    writeBin(c(body, charToRaw(paste0("startxref\n9\n%%EOF", ending))), file.path(tmp, "ending.pdf"))
+    expect_true(check("ending.pdf")$checks$trailer_valid$passed, info = deparse(ending))
+  }
+  writeBin(c(body, charToRaw("startxref\n9\n%%EOF\n"), stream), file.path(tmp, "after.pdf"))
+  expect_false(check("after.pdf")$checks$trailer_valid$passed)
 })
 
 test_that("a PDF written by the R graphics device passes the structure checks", {
@@ -329,4 +343,16 @@ test_that("a PDF written by the R graphics device passes the structure checks", 
   expect_true(res$checks$header_valid$passed)
   expect_true(res$checks$trailer_valid$passed)
   expect_identical(res$status, "passed")
+
+  # The same file without its last line, the end marker, is incomplete.
+  bytes <- readBin(file, "raw", n = file.size(file))
+  marker <- utils::tail(grepRaw("%%EOF", bytes, fixed = TRUE, all = TRUE), 1L)
+  writeBin(bytes[seq_len(marker - 1L)], file)
+  expect_true(length(grepRaw("startxref", utils::tail(readBin(file, "raw", n = file.size(file)), 2048L),
+                             fixed = TRUE)) > 0L)
+  cut <- assess_tlf_target(list(target_id = "figure", target_key = "figure.pdf", kind = "tlf",
+    logical_name = "figure.pdf", required = TRUE, reference_path = NA_character_,
+    assertions = list()), list(attempt_dir = tmp, outputs_dir = tmp))
+  expect_false(cut$checks$trailer_valid$passed)
+  expect_identical(cut$status, "failed")
 })

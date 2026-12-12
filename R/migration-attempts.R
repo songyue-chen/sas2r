@@ -196,15 +196,17 @@ read_attempt_record <- function(attempt_dir) {
 # bound only by configuration has none, and no file is looked up for it. The
 # key names the libref and the file; a libref bound to several folders that
 # hold the same file name gets a numbered key for each further folder.
-source_bound_input_files <- function(project, effective, lib_roots) {
+source_bound_input_files <- function(project, effective, lib_roots, listed_folders = character()) {
   none <- data.frame(key = character(), path = character(), stringsAsFactors = FALSE)
   lineage <- project$lineage
   if (is.null(effective) || is.null(lineage) || !"binding_id" %in% names(lineage)) return(none)
   bindings <- effective$bindings
   folder <- normalizePath(bindings$selected_path, winslash = "/", mustWork = FALSE)
-  configured <- vapply(folder, function(f) any(vapply(lib_roots, function(root) {
-    f == root || startsWith(f, paste0(root, "/"))
-  }, logical(1))), logical(1))
+  # A folder needs no lookup when the listing of a configured library covered
+  # it: the library's own folder, or a folder that holds a listed file.
+  # Lying below a configured library is not enough, because the listing
+  # leaves out names that start with a dot and the generated output tree.
+  configured <- folder %in% c(unlist(lib_roots, use.names = FALSE), listed_folders)
   outside <- bindings$binding_id[!is.na(bindings$selected_path) & !configured]
   rows <- lineage$role == "reads" & lineage$binding_id %in% outside
   if (!any(rows)) return(none)
@@ -264,6 +266,9 @@ input_hash_manifest <- function(project, metadata_only = FALSE) {
   for (root in lib_roots) if (length(excluded) && any(root == excluded | startsWith(root, paste0(excluded, "/"))))
     cli::cli_abort("Input library {.path {root}} lies inside the generated output root; choose a separate output directory", class = "sas2r_config_error")
   manifest <- list()
+  # The folders that hold a listed file. Files come sorted, so a folder is
+  # noted when it differs from the one before and repeats are dropped later.
+  listed_folders <- character()
   for (lib in names(lib_roots)) {
     root <- lib_roots[[lib]]
     files <- list.files(root, recursive = TRUE, full.names = TRUE, all.files = FALSE)
@@ -282,17 +287,26 @@ input_hash_manifest <- function(project, metadata_only = FALSE) {
       h <- if (metadata_only) list(size = info$size, mtime = as.numeric(info$mtime)) else
         tryCatch(as.character(cli::hash_file_sha256(f)), error = function(e) "")
       manifest[[key]] <- h
+      folder <- dirname(resolved)
+      if (!identical(folder, utils::tail(listed_folders, 1L))) listed_folders <- c(listed_folders, folder)
     }
   }
 
-  # A LIBNAME in the SAS source binds input files as well. Every file under a
-  # configured library is listed above. For a library bound anywhere else only
-  # the members the programs read are listed: the statement can name a folder
-  # far larger than the study.
-  members <- source_bound_input_files(p, eff, lib_roots)
-  members <- members[!vapply(members$path, function(f) {
-    length(excluded) && any(f == excluded | startsWith(f, paste0(excluded, "/")))
-  }, logical(1)), , drop = FALSE]
+  # A LIBNAME in the SAS source binds input files as well. The files of a
+  # configured library are listed above. For a library bound to a folder that
+  # listing did not cover, only the members the programs read are listed: the
+  # statement can name a folder far larger than the study.
+  members <- source_bound_input_files(p, eff, lib_roots, unique(listed_folders))
+  # Generated files are left out of the manifest, so an outside input inside
+  # the generated output root would be left out with them. That is refused,
+  # as it is for a configured library.
+  inside <- vapply(members$path, function(f) {
+    length(excluded) > 0L && any(f == excluded | startsWith(f, paste0(excluded, "/")))
+  }, logical(1))
+  if (any(inside))
+    cli::cli_abort(paste("Input file {.path {members$path[inside][[1L]]}}, read through a LIBNAME",
+      "statement in the SAS source, lies inside the generated output root;",
+      "choose a separate output directory"), class = "sas2r_config_error")
   for (i in seq_len(nrow(members))) {
     info <- file.info(members$path[i])
     if (is.na(info$isdir) || info$isdir) next

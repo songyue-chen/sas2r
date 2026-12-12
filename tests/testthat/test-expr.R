@@ -269,3 +269,37 @@ test_that("an IN list without a missing value is written as before", {
   expect_identical(eval_sas_cond("key in (1, 2)", keys), c(FALSE, FALSE, FALSE, FALSE, TRUE, TRUE))
   expect_identical(eval_sas_cond("key not in (1, 2)", keys), c(TRUE, TRUE, TRUE, TRUE, FALSE, FALSE))
 })
+
+test_that("arithmetic before IN is done first, as in SAS", {
+  skip_if_not_installed("dplyr")
+  # SAS evaluates * / + - before the IN comparison. R's %in% binds tighter
+  # than those operators, so the left operand has to be grouped.
+  data <- data.frame(num = c(6, 10, 5, 2, NA), den = c(3, 1, 0, 2, 4), k = c(1, 2, 3, 4, 5))
+  pairs <- list(
+    c("num / den in (., 2)",        "(num / den) in (., 2)"),
+    c("num / den in (1, 2)",        "(num / den) in (1, 2)"),
+    c("num / den not in (., 2)",    "(num / den) not in (., 2)"),
+    c("num * den in (10, 18)",      "(num * den) in (10, 18)"),
+    c("num + den in (9, 11)",       "(num + den) in (9, 11)"),
+    c("num - den in (0, 3)",        "(num - den) in (0, 3)"),
+    c("k + num * den in (19, 12)",  "(k + num * den) in (19, 12)"),
+    c("k in (1, 2) and num / den in (., 2)", "k in (1, 2) and (num / den) in (., 2)"),
+    c("-den in (0, 5)",             "(-den) in (0, 5)"),
+    c("num ** 2 in (4, 36)",        "(num ** 2) in (4, 36)"))
+  for (pair in pairs) {
+    grouped <- eval_sas_cond(pair[[2L]], data)
+    expect_identical(eval_sas_cond(pair[[1L]], data), grouped, info = pair[[1L]])
+    expect_type(grouped, "logical")
+    expect_false(anyNA(grouped), info = pair[[2L]])
+  }
+  # The rows of the first pair: 6/3 = 2, 10/1, 5/0 is missing, 2/2, missing/4.
+  expect_identical(eval_sas_cond("num / den in (., 2)", data), c(TRUE, FALSE, TRUE, FALSE, TRUE))
+  expect_identical(eval_sas_cond("num / den not in (., 2)", data), c(FALSE, TRUE, FALSE, TRUE, FALSE))
+  # The divisor is guarded, not the membership test.
+  expect_identical(sas_cond_to_r("num / den in (1, 2)"),
+                   "(num/dplyr::na_if(den, 0)) %in% c(1, 2)")
+  expect_identical(sas_cond_to_r("x + 1 in (1, 2)"), "(x + 1) %in% c(1, 2)")
+  # An operand that needs no grouping is written as before.
+  expect_identical(sas_cond_to_r("x in (1, 2)"), "x %in% c(1, 2)")
+  expect_identical(sas_cond_to_r("(a + b) in (1, 2)"), "(a + b) %in% c(1, 2)")
+})

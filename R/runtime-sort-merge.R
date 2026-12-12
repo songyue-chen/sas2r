@@ -82,37 +82,26 @@ sas_sort <- function(df, by, descending = character(), nodupkey = FALSE, ...) {
       x[x == "" & !is.na(x)] <- NA_character_
       x <- match(x, sort(unique(x), method = "radix", na.last = NA))
     }
-    if (desc) {
-      rank(-xtfrm(x), na.last = TRUE, ties.method = "min")
-    } else {
-      rank(xtfrm(x), na.last = FALSE, ties.method = "min")
-    }
+    # Every missing value is the same BY value and the smallest one. rank()
+    # would give each missing value a position of its own, and a later BY
+    # variable could then not order the rows that share it.
+    key <- rank(xtfrm(x), na.last = "keep", ties.method = "min")
+    key[is.na(key)] <- 0
+    if (desc) -key else key
   })
   ord <- do.call(order, c(cols, list(method = "radix")))
-  df <- df[ord, , drop = FALSE]
-  if (!isTRUE(nodupkey) || nrow(df) < 2L) return(df)
-  # NODUPKEY keeps the first row of each BY value. The rows are sorted by the
-  # same BY variables, so equal BY values are next to each other: a row is
-  # dropped when every BY variable equals the row before it, compared the way
-  # SAS compares BY values (and the way sas_merge() matches them). Trailing
-  # blanks do not distinguish character values, a blank value is the missing
-  # one, and special missing values are different from each other.
-  n <- nrow(df)
-  repeats <- rep(TRUE, n - 1L)
-  for (i in idx) {
-    x <- df[[i]]
-    if (is.factor(x)) x <- as.character(x)
-    if (is.character(x)) {
-      x <- sub(" +$", "", x)
-      x[is.na(x)] <- ""
-    }
-    kind <- if (is.double(x)) sas2r_missing_rank(x) else ifelse(is.na(x), 1L, NA_integer_)
-    kind[is.na(kind)] <- -1L
-    same_value <- x[-1L] == x[-n]
-    same_value[is.na(same_value)] <- TRUE
-    repeats <- repeats & kind[-1L] == kind[-n] & same_value
+  if (isTRUE(nodupkey) && length(ord) > 1L) {
+    # NODUPKEY keeps the first row of each BY value. Two rows hold the same
+    # BY values exactly when they have the same sort key in every BY variable:
+    # the key ignores trailing blanks, gives a blank and a missing character
+    # value one position, and keeps special missing values apart. The rows
+    # are ordered by these keys, so equal ones are next to each other.
+    n <- length(ord)
+    repeated <- rep(TRUE, n - 1L)
+    for (key in cols) repeated <- repeated & key[ord[-1L]] == key[ord[-n]]
+    ord <- ord[c(TRUE, !repeated)]
   }
-  df[c(TRUE, !repeats), , drop = FALSE]
+  df[ord, , drop = FALSE]
 }
 
 #' Merge two datasets the way MERGE ... BY does

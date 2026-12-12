@@ -497,6 +497,34 @@ test_that("chr_cmp tells SAS special missing values apart", {
   expect_identical(chr_cmp(numeric(), NA_real_, "=="), logical())
 })
 
+test_that("sas_sort orders a later BY variable within the missing values of an earlier one", {
+  # Every missing value of a BY variable is one BY value, so the next BY
+  # variable decides the order among those rows.
+  rows <- data.frame(id = c(2, 1, 2), obs = 1:3)
+  sites <- list(blank = "", padded = c("", "  ", NA), integer = NA_integer_,
+                number = NA_real_, factor = factor(c("", NA, "")), logical = NA)
+  for (kind in names(sites)) {
+    d <- cbind(site = sites[[kind]], rows)
+    expect_identical(sas_sort(d, by = c("site", "id"))$obs, c(2L, 1L, 3L), info = kind)
+    expect_identical(sas_sort(d, by = c("site", "id"), descending = "site")$obs,
+                     c(2L, 1L, 3L), info = kind)
+    expect_identical(sas_sort(d, by = c("site", "id"), descending = "id")$obs,
+                     c(1L, 3L, 2L), info = kind)
+    # NODUPKEY: rows 1 and 3 hold the same BY values and are not neighbours
+    # in the input.
+    expect_identical(sas_sort(d, by = c("site", "id"), nodupkey = TRUE)$obs,
+                     c(2L, 1L), info = kind)
+    expect_identical(sas_sort(d, by = c("site", "id"), descending = "id", nodupkey = TRUE)$obs,
+                     c(1L, 2L), info = kind)
+  }
+  # Missing and present values of the first BY variable together.
+  mixed <- data.frame(site = c("B", "", "A", NA, "B", ""), id = c(1, 2, 1, 1, 1, 2), obs = 1:6)
+  expect_identical(sas_sort(mixed, by = c("site", "id"))$obs, c(4L, 2L, 6L, 3L, 1L, 5L))
+  expect_identical(sas_sort(mixed, by = c("site", "id"), nodupkey = TRUE)$obs, c(4L, 2L, 3L, 1L))
+  expect_identical(sas_sort(mixed, by = c("site", "id"), descending = "site", nodupkey = TRUE)$obs,
+                   c(1L, 3L, 4L, 2L))
+})
+
 test_that("sas_sort with nodupkey keeps the first row of each SAS BY value", {
   # Special missing values are different BY values.
   special <- data.frame(key = c(NA_real_, haven::tagged_na("a"), haven::tagged_na("b"), 1), obs = 1:4)

@@ -194,6 +194,14 @@ test_that("a statistic named like the analysis variable does not feed the later 
   expect_identical(names(grouped)[1:4], c("trt", "x", "hi", "total"))
 })
 
+test_that("a statistic named like the class variable is left to the translator", {
+  # The output would hold the class variable and a statistic under one name.
+  em <- emit_proc_means(proc_unit_means(
+    "proc means data=work.src nway noprint; class trt; var x; output out=work.s mean=trt n=n; run;"))
+  expect_true(is.na(em$code))
+  expect_identical(em$flags, "means_not_t1")
+})
+
 test_that("a statistic named like the analysis variable and listed last needs no extra step", {
   em <- emit_proc_means(proc_unit_means(
     "proc means data=w.inp noprint; var x; output out=w.out n=n_obs mean=x; run;"))

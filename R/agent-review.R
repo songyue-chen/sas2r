@@ -228,7 +228,8 @@ review_program_revision <- function(
     c("review_completed", "review_unavailable"), events), 1L)
   reusable <- Filter(function(e) identical(e$review_key, review_key) &&
     e$review_record$verdict %in% c("reviewed_no_material_finding", "repair_required") &&
-    !length(review_verdict_problems(e$review_record$verdict, e$review_record$findings)), events)
+    !length(review_verdict_problems(e$review_record$verdict, e$review_record$findings,
+                                    e$review_record$static_runnability)), events)
   if (length(reusable)) {
     cached <- reusable[[length(reusable)]]$review_record
     cached$history <- history_obj
@@ -275,7 +276,8 @@ review_program_revision <- function(
     audit_context = audit_context,
     usage_budget = usage_budget,
     validate = function(data) review_verdict_problems(
-      data$verdict %||% "reviewed_no_material_finding", classify(data$findings))
+      data$verdict %||% "reviewed_no_material_finding", classify(data$findings),
+      data$static_runnability)
   )
 
   verdict <- NULL

@@ -82,6 +82,10 @@ emit_proc_means <- function(us) {
   allowed_tokens <- c("proc", "class", "var", "output", "run", "quit")
   if (!all(tolower(code_rows$first_token) %in% allowed_tokens)) return(reject)
 
+  # A statistic may not take the name of the class variable: the output
+  # would hold both under one name.
+  if (any(aliases %in% cls)) return(reject)
+
   src <- split_ds(norm_ds(data_in[1]))
   target <- split_ds(norm_ds(out_ds[1]))
   stats <- summarise_from_input(aliases,

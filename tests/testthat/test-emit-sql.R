@@ -165,6 +165,57 @@ test_that("aliases that swap two input columns are each computed from the input"
   expect_identical(names(s), c("b", "a"))
 })
 
+test_that("an alias named like the grouping column is computed from the input and takes its place", {
+  skip_if_not_installed("dplyr")
+  input <- tibble::tibble(trt = c(1, 1, 2), x = c(10, 20, 30))
+  # The grouping column is not selected: the table holds the two aggregates.
+  same <- run_sql_emission(
+    "create table s as select max(trt) as trt, max(trt) as original from work.src group by trt",
+    input, "s")
+  expect_identical(names(same), c("trt", "original"))
+  expect_identical(same$trt, c(1, 2))
+  expect_identical(same$original, c(1, 2))
+
+  # The second aggregate reads the grouping column, not the first result.
+  other <- run_sql_emission(
+    "create table s as select avg(x) as trt, max(trt) as original from work.src group by trt",
+    input, "s")
+  expect_identical(names(other), c("trt", "original"))
+  expect_identical(other$trt, c(15, 30))
+  expect_identical(other$original, c(1, 2))
+
+  # Also when no later aggregate reads the name, and when the alias comes last.
+  alone <- run_sql_emission("create table s as select avg(x) as trt from work.src group by trt",
+                            input, "s")
+  expect_identical(names(alone), "trt")
+  expect_identical(alone$trt, c(15, 30))
+  last <- run_sql_emission(
+    "create table s as select count(*) as n, avg(x) as trt from work.src group by trt", input, "s")
+  expect_identical(names(last), c("n", "trt"))
+  expect_identical(last$n, c(2L, 1L))
+  expect_identical(last$trt, c(15, 30))
+
+  # A second grouping column that is selected stays, in the order selected.
+  two <- run_sql_emission(
+    "create table s as select site, sum(x) as trt from work.src group by site, trt",
+    tibble::tibble(site = c("a", "a", "b"), trt = c(1, 1, 2), x = c(10, 20, 30)), "s")
+  expect_identical(names(two), c("site", "trt"))
+  expect_identical(two$trt, c(30, 30))
+})
+
+test_that("a query that uses one name for the grouping column and an aggregate is left to the translator", {
+  # The table would hold two columns of one name.
+  both <- emit_sql_create(
+    "create table s as select trt, avg(x) as trt from work.src group by trt", 1L)
+  expect_true(is.na(both$code))
+  expect_identical(both$flags, "sql_not_t1")
+  # ORDER BY could mean the grouping column or the aggregate.
+  ordered <- emit_sql_create(
+    "create table s as select avg(x) as trt from work.src group by trt order by trt", 1L)
+  expect_true(is.na(ordered$code))
+  expect_identical(ordered$flags, "sql_not_t1")
+})
+
 test_that("an alias no later aggregate reads needs no extra step", {
   em <- emit_sql_create("create table s as select trt, count(*) as n, sum(x) as x from work.src group by trt", 1L)
   expect_false(grepl("dplyr::rename", em$code, fixed = TRUE))

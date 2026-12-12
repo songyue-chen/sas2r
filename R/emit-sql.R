@@ -72,12 +72,7 @@ emit_sql_create <- function(stmt_text, stmt_id) {
         }
       list(alias = alias, body = body, reads = v)
     })
-    aggregates <- summarise_from_input(
-      vapply(agg_parts, `[[`, "", "alias"), vapply(agg_parts, `[[`, "", "body"),
-      reads = lapply(agg_parts, `[[`, "reads"))
-    lines <- c(lines, sprintf("  dplyr::summarise(%s, .groups = \"drop\")",
-                              paste(aggregates$parts, collapse = ", ")),
-               aggregates$rename)
+    aliases <- vapply(agg_parts, `[[`, "", "alias")
     # summarise() returns the grouping columns and then the aggregates. The
     # table holds what the SELECT list names, in the order it names them.
     selected <- vapply(trimws(strsplit(sel, ",", fixed = TRUE)[[1L]]), function(item) {
@@ -85,7 +80,18 @@ emit_sql_create <- function(stmt_text, stmt_id) {
       if (length(g)) g[3L] else item
     }, character(1), USE.NAMES = FALSE)
     grouped <- if (nzchar(grp)) trimws(strsplit(grp, "\\s*,\\s*")[[1L]]) else character()
-    if (!identical(selected, c(grouped, vapply(agg_parts, `[[`, "", "alias"))))
+    # An aggregate may take the name of a grouping column. The query is left
+    # to the translator when that name then stands for two things: the table
+    # would hold two columns of that name, or ORDER BY names it.
+    replaced <- grouped[tolower(grouped) %in% tolower(aliases)]
+    if (anyDuplicated(tolower(selected)) || any(tolower(order_by) %in% tolower(replaced)))
+      return(reject)
+    aggregates <- summarise_from_input(aliases, vapply(agg_parts, `[[`, "", "body"),
+      reads = lapply(agg_parts, `[[`, "reads"), keys = grouped)
+    lines <- c(lines, sprintf("  dplyr::summarise(%s, .groups = \"drop\")",
+                              paste(aggregates$parts, collapse = ", ")),
+               aggregates$rename)
+    if (!identical(selected, c(setdiff(grouped, aggregates$dropped), aliases)))
       projection <- sprintf("  dplyr::select(%s)", paste(selected, collapse = ", "))
   } else if (sel != "*") {
     sel_items <- trimws(strsplit(sel, "\\s*,\\s*")[[1]])

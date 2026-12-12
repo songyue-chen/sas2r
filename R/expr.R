@@ -258,6 +258,44 @@ guard_division <- function(x) {
   }
 }
 
+# SAS evaluates * / + - before a comparison, and IN is a comparison. R's %in%
+# binds tighter than those four operators, so `a / b %in% c(1, 2)` would test
+# b alone and divide by the answer. The arithmetic to the left of the
+# membership test is therefore put in parentheses. The text is edited at the
+# operand's own position, one place per pass, so the rest of the expression
+# stays as written; quoted values are already masked by the caller.
+group_in_operand <- function(x) {
+  repeat {
+    parsed <- tryCatch(parse(text = x, keep.source = TRUE), error = function(e) NULL)
+    tokens <- if (is.null(parsed)) NULL else utils::getParseData(parsed)
+    if (is.null(tokens) || any(tokens$line1 != 1L | tokens$line2 != 1L)) return(x)
+    span <- NULL
+    for (k in which(tokens$token == "SPECIAL" & tokens$text %in% c("%in%", "%notin%"))) {
+      test <- tokens$parent[k]
+      around <- tokens[tokens$parent == tokens$parent[tokens$id == test], , drop = FALSE]
+      around <- around[order(around$col1), , drop = FALSE]
+      # Only `left <op> (operand %in% list)`, where R made the membership
+      # test the right-hand side of the arithmetic.
+      if (nrow(around) != 3L || around$id[3L] != test ||
+          !around$token[2L] %in% c("'*'", "'/'", "'+'", "'-'")) next
+      operand <- tokens[tokens$parent == test & tokens$col2 < tokens$col1[k], , drop = FALSE]
+      # A position that does not hold the parser's own text would edit the
+      # wrong place: refuse, so the unit is deferred and not mistranslated.
+      if (nrow(operand) != 1L ||
+          !identical(substr(x, operand$col1, operand$col2), utils::getParseText(tokens, operand$id)) ||
+          !identical(substr(x, around$col1[1L], around$col2[1L]),
+                     utils::getParseText(tokens, around$id[1L])))
+        cli::cli_abort("cannot locate the operand of IN in {.code {x}}",
+                       class = "sas2r_expr_parse_error")
+      span <- c(around$col1[1L], operand$col2)
+      break
+    }
+    if (is.null(span)) return(x)
+    x <- paste0(substr(x, 1L, span[1L] - 1L), "(", substr(x, span[1L], span[2L]), ")",
+                substr(x, span[2L] + 1L, nchar(x)))
+  }
+}
+
 tidy_expr <- function(r_expr) {
   x <- rewrite_outside_strings(r_expr, function(x) {
     x <- fix_in_lists(x)
@@ -266,7 +304,7 @@ tidy_expr <- function(r_expr) {
     x <- gsub("\\s+,", ",", x); x <- gsub(",\\s*", ", ", x)
     x <- gsub("!\\s+", "!", x)
     x <- trimws(gsub("\\s+", " ", x))
-    guard_division(x)
+    guard_division(group_in_operand(x))
   })
   ok <- tryCatch({ parse(text = x); TRUE }, error = function(e) FALSE)
   if (!ok) cli::cli_abort("translated expression does not parse: {.code {x}}",

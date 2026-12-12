@@ -1056,6 +1056,8 @@ timing, interrupted runs, privacy and working with the exported R code.
 The output directory may be nested below an input library. Keep input libraries
 outside the generated output tree itself; an output root that contains an entire
 input library is refused because excluding generated files would hide that data.
+The same holds for an input file that the programs read through a `LIBNAME`
+statement in the SAS source.
 
 Configure execution limits in `_sas2r.yml` (seconds):
 

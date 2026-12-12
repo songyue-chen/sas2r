@@ -198,6 +198,19 @@ test_that("a flag computed from a quotient follows SAS division by zero", {
   expect_identical(out$pos, c(0, 1))
 })
 
+test_that("a flag from a quotient tested with IN holds only 0 and 1", {
+  skip_if_not_installed("dplyr")
+  src <- tibble::tibble(num = c(6, 10, 5, 2), den = c(3, 1, 0, 2))
+  out <- run_data_step_emission(paste(
+    "data out; set work.src; flag = num / den in (., 2); control = (num / den) in (., 2);",
+    "plain = num / den in (1, 2); run;"), src)
+  expect_identical(out$control, c(1, 0, 1, 0))
+  expect_identical(out$flag, out$control)
+  expect_identical(out$plain, c(1, 0, 0, 1))
+  kept <- run_data_step_emission("data out; set work.src; where num / den in (., 2); run;", src)
+  expect_identical(kept$num, c(6, 5))
+})
+
 test_that("special missing values in a WHERE list and an assignment follow SAS", {
   skip_if_not_installed("dplyr")
   special <- tibble::tibble(

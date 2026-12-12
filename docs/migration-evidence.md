@@ -30,7 +30,7 @@ Independent LLM review is designed to assist human engineers, not to grant unear
 
 - **`reviewed_no_material_finding`**: The reviewer reported no material issues in the candidate code and contract. This remains an AI review outcome, not an independent SAS execution.
 - **`repair_required`**: Reviewer identified material issues (e.g. inverted logic, missing condition, incorrect library mapping) that trigger immediate component repair.
-- **`review_unavailable`**: No usable review was obtained, for example because no LLM is configured, a request failed, or a budget limit was reached. Smoke verification can continue, but required lineage with unavailable review keeps the final bundle at `needs_review` unless an execution/output failure makes it `blocked`.
+- **`review_unavailable`**: No usable review was obtained, for example because no LLM is configured, a request failed, or a budget limit was reached. This also covers an answer that contradicts itself: the verdict `reviewed_no_material_finding` beside a material finding, beside a high-severity translation defect that the review supports with SAS and R evidence, or beside `static_runnability: material_issue`. Such an answer is sent back to the reviewer; if it stays contradictory, the review is recorded as unavailable and its findings are kept. Smoke verification can continue, but required lineage with unavailable review keeps the final bundle at `needs_review` unless an execution/output failure makes it `blocked`.
 
 ### Reading progress messages
 
@@ -298,6 +298,10 @@ reference evidence.
 
 Text drawn in a PNG or JPEG image cannot be read back. A text assertion on an
 image is recorded as not checked, and the output is marked `needs_review`.
+
+A PDF output has to start with the PDF header and end with its `%%EOF` line.
+A file without that last line was cut off while it was written and fails the
+output gate.
 
 ## Moving a deliverable
 

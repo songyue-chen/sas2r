@@ -480,15 +480,20 @@ assess_tlf_target <- function(contract, attempt, comparison_rules = list(), repo
     seek(con, where = max(0L, file_size - tail_n), origin = "start")
     tail_bytes <- readBin(con, what = "raw", n = tail_n)
     close(con)
-    # The end of a PDF can hold compressed data, which may contain a zero
-    # byte, so the markers are looked for in the bytes and not in a string.
-    is_pdf_tail <- length(grepRaw("%%EOF", tail_bytes, fixed = TRUE)) > 0L ||
-      length(grepRaw("startxref", tail_bytes, fixed = TRUE)) > 0L
+    # A complete PDF ends with the line %%EOF. A file that still holds the
+    # startxref pointer but not that line was cut off, so the pointer alone
+    # proves nothing. The end of a PDF can hold compressed data, which may
+    # contain a zero byte, so the marker is looked for in the bytes and not
+    # in a string. Only line ends and blanks may follow it.
+    eof_at <- grepRaw("%%EOF", tail_bytes, fixed = TRUE, all = TRUE)
+    is_pdf_tail <- length(eof_at) > 0L &&
+      all(tail_bytes[-seq_len(max(eof_at) + 4L)] %in% charToRaw("\n\r \t"))
 
     checks$trailer_valid <- list(
       name = "trailer_valid",
       passed = is_pdf_tail,
-      details = if (is_pdf_tail) "Valid PDF trailer found" else "Missing PDF trailer/EOF"
+      details = if (is_pdf_tail) "PDF ends with the %%EOF marker" else
+        "The file does not end with the %%EOF marker"
     )
 
     if (length(req_text) > 0L) {

@@ -586,15 +586,25 @@ emit_lib_writes <- function(var_name, outputs) {
 # later expression reads is therefore computed under a holding name and given
 # its own name in a following rename, which leaves the column where it was.
 # `reads` holds, per expression, the input columns that expression reads.
-summarise_from_input <- function(aliases, bodies, reads) {
+# `keys` are the grouping columns. summarise() returns them beside the
+# results, so a result that takes the name of a grouping column is held as
+# well, and that grouping column is dropped before the result gets its name.
+summarise_from_input <- function(aliases, bodies, reads, keys = character()) {
   n <- length(aliases)
-  held <- vapply(seq_len(n), function(k) k < n &&
+  replaces_key <- tolower(aliases) %in% tolower(keys)
+  held <- replaces_key | vapply(seq_len(n), function(k) k < n &&
     aliases[[k]] %in% unlist(reads[seq(k + 1L, n)], use.names = FALSE), logical(1))
   computed <- ifelse(held, paste0(".new_", aliases), aliases)
+  dropped <- keys[tolower(keys) %in% tolower(aliases)]
   list(
     parts = sprintf("%s = %s", computed, bodies),
-    rename = if (any(held)) sprintf("  dplyr::rename(%s)",
-      paste(sprintf("%s = %s", aliases[held], computed[held]), collapse = ", ")))
+    rename = c(
+      if (length(dropped)) sprintf("  dplyr::select(%s)",
+        if (length(dropped) == 1L) paste0("-", dropped) else
+          sprintf("-c(%s)", paste(dropped, collapse = ", "))),
+      if (any(held)) sprintf("  dplyr::rename(%s)",
+        paste(sprintf("%s = %s", aliases[held], computed[held]), collapse = ", "))),
+    dropped = dropped)
 }
 
 deterministic_names <- function(names) {

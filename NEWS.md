@@ -1,12 +1,14 @@
 # sas2r 0.6.5
 
-- Do not accept a review whose verdict contradicts its own findings. A
-  reviewer answer that says no material finding was found while listing a
-  material finding is sent back with the contradiction named, within the
-  existing retry limit. If the answer stays inconsistent, the review is
-  recorded as unavailable and the program needs review; the findings are kept
-  in the record. The contradiction alone never starts a repair. Before, such a
-  program could be reported as validated.
+- Do not accept a review whose verdict contradicts the rest of its answer. A
+  reviewer answer that says no material finding was found is sent back, with
+  the contradiction named and within the existing retry limit, when it lists
+  a material finding, lists a high-severity translation defect supported by
+  SAS and R evidence, or reports `static_runnability: material_issue`. If the
+  answer stays inconsistent, the review is recorded as unavailable and the
+  program needs review; the findings are kept in the record. The
+  contradiction alone never starts a repair. Before, such a program could be
+  reported as validated.
 
 - Record a text assertion on a PNG or JPEG output as not checked. Text drawn
   in an image cannot be read back, so the output is marked `needs_review`.
@@ -16,7 +18,11 @@
   the SAS source binds. A change to such a file during a run blocks the run,
   and a change between runs makes `resume = TRUE` discard the saved work, as
   for a library bound in the configuration. Only the members the programs
-  read are tracked, and a member the study itself writes is not.
+  read are tracked, and a member the study itself writes is not. This
+  includes a folder whose name starts with a dot below a configured library,
+  which the listing of that library leaves out. An input file inside the
+  output directory is refused with a request for a separate output
+  directory, as a configured library there already was.
 
 - Report in `sas_preflight()` the input file the generated R reads. When a
   library folder holds one member in several formats, the configured engine's
@@ -36,7 +42,11 @@
   - `PROC MEANS` and a `PROC SQL` summary compute every statistic from the
     input when an output name equals the name of an input variable, as in
     `mean=x n=n_obs`. Before, a later statistic was computed from the first
-    result.
+    result. In a grouped `PROC SQL` query, a summary named like the grouping
+    column takes that column's place in the result. A query that also
+    selects or orders by the grouping column under that name, and a
+    `PROC MEANS` statistic named like the class variable, are left to the AI
+    translator.
   - `KEEP` keeps the variables in the order of the dataset, not in the order
     the statement lists them.
   - `PROC SQL` writes the columns of the `SELECT` list, in that order, also
@@ -46,6 +56,9 @@
     `x / dplyr::na_if(y, 0)` unless the divisor is a nonzero constant.
     Before, the result was `Inf` or `NaN`, and a later comparison treated
     `Inf` as a number.
+  - Arithmetic to the left of `IN` is done first: `a / b in (1, 2)` tests
+    the quotient, as `(a / b) in (1, 2)` does. Before, the generated R tested
+    `b` alone and divided `a` by the answer.
   - Special missing values (`._`, `.A` to `.Z`) compare as in SAS: each is
     equal only to itself, and they sort before every number. `x = .` no
     longer selects `.A`. The literals `.A` to `.Z` and `._` are translated
@@ -58,14 +71,19 @@
     a new argument. BY values are compared as SAS compares them: trailing
     blanks are ignored, a blank value equals a missing one, and special
     missing values stay distinct. The first row of each BY group is kept.
+  - `sas_sort()` treats the missing values of a character, integer, logical
+    or factor BY variable as one value, so a later BY variable orders the
+    rows that share it. Before, such rows kept their input order whatever
+    the later BY variables held.
 
 - The header of a generated program names no translation route. Before, a
   program written by the AI translator was also labelled a deterministic
   translation.
 
-- Find the end marker of a PDF output that holds binary data near its end.
-  Before, such a file could fail the structure check although it was
-  complete; a file cut off before its end marker is still rejected.
+- Require a PDF output to end with its `%%EOF` line, and find that line
+  when the file holds binary data near its end. Before, a complete file with
+  such data could fail the structure check, and a file that had lost only
+  its last line passed it.
 
 # sas2r 0.6.2
 

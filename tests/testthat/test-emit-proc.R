@@ -19,6 +19,25 @@ test_that("proc sort in-place without out=", {
   expect_no_error(parse(text = em$code))
 })
 
+test_that("PROC SORT NODUPKEY saves one row per BY value when the first BY variable is missing", {
+  for (site in list("", NA_integer_, NA_real_)) {
+    root <- withr::local_tempdir()
+    input <- file.path(root, "raw")
+    dir.create(input)
+    saveRDS(data.frame(site = site, id = c(2, 1, 2), obs = 1:3), file.path(input, "src.rds"))
+    program <- file.path(root, "program.sas")
+    writeLines("proc sort data=raw.src out=work.out nodupkey; by site id; run;", program)
+    tr <- suppressMessages(sas_translate(program,
+      config = list(outputs = list(datasets = "work.out"),
+                    libraries = list(raw = list(path = input, engine = "rds", write = "rds"))),
+      out_dir = file.path(root, "run"), execute = TRUE,
+      max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
+    out <- readRDS(file.path(tr$outputs_dir, "datasets", "work", "out.rds"))
+    # Rows 1 and 3 share both BY values; SAS keeps row 2 and then row 1.
+    expect_identical(out$obs, c(2L, 1L), info = typeof(site))
+  }
+})
+
 test_that("proc sort distinguishes nodup from nodupkey", {
   # nodupkey: sas_sort() keeps the first row of each BY value
   em_nodupkey <- emit_proc_sort(proc_unit(
