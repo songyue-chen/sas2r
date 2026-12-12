@@ -14,15 +14,20 @@
 #' @param df A data frame.
 #' @param by Character vector of BY variables.
 #' @param descending Character vector of those BY variables to sort descending.
+#' @param nodupkey `TRUE` for `PROC SORT NODUPKEY`: after sorting, keep the
+#'   first row of each BY value. BY values are equal as SAS compares them:
+#'   trailing blanks are ignored, a blank character value equals a missing
+#'   one, and special missing values are distinct.
 #' @param ... Ignored.
-#' @return `df` reordered.
+#' @return `df` reordered, without the later rows of a repeated BY value when
+#'   `nodupkey` is `TRUE`.
 #' @family runtime helpers
 #' @examples
 #' sas_sort(data.frame(id = c(2, NA, 1)), by = "id")
 #' sas_sort(data.frame(id = c(2, NA, 1)), by = "id", descending = "id")
+#' sas_sort(data.frame(id = c("B", "A ", "A"), row = 1:3), by = "id", nodupkey = TRUE)
 #' @export
-# NOTE: NODUPKEY dedups adjacent sorted keys; distinct() semantics match only after sorting -- which this pipeline guarantees.
-sas_sort <- function(df, by, descending = character(), ...) {
+sas_sort <- function(df, by, descending = character(), nodupkey = FALSE, ...) {
   # Rank of each SAS missing value, used to order BY values: NA where x is not
   # missing, 0 for ._, 1 for . (an untagged NA or NaN), 2-27 for .A-.Z. Special
   # missing values are haven tagged NAs; haven reads them with lower-case tags
@@ -84,7 +89,30 @@ sas_sort <- function(df, by, descending = character(), ...) {
     }
   })
   ord <- do.call(order, c(cols, list(method = "radix")))
-  df[ord, , drop = FALSE]
+  df <- df[ord, , drop = FALSE]
+  if (!isTRUE(nodupkey) || nrow(df) < 2L) return(df)
+  # NODUPKEY keeps the first row of each BY value. The rows are sorted by the
+  # same BY variables, so equal BY values are next to each other: a row is
+  # dropped when every BY variable equals the row before it, compared the way
+  # SAS compares BY values (and the way sas_merge() matches them). Trailing
+  # blanks do not distinguish character values, a blank value is the missing
+  # one, and special missing values are different from each other.
+  n <- nrow(df)
+  repeats <- rep(TRUE, n - 1L)
+  for (i in idx) {
+    x <- df[[i]]
+    if (is.factor(x)) x <- as.character(x)
+    if (is.character(x)) {
+      x <- sub(" +$", "", x)
+      x[is.na(x)] <- ""
+    }
+    kind <- if (is.double(x)) sas2r_missing_rank(x) else ifelse(is.na(x), 1L, NA_integer_)
+    kind[is.na(kind)] <- -1L
+    same_value <- x[-1L] == x[-n]
+    same_value[is.na(same_value)] <- TRUE
+    repeats <- repeats & kind[-1L] == kind[-n] & same_value
+  }
+  df[c(TRUE, !repeats), , drop = FALSE]
 }
 
 #' Merge two datasets the way MERGE ... BY does

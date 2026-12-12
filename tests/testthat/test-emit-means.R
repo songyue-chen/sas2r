@@ -163,3 +163,39 @@ test_that("data=w.missing does not trigger missing option and empty oracle fallb
   expect_type(o_empty$n, "integer")
   expect_type(o_empty$`_freq_`, "integer")
 })
+
+run_means_emission <- function(src, input) {
+  em <- emit_proc_means(proc_unit_means(src))
+  e <- new.env(parent = globalenv())
+  sys.source(system.file("templates", "sas2r-helpers.R", package = "sas2r"), e)
+  e$.sas2r_registry <- list(w = list(path = withr::local_tempdir(), engine = "rds", write = "rds"))
+  e$lib_read <- function(...) input
+  eval(parse(text = em$code), envir = e)
+  get("out", envir = e)
+}
+
+test_that("a statistic named like the analysis variable does not feed the later statistics", {
+  skip_if_not_installed("dplyr")
+  # SAS computes every statistic from the input values of x.
+  res <- run_means_emission(
+    "proc means data=w.inp noprint; var x; output out=w.out mean=x n=n_obs std=sdx; run;",
+    tibble::tibble(x = c(1, 2, 3)))
+  expect_identical(res$x, 2)
+  expect_identical(res$n_obs, 3L)
+  expect_identical(res$sdx, 1)
+  expect_identical(names(res)[1:3], c("x", "n_obs", "sdx"))
+
+  grouped <- run_means_emission(
+    "proc means data=w.inp nway noprint; class trt; var X; output out=w.out min=x max=hi sum=total; run;",
+    tibble::tibble(trt = c("A", "A", "B"), x = c(1, 2, 6)))
+  expect_identical(grouped$x, c(1, 6))
+  expect_identical(grouped$hi, c(2, 6))
+  expect_identical(grouped$total, c(3, 6))
+  expect_identical(names(grouped)[1:4], c("trt", "x", "hi", "total"))
+})
+
+test_that("a statistic named like the analysis variable and listed last needs no extra step", {
+  em <- emit_proc_means(proc_unit_means(
+    "proc means data=w.inp noprint; var x; output out=w.out n=n_obs mean=x; run;"))
+  expect_false(grepl("dplyr::rename", em$code, fixed = TRUE))
+})

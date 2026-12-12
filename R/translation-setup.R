@@ -49,6 +49,27 @@ translation_config <- function(path, config) {
   cfg
 }
 
+# A scanned project holds the units, lineage and plan read from the source
+# files at scan time. Later steps read the files again: the reviewer's source
+# text and the evidence hashes. A project reused after an edit would therefore
+# mix two versions of the study, so it is refused. Content is compared, so a
+# file that was only saved again still matches.
+project_sources_current <- function(project) {
+  recorded <- project$source_hashes
+  if (!length(recorded)) return(project)
+  current <- vapply(names(recorded), function(file) {
+    if (!file.exists(file)) return(migration_hash(""))
+    tryCatch(migration_hash(paste(read_sas_source(file), collapse = "\n")),
+             error = function(e) NA_character_)
+  }, character(1))
+  changed <- names(recorded)[is.na(current) | current != recorded]
+  if (!length(changed)) return(project)
+  cli::cli_abort(c("Source files changed after this project was scanned.",
+    "x" = "Changed or missing: {.file {changed}}",
+    "i" = "Run sas_preflight() or sas_translate() on the source path to rescan."),
+    class = "sas2r_stale_project")
+}
+
 translation_setup <- function(path, config, outputs, recursive, cache = FALSE,
                               max_parallel_translations = NULL, llm = NULL) {
   cfg <- translation_config(path, config)
@@ -62,7 +83,7 @@ translation_setup <- function(path, config, outputs, recursive, cache = FALSE,
     overrides$references <- lapply(overrides$references, config_anchor_paths, base = getwd())
   }
   cfg$outputs <- overrides
-  project <- if (inherits(path, "sas2r_project")) path else
+  project <- if (inherits(path, "sas2r_project")) project_sources_current(path) else
     scan_project(path, config = cfg, recursive = recursive, cache = cache)
   if (!inherits(path, "sas2r_project")) cfg <- project$config
   plan <- translation_plan(project, overrides, cfg$comparison_rules)

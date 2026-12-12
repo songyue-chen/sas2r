@@ -257,3 +257,76 @@ test_that("report formats without validators stay unverified even when files exi
       "needs_review")
   }
 })
+
+test_that("a text requirement on an image is recorded as not checked", {
+  root <- withr::local_tempdir()
+  files <- list(
+    "chart.png" = as.raw(c(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+                           0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 4, 0, 0, 0, 3, 8, 2, 0, 0, 0)),
+    "chart.jpg" = as.raw(c(0xFF, 0xD8, 0xFF, 0xE0, 0, 16, 0x4A, 0x46, 0x49, 0x46, 0)))
+  for (name in names(files)) {
+    writeBin(files[[name]], file.path(root, name))
+    contract <- list(target_id = name, target_key = name, kind = "tlf", required = TRUE,
+                     assertions = list(required_text = "Figure 1"))
+    result <- assess_tlf_target(contract, list(attempt_dir = root))
+    # The file itself is a valid image; only the text was never looked at.
+    expect_true(result$checks$signature_valid$passed)
+    expect_identical(result$checks$text_extraction$status, "unavailable")
+    expect_true(is.na(result$checks$text_extraction$passed))
+    expect_null(result$checks$required_text)
+    expect_false(result$passed)
+    expect_identical(result$status, "needs_review")
+    expect_identical(derive_bundle_status(list(
+      execution = list(completed = TRUE, passed = TRUE), targets = list(result))),
+      "needs_review")
+
+    # Without a text requirement the same image still passes its file checks.
+    contract$assertions <- list()
+    plain <- assess_tlf_target(contract, list(attempt_dir = root))
+    expect_true(plain$passed)
+    expect_identical(plain$status, "passed")
+    expect_null(plain$checks$text_extraction)
+  }
+})
+
+test_that("the PDF end marker is found beside binary data near the end of the file", {
+  tmp <- withr::local_tempdir()
+  attempt <- list(attempt_dir = tmp, outputs_dir = tmp)
+  check <- function(name) {
+    assess_tlf_target(list(target_id = name, target_key = name, kind = "tlf", logical_name = name,
+      required = TRUE, reference_path = NA_character_, assertions = list()), attempt)
+  }
+  # A compressed stream can hold any byte, including zero, close to the end.
+  head <- charToRaw("%PDF-1.4\n1 0 obj\n<< /Length 6 >>\nstream\n")
+  stream <- as.raw(c(0x78, 0x9c, 0x00, 0x00, 0xff, 0x00))
+  body <- c(head, stream, charToRaw("\nendstream\nendobj\n"))
+
+  writeBin(c(body, charToRaw("startxref\n9\n%%EOF\n")), file.path(tmp, "binary.pdf"))
+  complete <- check("binary.pdf")
+  expect_true(complete$checks$trailer_valid$passed)
+  expect_identical(complete$status, "passed")
+
+  # The same file cut off before its end marker is still rejected.
+  writeBin(body, file.path(tmp, "cut.pdf"))
+  cut <- check("cut.pdf")
+  expect_false(cut$checks$trailer_valid$passed)
+  expect_identical(cut$status, "failed")
+
+  # A marker further back than the end of the file does not count.
+  writeBin(c(charToRaw("%PDF-1.4\n%%EOF\n"), rep(stream, 400L)), file.path(tmp, "early.pdf"))
+  expect_false(check("early.pdf")$checks$trailer_valid$passed)
+})
+
+test_that("a PDF written by the R graphics device passes the structure checks", {
+  tmp <- withr::local_tempdir()
+  file <- file.path(tmp, "figure.pdf")
+  grDevices::pdf(file, colormodel = "gray")
+  plot(1:10)
+  grDevices::dev.off()
+  res <- assess_tlf_target(list(target_id = "figure", target_key = "figure.pdf", kind = "tlf",
+    logical_name = "figure.pdf", required = TRUE, reference_path = NA_character_,
+    assertions = list()), list(attempt_dir = tmp, outputs_dir = tmp))
+  expect_true(res$checks$header_valid$passed)
+  expect_true(res$checks$trailer_valid$passed)
+  expect_identical(res$status, "passed")
+})

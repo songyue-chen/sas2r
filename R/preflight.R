@@ -144,8 +144,19 @@ sas_preflight <- function(path, out_dir = NULL, config = NULL, outputs = NULL,
   })
 }
 
-preflight_inputs <- function(project, effective) {
+# `rows` limits the file lookup to some lineage rows; the status of the other
+# reads is left as "unresolved". Each library folder is listed once per call,
+# however many reads name it.
+preflight_inputs <- function(project, effective, rows = NULL) {
   lineage <- project$lineage
+  listings <- new.env(parent = emptyenv())
+  list_once <- function(path) {
+    if (is.null(listings[[path]])) {
+      files <- list.files(path, full.names = TRUE)
+      listings[[path]] <- files[!dir.exists(files)]
+    }
+    listings[[path]]
+  }
   producers <- dataset_producers(project, effective)
   paths <- producers$path
   reads <- which(lineage$role == "reads")
@@ -153,11 +164,18 @@ preflight_inputs <- function(project, effective) {
   status <- rep("unresolved", n)
   found_path <- rep(NA_character_, n)
   searched <- rep(list(character()), n)
+  engines <- rep(NA_character_, nrow(lineage))
+  if ("binding_id" %in% names(lineage)) {
+    bound <- match(lineage$binding_id, effective$bindings$binding_id)
+    for (row in reads[!is.na(bound[reads])])
+      engines[row] <- binding_read_engine(effective$bindings[bound[row], ], effective$seed)
+  }
   append_targets <- lineage$role == "creates" & lineage$proc == "append"
   keys <- paste(lineage$unit_id, lineage$dataset)
   create_if_missing <- keys %in% keys[append_targets]
   for (i in seq_along(reads)) {
     row <- reads[i]
+    if (!is.null(rows) && !rows[row]) next
     if (tolower(lineage$dataset[row]) %in% SAS_METADATA_RESOURCES) { status[i] <- "environment"; next }
     path <- paths[row]
     if (is.na(path) || !nzchar(path)) next
@@ -170,9 +188,16 @@ preflight_inputs <- function(project, effective) {
       next
     }
     member <- sub("^[^.]+\\.", "", lineage$dataset[row])
-    candidates <- file.path(path, paste0(member, c(".rds", ".sas7bdat", ".xpt")))
+    # The same search the generated read makes: the binding's engine first,
+    # then the other supported formats, the file name matched without case.
+    engine <- engines[row]
+    types <- unique(c(if (!is.na(engine)) engine, "rds", "sas7bdat", "xpt"))
+    candidates <- file.path(path, paste0(member, ".", types))
     searched[[i]] <- candidates
-    found <- candidates[file.exists(candidates) & !dir.exists(candidates)]
+    hit <- tryCatch(sas2r_lib_member_file(list(read_path = path, engine = types[1L]), member,
+                                          list_files = list_once),
+                    error = function(e) NULL)
+    found <- if (!is.null(hit)) hit$path else candidates[file.exists(candidates) & !dir.exists(candidates)]
     status[i] <- if (length(found)) "available" else if (create_if_missing[row]) "created_if_missing" else "missing"
     if (length(found)) found_path[i] <- found[1L]
   }

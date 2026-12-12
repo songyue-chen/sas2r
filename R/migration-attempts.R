@@ -191,6 +191,38 @@ read_attempt_record <- function(attempt_dir) {
 #' @param metadata_only Use size and modification time for inexpensive smoke checks.
 #' @return A named list of file hashes (or metadata) for configured input files.
 #' @noRd
+# The outside files read through a library that the configuration does not
+# bind: members that exist and that no step of the study produces. A study
+# bound only by configuration has none, and no file is looked up for it. The
+# key names the libref and the file; a libref bound to several folders that
+# hold the same file name gets a numbered key for each further folder.
+source_bound_input_files <- function(project, effective, lib_roots) {
+  none <- data.frame(key = character(), path = character(), stringsAsFactors = FALSE)
+  lineage <- project$lineage
+  if (is.null(effective) || is.null(lineage) || !"binding_id" %in% names(lineage)) return(none)
+  bindings <- effective$bindings
+  folder <- normalizePath(bindings$selected_path, winslash = "/", mustWork = FALSE)
+  configured <- vapply(folder, function(f) any(vapply(lib_roots, function(root) {
+    f == root || startsWith(f, paste0(root, "/"))
+  }, logical(1))), logical(1))
+  outside <- bindings$binding_id[!is.na(bindings$selected_path) & !configured]
+  rows <- lineage$role == "reads" & lineage$binding_id %in% outside
+  if (!any(rows)) return(none)
+  inputs <- tryCatch(preflight_inputs(project, effective, rows = rows), error = function(e) NULL)
+  if (is.null(inputs)) return(none)
+  inputs <- inputs[inputs$status == "available" & !is.na(inputs$path), , drop = FALSE]
+  if (!nrow(inputs)) return(none)
+  found <- data.frame(
+    key = paste0("libname:", tolower(sub("[.].*$", "", inputs$dataset)), "/", basename(inputs$path)),
+    path = normalizePath(inputs$path, winslash = "/", mustWork = FALSE), stringsAsFactors = FALSE)
+  found <- found[!duplicated(found$path), , drop = FALSE]
+  found <- found[order(found$key, found$path, method = "radix"), , drop = FALSE]
+  repeated <- stats::ave(seq_len(nrow(found)), found$key, FUN = seq_along)
+  found$key[repeated > 1L] <- paste0(found$key[repeated > 1L], " #", repeated[repeated > 1L])
+  rownames(found) <- NULL
+  found
+}
+
 input_hash_manifest <- function(project, metadata_only = FALSE) {
   if (is.null(project)) return(list())
 
@@ -199,6 +231,7 @@ input_hash_manifest <- function(project, metadata_only = FALSE) {
 
   # Extract library roots
   lib_roots <- list()
+  eff <- NULL
   if (inherits(p, "sas2r_project") && !is.null(p$libref_registry)) {
     eff <- tryCatch(effective_librefs(p), error = function(e) NULL)
     if (!is.null(eff) && !is.null(eff$seed)) {
@@ -250,6 +283,22 @@ input_hash_manifest <- function(project, metadata_only = FALSE) {
         tryCatch(as.character(cli::hash_file_sha256(f)), error = function(e) "")
       manifest[[key]] <- h
     }
+  }
+
+  # A LIBNAME in the SAS source binds input files as well. Every file under a
+  # configured library is listed above. For a library bound anywhere else only
+  # the members the programs read are listed: the statement can name a folder
+  # far larger than the study.
+  members <- source_bound_input_files(p, eff, lib_roots)
+  members <- members[!vapply(members$path, function(f) {
+    length(excluded) && any(f == excluded | startsWith(f, paste0(excluded, "/")))
+  }, logical(1)), , drop = FALSE]
+  for (i in seq_len(nrow(members))) {
+    info <- file.info(members$path[i])
+    if (is.na(info$isdir) || info$isdir) next
+    manifest[[members$key[i]]] <- if (metadata_only)
+      list(size = info$size, mtime = as.numeric(info$mtime)) else
+      tryCatch(as.character(cli::hash_file_sha256(members$path[i])), error = function(e) "")
   }
 
   manifest

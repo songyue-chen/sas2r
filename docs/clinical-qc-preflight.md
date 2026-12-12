@@ -59,8 +59,9 @@ but does not inspect the data to check it. The migration output gate evaluates
 it on each candidate. `sas_translate(check$project, ...)` reuses the scan,
 configuration, and output requirements, including explicit `outputs` overrides.
 Supply the same call-specific budget arguments again. Run preflight on the source path if
-sources or library settings change; changing scan settings on an existing
-project is rejected with a rescan instruction. Both entry points use configured
+sources or library settings change; a project whose source files were edited
+after the scan, and a change of scan settings on an existing project, are
+rejected with a rescan instruction. Both entry points use configured
 `budget:` values as defaults; explicit budget arguments override the corresponding
 settings. Preflight displays planned locations; run and attempt IDs are assigned
 when translation starts.
