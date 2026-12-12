@@ -1074,8 +1074,7 @@ run_bundle_attempt <- function(
   # The programs may have read an outside file under a name the source builds
   # while it runs, which no scan of the source can know beforehand.
   untracked <- if (passed) untracked_input_reads(res$files_read, after$files,
-    c(state$project$input_manifest_exclude, state$paths$root, attempt$attempt_dir, bundle_dir,
-      res$output_dirs)) else character()
+    attempt$attempt_dir) else character()
   if (input_changed) {
     # Preserve an existing runtime diagnosis (for example a removed input).
     # Integrity evidence is additional context, never a replacement for it.

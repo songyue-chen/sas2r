@@ -280,6 +280,171 @@ test_that("a run that read an outside file it did not track is left for review",
   expect_identical(configured$status, "migration_ready")
 })
 
+first_bundle_record <- function(tr) jsonlite::read_json(list.files(
+  file.path(tr$out_dir, tr$run_id, "diagnostics", "bundle_attempts"),
+  "record[.]json$", recursive = TRUE, full.names = TRUE)[[1L]])
+
+test_that("a file an earlier run saved in the output folder is not taken for this run's own", {
+  skip_if_not_installed("dplyr")
+  root <- normalizePath(withr::local_tempdir(), winslash = "/")
+  seed <- file.path(root, "seed")
+  dir.create(seed)
+  saveRDS(data.frame(id = 101:103), file.path(seed, "control.rds"))
+  saveRDS(data.frame(x = 1:3), file.path(seed, "original.rds"))
+  libraries <- list(seed = list(path = seed, engine = "rds", write = "rds"))
+  first <- file.path(root, "first", "first.sas")
+  dir.create(dirname(first))
+  writeLines("data work.src; set seed.original; run;", first)
+  earlier <- suppressMessages(sas_translate(first,
+    config = list(libraries = libraries, outputs = list(datasets = "work.src")),
+    out_dir = file.path(root, "runs"), llm = mock_llm(list(good_review())), execute = TRUE,
+    max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
+  saved <- file.path(earlier$outputs_dir, "datasets", "work")
+  expect_true(file.exists(file.path(saved, "src.rds")))
+
+  # A second study reads that saved file under a name it builds while it runs.
+  # Its other output matches a reference, so nothing else holds the run back.
+  second <- file.path(root, "second", "second.sas")
+  dir.create(dirname(second))
+  writeLines(c(sprintf("libname raw '%s';", saved), "data work.copy; set seed.control; run;",
+               "%let m = src;", "data work.out; set raw.&m; run;"), second)
+  code <- c("lib_write(lib_read('seed', 'control'), 'work', 'copy')", "m <- 'src'",
+            "lib_write(lib_read('raw', m), 'work', 'out')")
+  config <- list(libraries = libraries, outputs = list(datasets = c("work.copy", "work.out"),
+    references = list(work.copy = file.path(seed, "control.rds"))))
+  advice <- c(runs = "separate output directory", elsewhere = "Bind its library")
+  for (destination in names(advice)) {
+    model <- scripted_translator(list(input = saved), code, writes = c("work.copy", "work.out"))
+    tr <- suppressMessages(sas_translate(second, config = config,
+      out_dir = file.path(root, destination), llm = model$llm, execute = TRUE,
+      max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
+    expect_true(isTRUE(tr$output_assessments[["work.copy"]]$reference_passed), info = destination)
+    expect_identical(tr$status, "needs_review", info = destination)
+    expect_match(tr$status_reason, "untracked_input", fixed = TRUE, info = destination)
+    expect_match(tr$status_reason, advice[[destination]], fixed = TRUE, info = destination)
+    expect_identical(basename(unlist(first_bundle_record(tr)$untracked_inputs)), "src.rds",
+                     info = destination)
+  }
+})
+
+test_that("an input the run reads from inside its output folder is left for review", {
+  skip_if_not_installed("dplyr")
+  study <- source_bound_study(c("%let m = src;", "data work.out; set raw.&m; run;"))
+  model <- scripted_translator(study, c("m <- 'src'", "lib_write(lib_read('raw', m), 'work', 'out')"),
+    before_review = function() saveRDS(data.frame(x = 10:12), file.path(study$input, "src.rds")))
+  # The output folder is the folder that holds the input library.
+  tr <- suppressMessages(sas_translate(study$program,
+    config = list(outputs = list(datasets = "work.out")), out_dir = study$root, llm = model$llm,
+    execute = TRUE, max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
+  expect_identical(tr$status, "needs_review")
+  expect_match(tr$status_reason, "untracked_input", fixed = TRUE)
+  # Binding the library would be refused while it lies in the output folder.
+  expect_match(tr$status_reason, "separate output directory", fixed = TRUE)
+  expect_no_match(tr$status_reason, "Bind its library", fixed = TRUE)
+  expect_identical(basename(unlist(first_bundle_record(tr)$untracked_inputs)), "src.rds")
+})
+
+test_that("a write folder the generated code names for itself exempts nothing it reads there", {
+  skip_if_not_installed("dplyr")
+  study <- source_bound_study(c("%let m = src;", "data work.out; set raw.&m; run;"))
+  code <- c(sprintf("sas2r_libname_assign('raw', '%s', write_path = '%s', engine = 'sas7bdat', write = 'rds')",
+                    study$input, study$input),
+            "m <- 'src'", "lib_write(lib_read('raw', m), 'work', 'out')")
+  tr <- suppressMessages(sas_translate(study$program,
+    config = list(outputs = list(datasets = "work.out")), out_dir = study$out_dir,
+    llm = scripted_translator(study, code, libname = FALSE)$llm, execute = TRUE,
+    max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
+  expect_identical(tr$status, "needs_review")
+  expect_match(tr$status_reason, "untracked_input", fixed = TRUE)
+  expect_identical(basename(unlist(first_bundle_record(tr)$untracked_inputs)), "src.rds")
+})
+
+# Quoted text is data: a member that only a quoted string names is no input.
+# SAS takes a string as a dataset name or as code in a few places, and the
+# scan reads no dataset there either, so there the name is the only trace.
+quoted_data <- list(
+  single_quoted = "data work.out; set raw.src; note='raw.lookup'; run;",
+  double_quoted = 'data work.out; set raw.src; note="raw.lookup"; run;',
+  footnote = c('footnote "Source: raw.lookup";', "data work.out; set raw.src; run;"),
+  where_value = c("proc sql; create table work.out as select * from raw.src",
+                  "where tag = 'raw.lookup'; quit;"))
+quoted_inputs <- list(
+  hash_dataset = c("data work.out; set raw.src;",
+                   "if _n_ = 1 then do; declare hash h(dataset: 'raw.lookup');",
+                   "h.defineKey('x'); h.defineDone(); end;", "if h.find() = 0; run;"),
+  open_function = 'data work.out; set raw.src; dsid = open("raw.lookup"); run;',
+  call_symputx = c("data _null_; call symputx('ds', 'raw.lookup'); run;",
+                   "data work.out; set &ds; run;"),
+  call_execute = "data _null_; call execute('data work.out; set raw.lookup; run;'); run;")
+with_lookup <- list(src = data.frame(x = 1:3), lookup = data.frame(x = 1:3))
+
+test_that("a member that only quoted data text names is not an input", {
+  for (case in names(quoted_data)) {
+    study <- source_bound_study(quoted_data[[case]], files = with_lookup)
+    project <- sas_project(dirname(study$program))
+    manifest <- input_hash_manifest(project)
+    expect_named(manifest, "libname:raw/src.rds", info = case)
+    expect_named(input_hash_manifest(project, metadata_only = TRUE), names(manifest), info = case)
+
+    saveRDS(data.frame(x = 10:12), file.path(study$input, "lookup.rds"))
+    expect_identical(input_hash_manifest(project), manifest, info = case)
+  }
+})
+
+test_that("a quoted name that SAS takes as a dataset or as code is an input", {
+  for (case in names(quoted_inputs)) {
+    study <- source_bound_study(quoted_inputs[[case]], files = with_lookup)
+    project <- sas_project(dirname(study$program))
+    manifest <- input_hash_manifest(project)
+    expect_true("libname:raw/lookup.rds" %in% names(manifest), info = case)
+
+    saveRDS(data.frame(x = 10:12), file.path(study$input, "lookup.rds"))
+    expect_false(identical(input_hash_manifest(project), manifest), info = case)
+  }
+})
+
+test_that("a change to a file that only quoted data text names leaves the run as it was", {
+  skip_if_not_installed("dplyr")
+  study <- source_bound_study(quoted_data$single_quoted, files = with_lookup)
+  model <- scripted_translator(study, c("out <- lib_read('raw', 'src')",
+      "out$note <- 'raw.lookup'", "lib_write(out, 'work', 'out')"), reads = "raw.src",
+    before_review = function() saveRDS(data.frame(x = 10:12), file.path(study$input, "lookup.rds")))
+  tr <- suppressMessages(sas_translate(study$program,
+    config = list(outputs = list(datasets = "work.out")), out_dir = study$out_dir, llm = model$llm,
+    execute = TRUE, max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
+  expect_identical(tr$status, "migration_ready")
+  expect_named(first_bundle_record(tr)$input_hashes_before, "libname:raw/src.rds")
+  out <- readRDS(file.path(tr$outputs_dir, "datasets", "work", "out.rds"))
+  expect_identical(unique(as.character(out$note)), "raw.lookup")
+})
+
+test_that("a lookup that a hash object names in quotes is tracked through the run", {
+  skip_if_not_installed("dplyr")
+  code <- c("src <- lib_read('raw', 'src')", "keys <- lib_read('raw', 'lookup')",
+            "lib_write(src[src$x %in% keys$x, , drop = FALSE], 'work', 'out')")
+  migrate <- function(study, change) {
+    model <- scripted_translator(study, code, reads = "raw.src", before_review = if (change)
+      function() saveRDS(data.frame(x = 2:3), file.path(study$input, "lookup.rds")))
+    suppressMessages(sas_translate(study$program,
+      config = list(outputs = list(datasets = "work.out")), out_dir = study$out_dir,
+      llm = model$llm, execute = TRUE, max_program_repair_rounds = 0L,
+      max_bundle_repair_rounds = 0L))
+  }
+  # The lookup has a hash from before the work, so the run needs no review.
+  unchanged <- migrate(source_bound_study(quoted_inputs$hash_dataset, files = with_lookup),
+                       change = FALSE)
+  expect_identical(unchanged$status, "migration_ready")
+  record <- first_bundle_record(unchanged)
+  expect_setequal(names(record$input_hashes_before),
+                  c("libname:raw/lookup.rds", "libname:raw/src.rds"))
+  expect_length(record$untracked_inputs, 0L)
+
+  changed <- migrate(source_bound_study(quoted_inputs$hash_dataset, files = with_lookup),
+                     change = TRUE)
+  expect_identical(changed$status, "blocked")
+  expect_match(first_bundle_record(changed)$condition$message, "input files changed", fixed = TRUE)
+})
+
 test_that("a libref bound to two folders tracks the member read from each", {
   study <- source_bound_study("data work.a; set raw.src; run;")
   second <- file.path(study$root, "raw2")
@@ -543,6 +708,37 @@ test_that("an input lookup lists each library folder once", {
   manifest <- input_hash_manifest(project)
   expect_length(manifest, 2L)
   expect_identical(sum(listed == study$input), 1L)
+})
+
+test_that("a member the source names is tracked in each folder its library is bound to", {
+  copy <- c("%macro copy(indata=);", "data work.stage; set &indata; run;", "%mend;")
+  study <- source_bound_study(c(copy, "data work.out; set work.stage; run;"))
+  second <- file.path(study$root, "raw2")
+  dir.create(second)
+  saveRDS(data.frame(x = 9), file.path(second, "src.rds"))
+  # The name stands after the second LIBNAME only. Which folder a macro reads
+  # is not followed, so the member is tracked in both.
+  cat(sprintf("libname raw '%s';\n%%copy(indata=raw.src);\n", second),
+      file = study$program, append = TRUE)
+  manifest <- input_hash_manifest(sas_project(dirname(study$program)))
+  expect_named(manifest, c("libname:raw/src.rds", "libname:raw/src.rds #2"))
+  expect_false(identical(manifest[[1L]], manifest[[2L]]))
+})
+
+test_that("names passed to macros add no lookup of the library at each place", {
+  study <- source_bound_study(c("%macro copy(indata=);", "data work.stage; set &indata; run;",
+    "%mend;", rep("%copy(indata=raw.src);", 20L), "data work.out; set work.stage; run;"))
+  project <- sas_project(dirname(study$program))
+  resolved <- 0L
+  resolve <- libref_binding_at
+  local_mocked_bindings(libref_binding_at = function(...) { resolved <<- resolved + 1L; resolve(...) })
+  # The table of bindings resolves each LIBNAME statement and each read the
+  # scan sees. Twenty more names in macro calls must not add to that.
+  effective_librefs(project)
+  table_cost <- resolved
+  resolved <- 0L
+  expect_named(input_hash_manifest(project), "libname:raw/src.rds")
+  expect_identical(resolved, table_cost)
 })
 
 test_that("a study bound only by configuration pays no member lookup for its manifest", {

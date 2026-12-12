@@ -220,8 +220,7 @@ source_bound_input_files <- function(project, effective, lib_roots, hashed = cha
       key = paste0("libname:", tolower(sub("[.].*$", "", inputs$dataset)), "/", basename(inputs$path)),
       path = normalizePath(inputs$path, winslash = "/", mustWork = FALSE), stringsAsFactors = FALSE)
   }
-  found <- rbind(found, source_named_input_files(project, effective,
-    unique(tolower(bindings$libref[outside])), roots))
+  found <- rbind(found, source_named_input_files(project, effective, outside, folder))
   found <- found[!duplicated(found$path) & !found$path %in% hashed, , drop = FALSE]
   if (!nrow(found)) return(none)
   found <- found[order(found$key, found$path, method = "radix"), , drop = FALSE]
@@ -235,28 +234,45 @@ source_bound_input_files <- function(project, effective, lib_roots, hashed = cha
 # of a macro call, as the default of a macro parameter, as the value of a
 # macro variable. The statement that reads it then holds a macro variable, so
 # the name in the source is the only trace before the programs run. Each such
-# name of a source-bound library that has a file in the folder bound where
-# the name stands is an outside input. A name the scan saw as a read or a
-# write has had its own answer, and a name with no file adds nothing.
-source_named_input_files <- function(project, effective, librefs, roots) {
+# name of a source-bound library is an outside input where a folder the
+# source binds that library to holds a file for it. Which of several folders
+# a name refers to is not followed: looking the library up at each place a
+# name stands costs more than the scan itself in a large study, and a file
+# tracked without need only makes the check stricter. A name the scan saw as
+# a read or a write has had its own answer, and a name with no file adds
+# nothing. `outside` marks the bindings of source-bound folders and `folder`
+# holds the resolved folder of every binding.
+source_named_input_files <- function(project, effective, outside, folder) {
   none <- data.frame(key = character(), path = character(), stringsAsFactors = FALSE)
   statements <- project$statements
-  registry <- project$libref_registry
-  librefs <- librefs[!is.na(librefs) & grepl("^[a-z_][a-z0-9_]*$", librefs)]
-  if (!length(librefs) || is.null(registry) || !is.data.frame(statements) || !nrow(statements)) return(none)
-  pattern <- paste0("(?i)(?<![A-Za-z0-9_&.])(?:", paste(librefs, collapse = "|"),
+  bindings <- effective$bindings
+  # One row per libref and folder. A LIBNAME statement comes before the reads
+  # that use it in the table, so its row gives the engine.
+  libref <- tolower(bindings$libref)
+  rows <- which(outside & !is.na(libref) & grepl("^[a-z_][a-z0-9_]*$", libref))
+  rows <- rows[!duplicated(paste(libref[rows], folder[rows], sep = "\r"))]
+  if (!length(rows) || !is.data.frame(statements) || !nrow(statements)) return(none)
+  pattern <- paste0("(?i)(?<![A-Za-z0-9_&.])(?:", paste(unique(libref[rows]), collapse = "|"),
                     ")[.][A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_&.])")
   at <- which(statements$type == "code" & grepl(pattern, statements$text, perl = TRUE))
   if (!length(at)) return(none)
-  names_at <- regmatches(statements$text[at], gregexpr(pattern, statements$text[at], perl = TRUE))
-  sites <- unique(data.frame(dataset = tolower(unlist(names_at)),
-    file = rep(as.character(statements$file[at]), lengths(names_at)),
-    line = rep(as.integer(statements$line_start[at]), lengths(names_at)), stringsAsFactors = FALSE))
-  sites <- sites[!sites$dataset %in% tolower(project$lineage$dataset), , drop = FALSE]
-  if (!nrow(sites)) return(none)
-  resolved <- tryCatch(libref_point_of_use_records(registry, sub("[.].*$", "", sites$dataset),
-    sites$file, sites$line), error = function(e) NULL)
-  if (is.null(resolved)) return(none)
+  text <- statements$text[at]
+  found_at <- gregexpr(pattern, text, perl = TRUE)
+  names_at <- lapply(regmatches(text, found_at), tolower)
+  known <- tolower(project$lineage$dataset)
+  # A name can stand in a quoted string only after the first quote of its
+  # statement. Only such a statement is scanned for its strings, and only for
+  # a name the scan has not seen, so a large study pays for few statements.
+  quote_at <- regexpr("['\"]", text)
+  quoted <- vapply(seq_along(text), function(i) quote_at[[i]] > 0L &&
+    any(found_at[[i]] > quote_at[[i]] & !names_at[[i]] %in% known), logical(1))
+  if (any(quoted)) {
+    distinct <- unique(text[quoted])
+    blanked <- blank_data_strings(distinct)[match(text[quoted], distinct)]
+    names_at[quoted] <- lapply(regmatches(blanked, gregexpr(pattern, blanked, perl = TRUE)), tolower)
+  }
+  named <- setdiff(unique(as.character(unlist(names_at))), known)
+  if (!length(named)) return(none)
   listings <- new.env(parent = emptyenv())
   list_once <- function(path) {
     if (is.null(listings[[path]])) {
@@ -265,22 +281,33 @@ source_named_input_files <- function(project, effective, librefs, roots) {
     }
     listings[[path]]
   }
-  rows <- lapply(seq_len(nrow(sites)), function(i) {
-    record <- resolved$records[[resolved$slot[[i]]]]
-    folder <- record$selected_path
-    if (!identical(record$status, "bound") || isTRUE(record$context_truncated) ||
-        !is.character(folder) || length(folder) != 1L || is.na(folder)) return(NULL)
-    if (normalizePath(folder, winslash = "/", mustWork = FALSE) %in% roots) return(NULL)
-    bound <- match(record$binding_id, effective$bindings$binding_id)
-    engine <- if (is.na(bound)) "sas7bdat" else binding_read_engine(effective$bindings[bound, ], effective$seed)
-    hit <- tryCatch(sas2r_lib_member_file(list(read_path = folder, engine = engine),
-      sub("^[^.]+[.]", "", sites$dataset[[i]]), list_files = list_once), error = function(e) NULL)
-    if (is.null(hit)) return(NULL)
-    data.frame(key = paste0("libname:", sub("[.].*$", "", sites$dataset[[i]]), "/", basename(hit$path)),
-      path = normalizePath(hit$path, winslash = "/", mustWork = FALSE), stringsAsFactors = FALSE)
+  engine <- vapply(rows, function(i) binding_read_engine(bindings[i, ], effective$seed), character(1))
+  found <- lapply(named, function(dataset) {
+    here <- which(libref[rows] == sub("[.].*$", "", dataset))
+    paths <- unlist(lapply(here, function(j) {
+      hit <- tryCatch(sas2r_lib_member_file(list(read_path = folder[rows[[j]]], engine = engine[[j]]),
+        sub("^[^.]+[.]", "", dataset), list_files = list_once), error = function(e) NULL)
+      hit$path
+    }), use.names = FALSE)
+    if (!length(paths)) return(NULL)
+    data.frame(key = paste0("libname:", sub("[.].*$", "", dataset), "/", basename(paths)),
+      path = normalizePath(paths, winslash = "/", mustWork = FALSE), stringsAsFactors = FALSE)
   })
-  rows <- rows[!vapply(rows, is.null, logical(1))]
-  if (length(rows)) do.call(rbind, rows) else none
+  found <- found[!vapply(found, is.null, logical(1))]
+  if (length(found)) do.call(rbind, found) else none
+}
+
+# The statements with the contents of their quoted strings blanked. A quoted
+# string is data, so a name in it names no input. A statement is left as it
+# stands where SAS takes a string as a dataset name or as code: the dataset
+# of a hash object, OPEN(), CALL SYMPUT, CALL SYMPUTX and CALL EXECUTE. The
+# scan reads no dataset there, so the string is the only trace of the input.
+blank_data_strings <- function(text) {
+  blanked <- vapply(text, mask_strings, "", USE.NAMES = FALSE)
+  taken <- grepl("(?i)\\b(?:dataset\\s*:|open\\s*\\(|call\\s+symputx?\\s*\\(|call\\s+execute\\s*\\()",
+                 blanked, perl = TRUE)
+  blanked[taken] <- text[taken]
+  blanked
 }
 
 input_hash_manifest <- function(project, metadata_only = FALSE) {
@@ -385,19 +412,38 @@ input_manifest_scan <- function(project, metadata_only = FALSE) {
   list(manifest = manifest, files = c(unlist(hashed, use.names = FALSE), members$path))
 }
 
-# The files a run read that lie outside what the run itself generated and
-# that the input manifest does not hold. A change to such a file during the
-# run would go unnoticed, so a run that read one is not accepted as it stands.
-untracked_input_reads <- function(read, tracked, generated) {
+# The files a run read that it did not write itself and that the input
+# manifest does not hold. A change to such a file during the run would go
+# unnoticed, so a run that read one is not accepted as it stands. Every write
+# of a run is redirected below its attempt directory, and only a file there is
+# the run's own: the output root also holds what earlier runs saved, and a
+# write folder the generated code names for itself can be any folder.
+untracked_input_reads <- function(read, tracked, attempt_dir) {
   canonical <- function(paths) {
     paths <- as.character(unlist(paths, use.names = FALSE))
     unique(normalizePath(paths[!is.na(paths) & nzchar(paths)], winslash = "/", mustWork = FALSE))
   }
   read <- canonical(read)
-  generated <- canonical(generated)
-  made <- vapply(read, function(f) any(f == generated | startsWith(f, paste0(generated, "/"))),
-                 logical(1))
-  setdiff(read[!made], tracked)
+  attempt_dir <- canonical(attempt_dir)
+  own <- length(attempt_dir) == 1L & startsWith(read, paste0(attempt_dir[1L], "/"))
+  setdiff(read[!own], tracked)
+}
+
+# What the report says about them. A library inside the output directory is
+# refused when it is bound in the configuration, so for a file there the
+# advice starts with the output directory.
+untracked_input_note <- function(untracked, output_root) {
+  if (!length(untracked)) return(NULL)
+  root <- normalizePath(output_root %||% "", winslash = "/", mustWork = FALSE)
+  inside <- nzchar(root) & startsWith(untracked, paste0(root, "/"))
+  paste0("untracked_input: ", paste(untracked, collapse = ", "),
+    ". The programs read this input, and it was not tracked for changes, so a change to it ",
+    "during the run would not have been noticed. ",
+    if (any(inside)) paste0("No file inside the output directory is tracked",
+      if (!all(inside)) paste0(" (", paste(untracked[inside], collapse = ", "), ")"),
+      ": choose a separate output directory, then bind the library of the input in the ",
+      "configuration to have every file in it tracked.")
+    else "Bind its library in the configuration to have every file in it tracked.")
 }
 
 # Explicit roots prevent smoke work and bundle finalization sharing a directory.

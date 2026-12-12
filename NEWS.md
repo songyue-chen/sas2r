@@ -21,10 +21,13 @@
   names are tracked, and a member the study itself writes is not. A name
   counts where a statement reads the dataset and also where it is an argument
   of a macro call, the default of a macro parameter or the value of a macro
-  variable. This includes a folder whose name starts with a dot below a
-  configured library, which the listing of that library leaves out, and a
-  folder that a link in a configured library points into: the link covers
-  the one file it points to. An input file inside the output directory is
+  variable. A name in a quoted string counts only where SAS takes the string
+  as a dataset name or as code: the dataset of a hash object, `OPEN()`,
+  `CALL SYMPUT`, `CALL SYMPUTX` and `CALL EXECUTE`. The tracking covers a
+  folder whose name starts with a dot below a configured library, which the
+  listing of that library leaves out, and a folder that a link in a
+  configured library points into: the link covers the one file it points to.
+  An input file that the source names inside the output directory is
   refused with a request for a separate output directory, as a configured
   library there already was.
 
@@ -33,7 +36,10 @@
   library is bound only by a `LIBNAME` statement in the SAS source and the
   member name is put together while the program runs, for example from macro
   variables. Binding the library in the configuration tracks every file in
-  it. Before, such a run could be reported as `migration_ready`.
+  it. A file in the output directory that the run did not write itself, such
+  as a dataset an earlier run saved there, counts as well, and the report then
+  asks for a separate output directory. Before, such a run could be reported
+  as `migration_ready`.
 
 - Report in `sas_preflight()` the input file the generated R reads. When a
   library folder holds one member in several formats, the configured engine's
