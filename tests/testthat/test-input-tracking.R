@@ -55,6 +55,7 @@ test_that("a source LIBNAME that points into a configured library adds no second
 })
 
 test_that("a source-bound input that changes during the run blocks the run", {
+  skip_if_not_installed("dplyr")
   study <- source_bound_study("data work.out; set raw.src; x=x+1; run;")
   llm <- mock_llm(list(good_review()))
   request <- llm$request
@@ -67,9 +68,16 @@ test_that("a source-bound input that changes during the run blocks the run", {
     config = list(outputs = list(datasets = "work.out")), out_dir = study$out_dir,
     llm = llm, execute = TRUE, max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
   expect_identical(tr$status, "blocked")
+  # The program itself ran; the run is blocked because the tracked input changed.
+  record <- jsonlite::read_json(list.files(
+    file.path(tr$out_dir, tr$run_id, "diagnostics", "bundle_attempts"),
+    "record[.]json$", recursive = TRUE, full.names = TRUE)[[1L]])
+  expect_named(record$input_hashes_before, "libname:raw/src.rds")
+  expect_match(record$condition$message, "input files changed", fixed = TRUE)
 })
 
 test_that("resume does not reuse saved work after a source-bound input changed", {
+  skip_if_not_installed("dplyr")
   study <- source_bound_study("data work.out; set raw.src; x=x+1; run;")
   asked <- 0L
   reviewer <- function() {

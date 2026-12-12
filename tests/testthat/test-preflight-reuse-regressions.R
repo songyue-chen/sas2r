@@ -107,8 +107,8 @@ test_that("scan cache drops entries superseded by source edits", {
   expect_length(intersect(first, updated), 0L)
 })
 
-test_that("a project scanned before a source edit is refused with a rescan instruction", {
-  root <- normalizePath(withr::local_tempdir(), winslash = "/")
+scanned_study <- function(env = parent.frame()) {
+  root <- normalizePath(withr::local_tempdir(.local_envir = env), winslash = "/")
   input <- file.path(root, "raw")
   dir.create(input)
   saveRDS(data.frame(x = 1:3), file.path(input, "src.rds"))
@@ -116,7 +116,16 @@ test_that("a project scanned before a source edit is refused with a rescan instr
   writeLines("data work.out; set raw.src; x=x+1; run;", program)
   config <- list(outputs = list(datasets = "work.out"),
                  libraries = list(raw = list(path = input, engine = "rds", write = "rds")))
-  check <- sas_preflight(program, config = config, diagnose = "off")
+  list(root = root, program = program, config = config,
+       check = sas_preflight(program, config = config, diagnose = "off"))
+}
+
+test_that("a project scanned before a source edit is refused with a rescan instruction", {
+  study <- scanned_study()
+  root <- study$root
+  program <- study$program
+  config <- study$config
+  check <- study$check
 
   # Unchanged sources: the scan is reused, also after the file is only re-saved.
   writeLines("data work.out; set raw.src; x=x+1; run;", program)
@@ -132,14 +141,19 @@ test_that("a project scanned before a source edit is refused with a rescan instr
   expect_false(dir.exists(file.path(root, "run")))
   expect_error(sas_preflight(check$project, diagnose = "off"), class = "sas2r_stale_project")
 
-  # Scanning the path again uses the edited source throughout.
-  tr <- suppressMessages(sas_translate(program, config = config, out_dir = file.path(root, "run"),
-    execute = TRUE, max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
-  out <- readRDS(file.path(tr$outputs_dir, "datasets", "work", "out.rds"))
-  expect_equal(out$x, c(10, 11, 12))
-
   # A source file that is gone is a changed source as well.
   fresh <- sas_preflight(program, config = config, diagnose = "off")
   unlink(program)
   expect_error(sas_preflight(fresh$project, diagnose = "off"), class = "sas2r_stale_project")
+})
+
+test_that("scanning the path again after a source edit uses the edited source throughout", {
+  skip_if_not_installed("dplyr")
+  study <- scanned_study()
+  writeLines("data work.out; set raw.src; x=x+9; run;", study$program)
+  tr <- suppressMessages(sas_translate(study$program, config = study$config,
+    out_dir = file.path(study$root, "run"),
+    execute = TRUE, max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
+  out <- readRDS(file.path(tr$outputs_dir, "datasets", "work", "out.rds"))
+  expect_equal(out$x, c(10, 11, 12))
 })
