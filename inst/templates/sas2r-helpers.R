@@ -602,6 +602,11 @@ lib_read <- function(libref, member, ...) {
         "\nSearched: ", paste(searched, collapse = ", "), "\nExecution root: ", root),
       identifiers = paste(libref, member, sep = "."))
   }
+  # A run collects the files its programs read, so that a read of an outside
+  # file that nothing tracks for changes does not go unnoticed.
+  env <- sas2r_registry_env()
+  assign(".sas2r_files_read", union(get0(".sas2r_files_read", envir = env, inherits = FALSE),
+                                    target$path), envir = env)
   df <- if (target$type == "rds") readRDS(target$path)
   else if (target$type == "sas7bdat") haven::read_sas(target$path)
   else if (target$type == "xpt") haven::read_xpt(target$path)

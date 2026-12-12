@@ -79,8 +79,13 @@ observe_source_population <- function(specs, env) {
   write <- get("lib_write", env, inherits = FALSE)
   inputs <- list()
   produced <- unique(unlist(lapply(specs, `[[`, "outputs"), use.names = FALSE))
+  # lib_read() notes the files a program reads. A read made here is the
+  # check's own and can come before the program rebinds the library, so the
+  # note is put back as it was.
   read_member <- function(name) {
     parts <- strsplit(name, ".", fixed = TRUE)[[1L]]
+    noted <- get0(".sas2r_files_read", envir = env, inherits = FALSE)
+    on.exit(assign(".sas2r_files_read", noted, envir = env))
     tryCatch(read(parts[1], parts[2]), error = function(e) NULL)
   }
   # Capture before execution, including a target that reuses an input object.

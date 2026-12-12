@@ -1037,7 +1037,8 @@ run_bundle_attempt <- function(
       }
     }
     list(success = TRUE, executed = executed, population_checks = population_checks,
-      log_notes = log_notes, output_dirs = output_dirs)
+      log_notes = log_notes, output_dirs = output_dirs,
+      files_read = get0(".sas2r_files_read", envir = execution_env, inherits = FALSE))
   }
 
   startup_file <- tempfile("sas2r-empty-startup-")
@@ -1067,8 +1068,14 @@ run_bundle_attempt <- function(
   elapsed_sec <- as.numeric(difftime(t_end, t_start, units = "secs"))
 
   passed <- !inherits(res, "error") && isTRUE(res$success)
-  after_hashes <- input_hash_manifest(state$project %||% state)
+  after <- input_manifest_scan(state$project %||% state)
+  after_hashes <- after$manifest
   input_changed <- !identical(before_hashes, after_hashes)
+  # The programs may have read an outside file under a name the source builds
+  # while it runs, which no scan of the source can know beforehand.
+  untracked <- if (passed) untracked_input_reads(res$files_read, after$files,
+    c(state$project$input_manifest_exclude, state$paths$root, attempt$attempt_dir, bundle_dir,
+      res$output_dirs)) else character()
   if (input_changed) {
     # Preserve an existing runtime diagnosis (for example a removed input).
     # Integrity evidence is additional context, never a replacement for it.
@@ -1132,6 +1139,7 @@ run_bundle_attempt <- function(
     stderr_path = stderr_path,
     input_hashes_before = before_hashes,
     input_hashes_after = after_hashes,
+    untracked_inputs = untracked,
     output_dirs = res$output_dirs %||% list(),
     output_hashes = output_hashes,
     execution_context = list(

@@ -196,28 +196,34 @@ read_attempt_record <- function(attempt_dir) {
 # bound only by configuration has none, and no file is looked up for it. The
 # key names the libref and the file; a libref bound to several folders that
 # hold the same file name gets a numbered key for each further folder.
-source_bound_input_files <- function(project, effective, lib_roots, listed_folders = character()) {
+source_bound_input_files <- function(project, effective, lib_roots, hashed = character()) {
   none <- data.frame(key = character(), path = character(), stringsAsFactors = FALSE)
   lineage <- project$lineage
   if (is.null(effective) || is.null(lineage) || !"binding_id" %in% names(lineage)) return(none)
   bindings <- effective$bindings
   folder <- normalizePath(bindings$selected_path, winslash = "/", mustWork = FALSE)
-  # A folder needs no lookup when the listing of a configured library covered
-  # it: the library's own folder, or a folder that holds a listed file.
-  # Lying below a configured library is not enough, because the listing
-  # leaves out names that start with a dot and the generated output tree.
-  configured <- folder %in% c(unlist(lib_roots, use.names = FALSE), listed_folders)
-  outside <- bindings$binding_id[!is.na(bindings$selected_path) & !configured]
-  rows <- lineage$role == "reads" & lineage$binding_id %in% outside
-  if (!any(rows)) return(none)
-  inputs <- tryCatch(preflight_inputs(project, effective, rows = rows), error = function(e) NULL)
-  if (is.null(inputs)) return(none)
-  inputs <- inputs[inputs$status == "available" & !is.na(inputs$path), , drop = FALSE]
-  if (!nrow(inputs)) return(none)
-  found <- data.frame(
-    key = paste0("libname:", tolower(sub("[.].*$", "", inputs$dataset)), "/", basename(inputs$path)),
-    path = normalizePath(inputs$path, winslash = "/", mustWork = FALSE), stringsAsFactors = FALSE)
-  found <- found[!duplicated(found$path), , drop = FALSE]
+  # A configured library's own folder needs no lookup: its listing holds every
+  # member in it. Any other folder is looked up, and a member counts as
+  # covered only when that listing hashed the very file. Lying below a
+  # configured library is not enough, because the listing leaves out names
+  # that start with a dot and the generated output tree. Holding one listed
+  # file is not enough either: a link in a library covers its target alone.
+  roots <- unlist(lib_roots, use.names = FALSE)
+  outside <- !is.na(bindings$selected_path) & !folder %in% roots
+  if (!any(outside)) return(none)
+  found <- none
+  rows <- lineage$role == "reads" & lineage$binding_id %in% bindings$binding_id[outside]
+  if (any(rows)) {
+    inputs <- tryCatch(preflight_inputs(project, effective, rows = rows), error = function(e) NULL)
+    inputs <- inputs[inputs$status == "available" & !is.na(inputs$path), , drop = FALSE]
+    if (length(inputs$path)) found <- data.frame(
+      key = paste0("libname:", tolower(sub("[.].*$", "", inputs$dataset)), "/", basename(inputs$path)),
+      path = normalizePath(inputs$path, winslash = "/", mustWork = FALSE), stringsAsFactors = FALSE)
+  }
+  found <- rbind(found, source_named_input_files(project, effective,
+    unique(tolower(bindings$libref[outside])), roots))
+  found <- found[!duplicated(found$path) & !found$path %in% hashed, , drop = FALSE]
+  if (!nrow(found)) return(none)
   found <- found[order(found$key, found$path, method = "radix"), , drop = FALSE]
   repeated <- stats::ave(seq_len(nrow(found)), found$key, FUN = seq_along)
   found$key[repeated > 1L] <- paste0(found$key[repeated > 1L], " #", repeated[repeated > 1L])
@@ -225,8 +231,66 @@ source_bound_input_files <- function(project, effective, lib_roots, listed_folde
   found
 }
 
+# A program can name an input where the scan reads no dataset: as an argument
+# of a macro call, as the default of a macro parameter, as the value of a
+# macro variable. The statement that reads it then holds a macro variable, so
+# the name in the source is the only trace before the programs run. Each such
+# name of a source-bound library that has a file in the folder bound where
+# the name stands is an outside input. A name the scan saw as a read or a
+# write has had its own answer, and a name with no file adds nothing.
+source_named_input_files <- function(project, effective, librefs, roots) {
+  none <- data.frame(key = character(), path = character(), stringsAsFactors = FALSE)
+  statements <- project$statements
+  registry <- project$libref_registry
+  librefs <- librefs[!is.na(librefs) & grepl("^[a-z_][a-z0-9_]*$", librefs)]
+  if (!length(librefs) || is.null(registry) || !is.data.frame(statements) || !nrow(statements)) return(none)
+  pattern <- paste0("(?i)(?<![A-Za-z0-9_&.])(?:", paste(librefs, collapse = "|"),
+                    ")[.][A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_&.])")
+  at <- which(statements$type == "code" & grepl(pattern, statements$text, perl = TRUE))
+  if (!length(at)) return(none)
+  names_at <- regmatches(statements$text[at], gregexpr(pattern, statements$text[at], perl = TRUE))
+  sites <- unique(data.frame(dataset = tolower(unlist(names_at)),
+    file = rep(as.character(statements$file[at]), lengths(names_at)),
+    line = rep(as.integer(statements$line_start[at]), lengths(names_at)), stringsAsFactors = FALSE))
+  sites <- sites[!sites$dataset %in% tolower(project$lineage$dataset), , drop = FALSE]
+  if (!nrow(sites)) return(none)
+  resolved <- tryCatch(libref_point_of_use_records(registry, sub("[.].*$", "", sites$dataset),
+    sites$file, sites$line), error = function(e) NULL)
+  if (is.null(resolved)) return(none)
+  listings <- new.env(parent = emptyenv())
+  list_once <- function(path) {
+    if (is.null(listings[[path]])) {
+      files <- list.files(path, full.names = TRUE)
+      listings[[path]] <- files[!dir.exists(files)]
+    }
+    listings[[path]]
+  }
+  rows <- lapply(seq_len(nrow(sites)), function(i) {
+    record <- resolved$records[[resolved$slot[[i]]]]
+    folder <- record$selected_path
+    if (!identical(record$status, "bound") || isTRUE(record$context_truncated) ||
+        !is.character(folder) || length(folder) != 1L || is.na(folder)) return(NULL)
+    if (normalizePath(folder, winslash = "/", mustWork = FALSE) %in% roots) return(NULL)
+    bound <- match(record$binding_id, effective$bindings$binding_id)
+    engine <- if (is.na(bound)) "sas7bdat" else binding_read_engine(effective$bindings[bound, ], effective$seed)
+    hit <- tryCatch(sas2r_lib_member_file(list(read_path = folder, engine = engine),
+      sub("^[^.]+[.]", "", sites$dataset[[i]]), list_files = list_once), error = function(e) NULL)
+    if (is.null(hit)) return(NULL)
+    data.frame(key = paste0("libname:", sub("[.].*$", "", sites$dataset[[i]]), "/", basename(hit$path)),
+      path = normalizePath(hit$path, winslash = "/", mustWork = FALSE), stringsAsFactors = FALSE)
+  })
+  rows <- rows[!vapply(rows, is.null, logical(1))]
+  if (length(rows)) do.call(rbind, rows) else none
+}
+
 input_hash_manifest <- function(project, metadata_only = FALSE) {
-  if (is.null(project)) return(list())
+  input_manifest_scan(project, metadata_only)$manifest
+}
+
+# The manifest and, beside it, the files it holds, each by the path it
+# resolves to. A run compares the files its programs read with these.
+input_manifest_scan <- function(project, metadata_only = FALSE) {
+  if (is.null(project)) return(list(manifest = list(), files = character()))
 
   # Extract project if state was passed
   p <- if (is.list(project) && !is.null(project[["project", exact = TRUE]])) project[["project", exact = TRUE]] else project
@@ -266,9 +330,9 @@ input_hash_manifest <- function(project, metadata_only = FALSE) {
   for (root in lib_roots) if (length(excluded) && any(root == excluded | startsWith(root, paste0(excluded, "/"))))
     cli::cli_abort("Input library {.path {root}} lies inside the generated output root; choose a separate output directory", class = "sas2r_config_error")
   manifest <- list()
-  # The folders that hold a listed file. Files come sorted, so a folder is
-  # noted when it differs from the one before and repeats are dropped later.
-  listed_folders <- character()
+  # The files hashed for the configured libraries, by the path each resolves
+  # to, kept per library so that a large library costs no repeated copying.
+  hashed <- list()
   for (lib in names(lib_roots)) {
     root <- lib_roots[[lib]]
     files <- list.files(root, recursive = TRUE, full.names = TRUE, all.files = FALSE)
@@ -277,26 +341,29 @@ input_hash_manifest <- function(project, metadata_only = FALSE) {
     # touching files that parallel workers may already have removed.
     for (exclude in excluded)
       files <- files[files != exclude & !startsWith(files, paste0(exclude, "/"))]
-    for (f in files) {
+    resolved <- normalizePath(files, winslash = "/", mustWork = FALSE)
+    kept <- logical(length(files))
+    for (i in seq_along(files)) {
+      f <- files[[i]]
       info <- file.info(f)
       if (is.na(info$isdir) || info$isdir) next
-      resolved <- normalizePath(f, winslash = "/", mustWork = FALSE)
-      if (length(excluded) && any(resolved == excluded | startsWith(resolved, paste0(excluded, "/")))) next
+      if (length(excluded) && any(resolved[[i]] == excluded | startsWith(resolved[[i]], paste0(excluded, "/")))) next
       rel <- substring(f, nchar(root) + 2L)
       key <- paste0(lib, "/", rel)
       h <- if (metadata_only) list(size = info$size, mtime = as.numeric(info$mtime)) else
         tryCatch(as.character(cli::hash_file_sha256(f)), error = function(e) "")
       manifest[[key]] <- h
-      folder <- dirname(resolved)
-      if (!identical(folder, utils::tail(listed_folders, 1L))) listed_folders <- c(listed_folders, folder)
+      kept[[i]] <- TRUE
     }
+    hashed[[lib]] <- resolved[kept]
   }
 
   # A LIBNAME in the SAS source binds input files as well. The files of a
-  # configured library are listed above. For a library bound to a folder that
-  # listing did not cover, only the members the programs read are listed: the
-  # statement can name a folder far larger than the study.
-  members <- source_bound_input_files(p, eff, lib_roots, unique(listed_folders))
+  # configured library are listed above. For a library bound to another
+  # folder, only the members the programs read are listed, and only those
+  # the listing above did not hash: the statement can name a folder far
+  # larger than the study.
+  members <- source_bound_input_files(p, eff, lib_roots, unlist(hashed, use.names = FALSE))
   # Generated files are left out of the manifest, so an outside input inside
   # the generated output root would be left out with them. That is refused,
   # as it is for a configured library.
@@ -315,7 +382,22 @@ input_hash_manifest <- function(project, metadata_only = FALSE) {
       tryCatch(as.character(cli::hash_file_sha256(members$path[i])), error = function(e) "")
   }
 
-  manifest
+  list(manifest = manifest, files = c(unlist(hashed, use.names = FALSE), members$path))
+}
+
+# The files a run read that lie outside what the run itself generated and
+# that the input manifest does not hold. A change to such a file during the
+# run would go unnoticed, so a run that read one is not accepted as it stands.
+untracked_input_reads <- function(read, tracked, generated) {
+  canonical <- function(paths) {
+    paths <- as.character(unlist(paths, use.names = FALSE))
+    unique(normalizePath(paths[!is.na(paths) & nzchar(paths)], winslash = "/", mustWork = FALSE))
+  }
+  read <- canonical(read)
+  generated <- canonical(generated)
+  made <- vapply(read, function(f) any(f == generated | startsWith(f, paste0(generated, "/"))),
+                 logical(1))
+  setdiff(read[!made], tracked)
 }
 
 # Explicit roots prevent smoke work and bundle finalization sharing a directory.

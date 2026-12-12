@@ -329,6 +329,18 @@ test_that("the PDF end marker is found beside binary data near the end of the fi
   }
   writeBin(c(body, charToRaw("startxref\n9\n%%EOF\n"), stream), file.path(tmp, "after.pdf"))
   expect_false(check("after.pdf")$checks$trailer_valid$passed)
+
+  # The marker has a line of its own: a line end comes right before it.
+  for (lines in c("startxref\r\n9\r\n%%EOF\r\n", "startxref\r9\r%%EOF")) {
+    writeBin(c(body, charToRaw(lines)), file.path(tmp, "own-line.pdf"))
+    expect_true(check("own-line.pdf")$checks$trailer_valid$passed, info = deparse(lines))
+  }
+  for (lines in c("startxref\n9%%EOF\n", "startxref\n9 %%EOF\n")) {
+    writeBin(c(body, charToRaw(lines)), file.path(tmp, "joined.pdf"))
+    joined <- check("joined.pdf")
+    expect_false(joined$checks$trailer_valid$passed, info = deparse(lines))
+    expect_identical(joined$status, "failed", info = deparse(lines))
+  }
 })
 
 test_that("a PDF written by the R graphics device passes the structure checks", {
@@ -355,4 +367,13 @@ test_that("a PDF written by the R graphics device passes the structure checks", 
     assertions = list()), list(attempt_dir = tmp, outputs_dir = tmp))
   expect_false(cut$checks$trailer_valid$passed)
   expect_identical(cut$status, "failed")
+
+  # The whole file with the line end before the marker taken out: the marker
+  # is then joined to the line before it.
+  writeBin(bytes[-(marker - 1L)], file)
+  joined <- assess_tlf_target(list(target_id = "figure", target_key = "figure.pdf", kind = "tlf",
+    logical_name = "figure.pdf", required = TRUE, reference_path = NA_character_,
+    assertions = list()), list(attempt_dir = tmp, outputs_dir = tmp))
+  expect_false(joined$checks$trailer_valid$passed)
+  expect_identical(joined$status, "failed")
 })

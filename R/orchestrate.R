@@ -1021,7 +1021,12 @@ run_bundle_pipeline <- function(
     required <- Filter(function(target) isTRUE(target$required %||% TRUE), final_assessment$targets)
     unknown <- final_assessment$lineage_evidence$unknown_output_targets
     manual <- names(Filter(function(target) identical(target$status, "unassessed_file"), required))
+    untracked <- final_assessment$execution$untracked_inputs
     review_notes <- c(
+      if (length(untracked)) paste0("untracked_input: ", paste(untracked, collapse = ", "),
+        ". The programs read this input, and it was not tracked for changes, so a change to it ",
+        "during the run would not have been noticed. Bind its library in the configuration ",
+        "to have every file in it tracked."),
       if (length(final_assessment$startup_findings)) paste0("startup_libraries_require_review: ",
         paste(final_assessment$startup_findings, collapse = "; ")),
       if (!length(required)) paste0("no_required_outputs: No required output was assessed. ",

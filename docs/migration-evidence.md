@@ -109,6 +109,7 @@ In `manifest.json`, every component's `dependencies` field is a JSON array,
 including `[]` for no dependencies and `["provider_id"]` for a single dependency.
 
 - Library writes are redirected to attempt directories. Input hashes are checked after execution; changes fail the run. Generated R still runs with local filesystem and network access. Use operating-system isolation for untrusted code.
+- Every file in a configured library is tracked for changes. For a library that only a `LIBNAME` statement in the SAS source binds, the members the source names are tracked, also when the name is an argument of a macro call or the value of a macro variable. When the programs read another file from such a library, for example under a name put together from macro variables, the run is marked `needs_review` with the reason `untracked_input`. Bind the library in the configuration to have every file in it tracked.
 - Attempt outputs, logs, and `record.json` are captured atomically.
 - Deterministic selection ensures newer attempts are selected only if they improve upon or maintain previous pass criteria without regressions.
 

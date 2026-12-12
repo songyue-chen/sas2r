@@ -484,16 +484,18 @@ assess_tlf_target <- function(contract, attempt, comparison_rules = list(), repo
     # startxref pointer but not that line was cut off, so the pointer alone
     # proves nothing. The end of a PDF can hold compressed data, which may
     # contain a zero byte, so the marker is looked for in the bytes and not
-    # in a string. Only line ends and blanks may follow it.
-    eof_at <- grepRaw("%%EOF", tail_bytes, fixed = TRUE, all = TRUE)
-    is_pdf_tail <- length(eof_at) > 0L &&
-      all(tail_bytes[-seq_len(max(eof_at) + 4L)] %in% charToRaw("\n\r \t"))
+    # in a string. The marker has a line of its own: a line end comes right
+    # before it, and only line ends and blanks may follow it.
+    eof_at <- max(0L, grepRaw("%%EOF", tail_bytes, fixed = TRUE, all = TRUE))
+    is_pdf_tail <- eof_at > 1L &&
+      tail_bytes[[eof_at - 1L]] %in% charToRaw("\n\r") &&
+      all(tail_bytes[-seq_len(eof_at + 4L)] %in% charToRaw("\n\r \t"))
 
     checks$trailer_valid <- list(
       name = "trailer_valid",
       passed = is_pdf_tail,
-      details = if (is_pdf_tail) "PDF ends with the %%EOF marker" else
-        "The file does not end with the %%EOF marker"
+      details = if (is_pdf_tail) "PDF ends with the %%EOF line" else
+        "The file does not end with a %%EOF line of its own"
     )
 
     if (length(req_text) > 0L) {
@@ -765,7 +767,8 @@ assess_final_outputs <- function(
     deferred = exec_deferred,
     reason = attempt$reason %||% NA_character_,
     scope = attempt$execution_scope %||% if (length(deferred_ids)) "partial" else "complete",
-    deferred_component_ids = deferred_ids
+    deferred_component_ids = deferred_ids,
+    untracked_inputs = as.character(unlist(attempt$untracked_inputs))
   )
 
   assessed_targets <- list()
@@ -1050,6 +1053,11 @@ derive_bundle_status <- function(assessment) {
   # A partial attempt executed only part of the configured pipeline. It can
   # be selected and reported, never presented as ready or validated.
   if (identical(exec$scope, "partial") || length(exec$deferred_component_ids)) {
+    return("needs_review")
+  }
+  # The programs read an outside file that was not tracked for changes, so
+  # nothing shows that it stayed the same while the run used it.
+  if (length(exec$untracked_inputs)) {
     return("needs_review")
   }
   if (isTRUE(lineage$review_unavailable) || isTRUE(lineage$is_blocked)) {
