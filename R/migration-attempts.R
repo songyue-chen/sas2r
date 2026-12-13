@@ -198,9 +198,9 @@ read_attempt_record <- function(attempt_dir) {
 # binds the libref to gives the plain key, each further folder its number.
 # `place` is where the member stands, its folder and its own name, and `path`
 # the file that this resolves to; the two differ where the member is a link.
-# `hashed` holds the same two for the files of the configured libraries.
+# `hashed` holds the places of the files of the configured libraries.
 source_bound_input_files <- function(project, effective, lib_roots,
-                                     hashed = list(place = character(), file = character())) {
+                                     hashed = list(place = character())) {
   none <- data.frame(key = character(), libref = character(), place = character(),
                      path = character(), stringsAsFactors = FALSE)
   lineage <- project$lineage
@@ -209,13 +209,15 @@ source_bound_input_files <- function(project, effective, lib_roots,
   folder <- normalizePath(bindings$selected_path, winslash = "/", mustWork = FALSE)
   # A configured library's own folder needs no lookup: its listing holds every
   # member in it. Any other folder is looked up, and a member counts as
-  # covered only when that listing hashed the very file. Lying below a
-  # configured library is not enough, because the listing leaves out names
-  # that start with a dot and the generated output tree. Holding one listed
-  # file is not enough either: a link in a library covers its target alone.
-  # A member that is itself a link is covered only by its own name in its
-  # own folder: the link can appear, go or point elsewhere while the file it
-  # pointed to stays as it was.
+  # covered only when that listing holds the member's own name in its own
+  # folder. Lying below a configured library is not enough, because the
+  # listing leaves out names that start with a dot and the generated output
+  # tree. That a link in a library points to the member's file is not enough
+  # either: the link keeps its name and its content while the member moves
+  # to another folder, or appears in this one, and the link is pointed after
+  # it. The other way round, a member that is a link can appear, go or point
+  # elsewhere while the file it pointed to stays as it was. So every name is
+  # an entry of its own, and one file under several names is hashed once.
   roots <- unlist(lib_roots, use.names = FALSE)
   outside <- !is.na(bindings$selected_path) & !folder %in% roots
   if (!any(outside)) return(none)
@@ -245,8 +247,7 @@ source_bound_input_files <- function(project, effective, lib_roots,
     files
   }
   found <- rbind(found, named)
-  covered <- found$place %in% hashed$place |
-    (found$place == found$path & found$path %in% hashed$file)
+  covered <- found$place %in% hashed$place
   found <- found[!duplicated(found$place) & !covered, , drop = FALSE]
   if (!nrow(found)) return(finish(none))
   # A libref the source binds to several folders can hold a member of the
@@ -495,7 +496,12 @@ input_manifest_scan <- function(project, metadata_only = FALSE) {
       manifest[[keys[[i]]]] <- h
       kept[[i]] <- TRUE
     }
-    hashed[[lib]] <- list(place = place[kept], file = resolved[kept], key = keys[kept])
+    # A file below a folder that is a link has its name in the library and
+    # another in the folder it stands in. The library holds only the first:
+    # a member of that folder can move while the link is pointed after it.
+    below_link <- dirname(files) != dirname(place)
+    hashed[[lib]] <- list(place = ifelse(below_link, files, place)[kept], file = resolved[kept],
+                          key = keys[kept])
   }
   hashed <- list(place = unlist(lapply(hashed, `[[`, "place"), use.names = FALSE),
                  file = unlist(lapply(hashed, `[[`, "file"), use.names = FALSE),
@@ -504,8 +510,8 @@ input_manifest_scan <- function(project, metadata_only = FALSE) {
   # A LIBNAME in the SAS source binds input files as well. The files of a
   # configured library are listed above. For a library bound to another
   # folder, only the members the programs read are listed, and only those
-  # the listing above did not hash: the statement can name a folder far
-  # larger than the study.
+  # whose own name the listing above does not hold: the statement can name a
+  # folder far larger than the study.
   members <- source_bound_input_files(p, eff, lib_roots, hashed)
   # Generated files are left out of the manifest, so an outside input inside
   # the generated output root would be left out with them. That is refused,
@@ -515,8 +521,8 @@ input_manifest_scan <- function(project, metadata_only = FALSE) {
     cli::cli_abort(paste("Input file {.path {members$path[inside][[1L]]}}, read through a LIBNAME",
       "statement in the SAS source, lies inside the generated output root;",
       "choose a separate output directory"), class = "sas2r_config_error")
-  # A file is hashed once: a member that is a link takes the value of the
-  # file it points to where a library or another member holds that file.
+  # A file is hashed once: a member takes the value a library or another
+  # member has for the same file, whichever of them is the link.
   values <- new.env(parent = emptyenv())
   in_library <- match(members$path, hashed$file)
   held <- logical(nrow(members))
@@ -539,8 +545,11 @@ input_manifest_scan <- function(project, metadata_only = FALSE) {
     held[[i]] <- TRUE
   }
 
+  # The names whose content is tracked. The file a link points to is not
+  # among them for that reason alone: under its own name in its own folder it
+  # can appear or go while the link, pointed after it, stays as it was.
   list(manifest = manifest,
-       files = unique(c(hashed$place, hashed$file, members$place[held], members$path[held])),
+       files = unique(c(hashed$place, members$place[held])),
        covered = list(roots = unlist(lib_roots, use.names = FALSE), excluded = excluded,
                       watched = attr(members, "watched"), present = present))
 }

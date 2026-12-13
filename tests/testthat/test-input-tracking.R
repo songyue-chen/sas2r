@@ -1117,6 +1117,286 @@ test_that("resume does not reuse saved work after a member moved between two fol
   }
 })
 
+test_that("a checkpoint saved under the member keys of an earlier build is not reused", {
+  skip_if_not_installed("dplyr")
+  # A build of this version that numbered a member among the files found
+  # wrote, for a member in the second folder, the key this build writes for
+  # a member in the first. Its checkpoints carry planning policy 12.
+  study <- rebound_study()
+  model <- scripted_translator(study, study$code, reads = "raw.src",
+                               writes = c("work.first", "work.out"), libname = FALSE)
+  migrate <- function(resume) {
+    model$seen$asked <- character()
+    suppressMessages(sas_translate(study$program,
+      config = list(outputs = list(datasets = "work.out")), out_dir = study$out_dir,
+      llm = model$llm, resume = resume, execute = TRUE, max_program_repair_rounds = 0L,
+      max_bundle_repair_rounds = 0L))
+  }
+  expect_identical(migrate(resume = FALSE)$status, "migration_ready")
+  saved <- file.path(study$out_dir, ".sas2r", "resume.rds")
+  checkpoint <- readRDS(saved)
+  checkpoint$version <- 12L
+  saveRDS(checkpoint, saved)
+
+  again <- migrate(resume = TRUE)
+  expect_match(again$diagnostics$resume_invalidated, "older planning policy", fixed = TRUE)
+  expect_identical(model$seen$asked, c("program_translation_v1", "program_review_v1"))
+})
+
+# A configured library that holds a link to a member of a library the source
+# binds, as a study does that publishes the current copy of a file under a
+# fixed name. The link has the same name and the same content wherever the
+# member stands, so it says nothing about the folders the source tests.
+published_study <- function(lookup_in = "incoming", env = parent.frame()) {
+  study <- rebound_study(lookup_in = lookup_in, env = env)
+  published <- file.path(study$root, "published")
+  dir.create(published)
+  study$current <- file.path(published, "current.rds")
+  study$point <- function(at) {
+    unlink(study$current)
+    stopifnot(file.symlink(file.path(study$folders[[at]], "lookup.rds"), study$current))
+  }
+  study$point(lookup_in)
+  study$config <- list(outputs = list(datasets = "work.out"), libraries = list(pub = published))
+  study
+}
+
+test_that("a member that a link in a configured library points to is tracked under its own name", {
+  skip_if_no_links()
+  study <- published_study()
+  project <- sas_project(dirname(study$program), config = study$config)
+  hashed <- character()
+  hash <- cli::hash_file_sha256
+  local_mocked_bindings(hash_file_sha256 = function(paths) {
+    hashed <<- c(hashed, basename(paths))
+    hash(paths)
+  }, .package = "cli")
+  arrived <- input_hash_manifest(project)
+  expect_named(arrived, c("pub/current.rds", "libname:raw/lookup.rds", "libname:raw/src.rds"))
+  # One file under two names is hashed once.
+  expect_identical(arrived[["libname:raw/lookup.rds"]], arrived[["pub/current.rds"]])
+  expect_length(hashed, 2L)
+
+  # The member moves to the second folder and the link follows it. The link
+  # is as it was; the member is not.
+  study$move("incoming", "done")
+  study$point("done")
+  filed <- input_hash_manifest(project)
+  expect_named(filed, c("pub/current.rds", "libname:raw/lookup.rds #2", "libname:raw/src.rds"))
+  expect_identical(filed[["pub/current.rds"]], arrived[["pub/current.rds"]])
+  expect_named(input_hash_manifest(project, metadata_only = TRUE), names(filed))
+
+  # With a copy in each folder, which of the two the link points to changes
+  # nothing: both members and the content of the link are as they were.
+  stopifnot(file.copy(file.path(study$folders[["done"]], "lookup.rds"), study$folders[["incoming"]]))
+  both <- input_hash_manifest(project)
+  expect_named(both, c("pub/current.rds", "libname:raw/lookup.rds", "libname:raw/lookup.rds #2",
+                       "libname:raw/src.rds"))
+  study$point("incoming")
+  expect_identical(input_hash_manifest(project), both)
+})
+
+test_that("a member that moves blocks the run though a configured link follows it", {
+  skip_if_not_installed("dplyr")
+  skip_if_no_links()
+  cases <- list(
+    stays = list(flags = c(arrived = 1, filed = 0)),
+    moves_with_the_link = list(change = function(study) {
+      study$move("incoming", "done")
+      study$point("done")
+    }),
+    link_switches_between_copies = list(copy = TRUE, flags = c(arrived = 1, filed = 1),
+                                        change = function(study) study$point("done")))
+  for (case in names(cases)) {
+    this <- cases[[case]]
+    study <- published_study()
+    if (isTRUE(this$copy)) stopifnot(file.copy(file.path(study$folders[["incoming"]], "lookup.rds"),
+                                               study$folders[["done"]]))
+    model <- scripted_translator(study, study$code, reads = "raw.src",
+      writes = c("work.first", "work.out"), libname = FALSE,
+      before_review = if (!is.null(this$change)) function() this$change(study))
+    tr <- suppressMessages(sas_translate(study$program, config = study$config,
+      out_dir = study$out_dir, llm = model$llm, execute = TRUE, max_program_repair_rounds = 0L,
+      max_bundle_repair_rounds = 0L))
+    record <- first_bundle_record(tr)
+    if (is.null(this$flags)) {
+      expect_identical(tr$status, "blocked", info = case)
+      expect_match(record$condition$message, "input files changed", fixed = TRUE, info = case)
+    } else {
+      expect_identical(tr$status, "migration_ready", info = case)
+      expect_identical(rebound_flags(tr), this$flags, info = case)
+      expect_length(record$untracked_inputs, 0L)
+    }
+  }
+})
+
+test_that("resume does not reuse saved work after a member moved and a configured link followed it", {
+  skip_if_not_installed("dplyr")
+  skip_if_no_links()
+  study <- published_study()
+  model <- scripted_translator(study, study$code, reads = "raw.src",
+                               writes = c("work.first", "work.out"), libname = FALSE)
+  migrate <- function(resume) {
+    model$seen$asked <- character()
+    suppressMessages(sas_translate(study$program, config = study$config, out_dir = study$out_dir,
+      llm = model$llm, resume = resume, execute = TRUE, max_program_repair_rounds = 0L,
+      max_bundle_repair_rounds = 0L))
+  }
+  first <- migrate(resume = FALSE)
+  expect_identical(first$status, "migration_ready")
+  expect_identical(rebound_flags(first), c(arrived = 1, filed = 0))
+
+  unchanged <- migrate(resume = TRUE)
+  expect_null(unchanged$diagnostics$resume_invalidated)
+  expect_length(model$seen$asked, 0L)
+
+  study$move("incoming", "done")
+  study$point("done")
+  changed <- migrate(resume = TRUE)
+  expect_false(is.null(changed$diagnostics$resume_invalidated))
+  expect_identical(model$seen$asked, c("program_translation_v1", "program_review_v1"))
+  expect_identical(rebound_flags(changed), c(arrived = 0, filed = 1))
+})
+
+test_that("a folder link in a configured library does not stand for the members of the folder", {
+  skip_if_no_links()
+  # The library lists the folder's files under the names it has for them.
+  # The names the files have in the folder the source binds are other names:
+  # a member can move to the next folder and the link be pointed after it.
+  study <- rebound_study()
+  published <- file.path(study$root, "published")
+  dir.create(published)
+  point <- function(at) {
+    unlink(file.path(published, "sub"))
+    stopifnot(file.symlink(study$folders[[at]], file.path(published, "sub")))
+  }
+  point("incoming")
+  project <- sas_project(dirname(study$program),
+    config = list(outputs = list(datasets = "work.out"), libraries = list(pub = published)))
+  hashed <- character()
+  hash <- cli::hash_file_sha256
+  local_mocked_bindings(hash_file_sha256 = function(paths) {
+    hashed <<- c(hashed, basename(paths))
+    hash(paths)
+  }, .package = "cli")
+  arrived <- input_hash_manifest(project)
+  expect_named(arrived, c("pub/sub/lookup.rds", "pub/sub/src.rds", "libname:raw/lookup.rds",
+                          "libname:raw/src.rds"))
+  expect_identical(arrived[["libname:raw/lookup.rds"]], arrived[["pub/sub/lookup.rds"]])
+  expect_identical(sort(hashed), c("lookup.rds", "src.rds"))
+
+  study$move("incoming", "done")
+  point("done")
+  filed <- input_hash_manifest(project)
+  expect_named(filed, c("pub/sub/lookup.rds", "libname:raw/lookup.rds #2", "libname:raw/src.rds"))
+  expect_identical(filed[["pub/sub/lookup.rds"]], arrived[["pub/sub/lookup.rds"]])
+})
+
+test_that("a test under a name built at run time in a folder a configured link points to is left for review", {
+  skip_if_not_installed("dplyr")
+  skip_if_no_links()
+  study <- source_bound_study(built_presence$sas, files = with_lookup)
+  shared <- file.path(study$root, "shared")
+  dir.create(shared)
+  stopifnot(file.symlink(study$input, file.path(shared, "sub")))
+  tr <- suppressMessages(sas_translate(study$program,
+    config = list(outputs = list(datasets = "work.out"), libraries = list(shared = shared)),
+    out_dir = study$out_dir,
+    llm = scripted_translator(study, built_presence$tested, reads = "raw.src")$llm,
+    execute = TRUE, max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
+  expect_identical(tr$status, "needs_review")
+  expect_identical(unlist(first_bundle_record(tr)$untracked_inputs),
+                   file.path(study$input, "lookup.rds"))
+  expect_identical(presence_flag(tr), 1)
+})
+
+# One folder bound by the source, and a configured library whose link points
+# at a file outside it. `place()` copies that file into the folder as a new
+# member and points the link at the copy: the link keeps its name and its
+# content, and the folder has a member it did not have.
+staged_study <- function(sas, env = parent.frame()) {
+  study <- source_bound_study(sas, env = env)
+  shared <- file.path(study$root, "shared")
+  staging <- file.path(study$root, "staging")
+  dir.create(shared)
+  dir.create(staging)
+  saveRDS(data.frame(y = 4:6), file.path(staging, "lookup.rds"))
+  study$lookup <- file.path(study$input, "lookup.rds")
+  current <- file.path(shared, "current.rds")
+  stopifnot(file.symlink(file.path(staging, "lookup.rds"), current))
+  study$place <- function() {
+    stopifnot(file.copy(file.path(staging, "lookup.rds"), study$lookup))
+    unlink(current)
+    stopifnot(file.symlink(study$lookup, current))
+  }
+  study$config <- list(outputs = list(datasets = "work.out"), libraries = list(shared = shared))
+  study
+}
+
+test_that("a member that appears as the new target of a configured link is a change", {
+  skip_if_no_links()
+  study <- staged_study(presence_tested$single_quoted)
+  project <- sas_project(dirname(study$program), config = study$config)
+  before <- input_hash_manifest(project)
+  expect_named(before, c("shared/current.rds", "libname:raw/src.rds"))
+
+  study$place()
+  after <- input_hash_manifest(project)
+  expect_named(after, c("shared/current.rds", "libname:raw/lookup.rds", "libname:raw/src.rds"))
+  expect_identical(after[["shared/current.rds"]], before[["shared/current.rds"]])
+})
+
+test_that("a test under a name built at run time for a file a configured link points to is left for review", {
+  skip_if_not_installed("dplyr")
+  skip_if_no_links()
+  for (case in c("there_throughout", "appears")) {
+    study <- staged_study(built_presence$sas)
+    if (case == "there_throughout") study$place()
+    tr <- suppressMessages(sas_translate(study$program, config = study$config,
+      out_dir = study$out_dir,
+      llm = scripted_translator(study, built_presence$tested, reads = "raw.src",
+                                before_review = if (case == "appears") study$place)$llm,
+      execute = TRUE, max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
+    expect_identical(tr$status, "needs_review", info = case)
+    expect_match(tr$status_reason, "untracked_input", fixed = TRUE, info = case)
+    # The link in the library tracks the content of the file. Nothing tracks
+    # the name the file has in the folder the source binds.
+    expect_identical(unlist(first_bundle_record(tr)$untracked_inputs), study$lookup, info = case)
+    expect_identical(presence_flag(tr), 1, info = case)
+  }
+})
+
+test_that("the file a member link points to is not thereby a tracked name", {
+  skip_if_not_installed("dplyr")
+  skip_if_no_links()
+  # `raw.lookup` is a link into a second folder the source binds. The link is
+  # tracked, with the content of its target. The target's own name in its own
+  # folder is tested only under a name built at run time, which nothing tracks.
+  study <- source_bound_study(character())
+  staging <- file.path(study$root, "staging")
+  dir.create(staging)
+  target <- file.path(staging, "lookup.rds")
+  saveRDS(data.frame(y = 4:6), target)
+  stopifnot(file.symlink(target, file.path(study$input, "lookup.rds")))
+  writeLines(c(sprintf("libname raw '%s';", study$input), sprintf("libname stg '%s';", staging),
+    "%let m = lookup;",
+    "data work.out; set raw.src; has_lookup = exist('raw.lookup') + exist(\"stg.&m\"); run;"),
+    study$program)
+  code <- c(sprintf("sas2r_libname_assign('stg', '%s', engine = 'sas7bdat', write = 'rds')", staging),
+    "m <- 'lookup'", "out <- lib_read('raw', 'src')",
+    "out$has_lookup <- as.numeric(lib_exists('raw', 'lookup')) + as.numeric(lib_exists('stg', m))",
+    "lib_write(out, 'work', 'out')")
+  tr <- suppressMessages(sas_translate(study$program,
+    config = list(outputs = list(datasets = "work.out")), out_dir = study$out_dir,
+    llm = scripted_translator(study, code, reads = "raw.src")$llm, execute = TRUE,
+    max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
+  expect_named(first_bundle_record(tr)$input_hashes_before,
+               c("libname:raw/lookup.rds", "libname:raw/src.rds"))
+  expect_identical(tr$status, "needs_review")
+  expect_identical(unlist(first_bundle_record(tr)$untracked_inputs), target)
+  expect_identical(presence_flag(tr), 2)
+})
+
 test_that("a libref bound to two folders tracks the member read from each", {
   study <- source_bound_study("data work.a; set raw.src; run;")
   second <- file.path(study$root, "raw2")
@@ -1276,11 +1556,12 @@ test_that("a changed input in a hidden folder below a configured library blocks 
   expect_match(record$condition$message, "input files changed", fixed = TRUE)
 })
 
-test_that("a link in a configured library covers its target file and nothing else", {
+test_that("a link in a configured library stands for its target file and nothing else", {
   expected <- list(link = c("shared/lookup.rds", "libname:raw/src.rds"),
                    copy = c("shared/lookup.rds", "libname:raw/src.rds"),
-                   # The input itself is linked, so the library listing holds it once.
-                   input_link = "shared/src.rds")
+                   # The input itself is linked: the library holds the link, and
+                   # the folder the source binds holds the file under its own name.
+                   input_link = c("shared/src.rds", "libname:raw/src.rds"))
   made <- 0L
   for (layout in linked_library_layouts) {
     study <- linked_library_study(layout)

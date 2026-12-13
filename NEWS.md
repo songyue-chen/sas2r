@@ -41,6 +41,10 @@
   member is tracked in the folder that holds it: a member that moves from
   one of these folders to another blocks the run and makes `resume = TRUE`
   discard the saved work, though its name and its content stay the same.
+  A member is tracked under its own name also where a link in a configured
+  library points to its file or to its folder: such a link keeps its name
+  and its content while the member moves or appears and the link is pointed
+  after it, so the link alone would not show the change.
   An input file that the source names inside the output directory is
   refused with a request for a separate output directory, as a configured
   library there already was.
@@ -56,12 +60,14 @@
   looked for and not found, or the folder that was listed. A member that is
   a symbolic link is judged by its own place in the library, so a read of
   it or a test for it under such a name needs review even where the file it
-  points to is tracked. A test for a member the run wrote itself, or in
-  `WORK`, needs no review. Binding the library in the configuration tracks
-  every file in it. A file in the output directory that the run did not
-  write itself, such as a dataset an earlier run saved there, counts as
-  well, and the report then asks for a separate output directory. Before,
-  such a run could be reported as `migration_ready`.
+  points to is tracked. The other way round, a file that only a link
+  elsewhere points to needs review when the programs read it or test for it
+  under such a name in its own folder. A test for a member the run wrote
+  itself, or in `WORK`, needs no review. Binding the library in the
+  configuration tracks every file in it. A file in the output directory
+  that the run did not write itself, such as a dataset an earlier run saved
+  there, counts as well, and the report then asks for a separate output
+  directory. Before, such a run could be reported as `migration_ready`.
 
 - Report in `sas_preflight()` the input file the generated R reads. When a
   library folder holds one member in several formats, the configured engine's
