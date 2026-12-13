@@ -196,8 +196,13 @@ read_attempt_record <- function(attempt_dir) {
 # bound only by configuration has none, and no file is looked up for it. The
 # key names the libref and the file; a libref bound to several folders that
 # hold the same file name gets a numbered key for each further folder.
-source_bound_input_files <- function(project, effective, lib_roots, hashed = character()) {
-  none <- data.frame(key = character(), path = character(), stringsAsFactors = FALSE)
+# `place` is where the member stands, its folder and its own name, and `path`
+# the file that this resolves to; the two differ where the member is a link.
+# `hashed` holds the same two for the files of the configured libraries.
+source_bound_input_files <- function(project, effective, lib_roots,
+                                     hashed = list(place = character(), file = character())) {
+  none <- data.frame(key = character(), place = character(), path = character(),
+                     stringsAsFactors = FALSE)
   lineage <- project$lineage
   if (is.null(effective) || is.null(lineage) || !"binding_id" %in% names(lineage)) return(none)
   bindings <- effective$bindings
@@ -208,6 +213,9 @@ source_bound_input_files <- function(project, effective, lib_roots, hashed = cha
   # configured library is not enough, because the listing leaves out names
   # that start with a dot and the generated output tree. Holding one listed
   # file is not enough either: a link in a library covers its target alone.
+  # A member that is itself a link is covered only by its own name in its
+  # own folder: the link can appear, go or point elsewhere while the file it
+  # pointed to stays as it was.
   roots <- unlist(lib_roots, use.names = FALSE)
   outside <- !is.na(bindings$selected_path) & !folder %in% roots
   if (!any(outside)) return(none)
@@ -227,6 +235,7 @@ source_bound_input_files <- function(project, effective, lib_roots, hashed = cha
     inputs <- inputs[inputs$status == "available" & !is.na(inputs$path), , drop = FALSE]
     if (length(inputs$path)) found <- data.frame(
       key = paste0("libname:", tolower(sub("[.].*$", "", inputs$dataset)), "/", basename(inputs$path)),
+      place = entry_place(inputs$path),
       path = normalizePath(inputs$path, winslash = "/", mustWork = FALSE), stringsAsFactors = FALSE)
   }
   named <- source_named_input_files(project, effective, outside, folder)
@@ -236,9 +245,11 @@ source_bound_input_files <- function(project, effective, lib_roots, hashed = cha
     files
   }
   found <- rbind(found, named)
-  found <- found[!duplicated(found$path) & !found$path %in% hashed, , drop = FALSE]
+  covered <- found$place %in% hashed$place |
+    (found$place == found$path & found$path %in% hashed$file)
+  found <- found[!duplicated(found$place) & !covered, , drop = FALSE]
   if (!nrow(found)) return(finish(none))
-  found <- found[order(found$key, found$path, method = "radix"), , drop = FALSE]
+  found <- found[order(found$key, found$place, method = "radix"), , drop = FALSE]
   repeated <- stats::ave(seq_len(nrow(found)), found$key, FUN = seq_along)
   found$key[repeated > 1L] <- paste0(found$key[repeated > 1L], " #", repeated[repeated > 1L])
   rownames(found) <- NULL
@@ -258,7 +269,8 @@ source_bound_input_files <- function(project, effective, lib_roots, hashed = cha
 # nothing. `outside` marks the bindings of source-bound folders and `folder`
 # holds the resolved folder of every binding.
 source_named_input_files <- function(project, effective, outside, folder) {
-  none <- data.frame(key = character(), path = character(), stringsAsFactors = FALSE)
+  none <- data.frame(key = character(), place = character(), path = character(),
+                     stringsAsFactors = FALSE)
   statements <- project$statements
   bindings <- effective$bindings
   # One row per libref and folder. A LIBNAME statement comes before the reads
@@ -309,6 +321,8 @@ source_named_input_files <- function(project, effective, outside, folder) {
   # lookup itself.
   named_lib <- sub("[.].*$", "", named)
   named_member <- sub("^[^.]+[.]", "", named)
+  # A folder of a libref that no name refers to is not listed at all.
+  rows <- rows[libref[rows] %in% named_lib]
   pairs <- do.call(rbind, lapply(seq_along(rows), function(j) {
     stems <- tolower(sub("[.][^.]*$", "", basename(list_once(folder[rows[[j]]]))))
     held <- which(named_lib == libref[rows[[j]]] & named_member %in% stems)
@@ -324,10 +338,27 @@ source_named_input_files <- function(project, effective, outside, folder) {
     hit$path %||% NA_character_
   }, character(1))
   if (all(is.na(paths))) return(finish(none))
-  finish(data.frame(key = paste0("libname:", named_lib[pairs$name], "/", basename(paths)),
-    path = normalizePath(paths, winslash = "/", mustWork = FALSE),
-    stringsAsFactors = FALSE)[!is.na(paths), , drop = FALSE])
+  held <- !is.na(paths)
+  finish(data.frame(key = paste0("libname:", named_lib[pairs$name[held]], "/", basename(paths[held])),
+    place = entry_place(paths[held]),
+    path = normalizePath(paths[held], winslash = "/", mustWork = FALSE), stringsAsFactors = FALSE))
 }
+
+# Where a file stands: the folder as it resolves, and the file's own name. A
+# link is a name in its folder whatever it points to, so the name is kept as
+# it is and only the folder is resolved.
+entry_place <- function(paths) {
+  paths <- as.character(paths)
+  if (!length(paths)) return(character())
+  folders <- dirname(paths)
+  distinct <- unique(folders)
+  paste0(normalizePath(distinct, winslash = "/", mustWork = FALSE)[match(folders, distinct)],
+         "/", basename(paths))
+}
+
+# What the manifest holds for a name whose content is not tracked: a link to
+# nothing, or a link in a configured library to a generated file.
+INPUT_PRESENT_ONLY <- "present; content not tracked"
 
 # The statements with the contents of their quoted strings blanked. A quoted
 # string is data, so a name in it names no input. A statement is left as it
@@ -348,11 +379,14 @@ input_hash_manifest <- function(project, metadata_only = FALSE) {
   input_manifest_scan(project, metadata_only)$manifest
 }
 
-# The manifest and, beside it, the files it holds, each by the path it
-# resolves to. A run compares the files its programs read with these.
-# `covered` says what else a later scan would notice: every file below a
-# configured library (`roots`), outside the generated output (`excluded`),
-# and each member the source names in a library it binds (`watched`).
+# The manifest and, beside it, the files it holds: each by the place where
+# its name stands and by the path that resolves to. The two differ for a
+# link, which is a member of its own beside the file it points to. A run
+# compares the files its programs read with these. `covered` says what else
+# a later scan would notice: every file below a configured library (`roots`),
+# outside the generated output (`excluded`), each member the source names in
+# a library it binds (`watched`), and the names that are tracked as being
+# there without their content (`present`).
 input_manifest_scan <- function(project, metadata_only = FALSE) {
   if (is.null(project)) return(list(manifest = list(), files = character()))
 
@@ -394,8 +428,25 @@ input_manifest_scan <- function(project, metadata_only = FALSE) {
   for (root in lib_roots) if (length(excluded) && any(root == excluded | startsWith(root, paste0(excluded, "/"))))
     cli::cli_abort("Input library {.path {root}} lies inside the generated output root; choose a separate output directory", class = "sas2r_config_error")
   manifest <- list()
-  # The files hashed for the configured libraries, by the path each resolves
-  # to, kept per library so that a large library costs no repeated copying.
+  in_output <- function(paths) {
+    inside <- logical(length(paths))
+    for (exclude in excluded)
+      inside <- inside | paths == exclude | startsWith(paths, paste0(exclude, "/"))
+    inside
+  }
+  # A name whose content is not tracked: a link to nothing, or a link to a
+  # generated file. That the name is there is tracked, since a test for the
+  # member or a listing of its folder rests on it.
+  # A file that went between the listing and this look is no link: for a
+  # path that is not there the target is missing, not empty.
+  link_to_nothing <- function(path) {
+    target <- Sys.readlink(path)
+    !is.na(target) && nzchar(target)
+  }
+  present <- character()
+  # The files hashed for the configured libraries: the place of each, the
+  # file it resolves to and its key, kept per library so that a large library
+  # costs no repeated copying.
   hashed <- list()
   for (lib in names(lib_roots)) {
     root <- lib_roots[[lib]]
@@ -406,73 +457,104 @@ input_manifest_scan <- function(project, metadata_only = FALSE) {
     for (exclude in excluded)
       files <- files[files != exclude & !startsWith(files, paste0(exclude, "/"))]
     resolved <- normalizePath(files, winslash = "/", mustWork = FALSE)
+    place <- entry_place(files)
+    keys <- paste0(lib, "/", substring(files, nchar(root) + 2L))
+    generated <- in_output(resolved)
     kept <- logical(length(files))
     for (i in seq_along(files)) {
       f <- files[[i]]
       info <- file.info(f)
-      if (is.na(info$isdir) || info$isdir) next
-      if (length(excluded) && any(resolved[[i]] == excluded | startsWith(resolved[[i]], paste0(excluded, "/")))) next
-      rel <- substring(f, nchar(root) + 2L)
-      key <- paste0(lib, "/", rel)
+      if (isTRUE(info$isdir)) next
+      if (is.na(info$isdir) || generated[[i]]) {
+        # A folder that itself resolves into the generated output holds
+        # generated files under another name, and stays left out.
+        if ((generated[[i]] || link_to_nothing(f)) && !in_output(dirname(place[[i]]))) {
+          manifest[[keys[[i]]]] <- INPUT_PRESENT_ONLY
+          present <- c(present, place[[i]])
+        }
+        next
+      }
       h <- if (metadata_only) list(size = info$size, mtime = as.numeric(info$mtime)) else
         tryCatch(as.character(cli::hash_file_sha256(f)), error = function(e) "")
-      manifest[[key]] <- h
+      manifest[[keys[[i]]]] <- h
       kept[[i]] <- TRUE
     }
-    hashed[[lib]] <- resolved[kept]
+    hashed[[lib]] <- list(place = place[kept], file = resolved[kept], key = keys[kept])
   }
+  hashed <- list(place = unlist(lapply(hashed, `[[`, "place"), use.names = FALSE),
+                 file = unlist(lapply(hashed, `[[`, "file"), use.names = FALSE),
+                 key = unlist(lapply(hashed, `[[`, "key"), use.names = FALSE))
 
   # A LIBNAME in the SAS source binds input files as well. The files of a
   # configured library are listed above. For a library bound to another
   # folder, only the members the programs read are listed, and only those
   # the listing above did not hash: the statement can name a folder far
   # larger than the study.
-  members <- source_bound_input_files(p, eff, lib_roots, unlist(hashed, use.names = FALSE))
+  members <- source_bound_input_files(p, eff, lib_roots, hashed)
   # Generated files are left out of the manifest, so an outside input inside
   # the generated output root would be left out with them. That is refused,
   # as it is for a configured library.
-  inside <- vapply(members$path, function(f) {
-    length(excluded) > 0L && any(f == excluded | startsWith(f, paste0(excluded, "/")))
-  }, logical(1))
+  inside <- in_output(members$path)
   if (any(inside))
     cli::cli_abort(paste("Input file {.path {members$path[inside][[1L]]}}, read through a LIBNAME",
       "statement in the SAS source, lies inside the generated output root;",
       "choose a separate output directory"), class = "sas2r_config_error")
+  # A file is hashed once: a member that is a link takes the value of the
+  # file it points to where a library or another member holds that file.
+  values <- new.env(parent = emptyenv())
+  in_library <- match(members$path, hashed$file)
+  held <- logical(nrow(members))
   for (i in seq_len(nrow(members))) {
-    info <- file.info(members$path[i])
-    if (is.na(info$isdir) || info$isdir) next
-    manifest[[members$key[i]]] <- if (metadata_only)
+    path <- members$path[i]
+    info <- file.info(path)
+    if (isTRUE(info$isdir)) next
+    if (is.na(info$isdir)) {
+      if (link_to_nothing(members$place[i])) {
+        manifest[[members$key[i]]] <- INPUT_PRESENT_ONLY
+        present <- c(present, members$place[i])
+      }
+      next
+    }
+    if (!is.na(in_library[[i]])) values[[path]] <- manifest[[hashed$key[[in_library[[i]]]]]]
+    if (is.null(values[[path]])) values[[path]] <- if (metadata_only)
       list(size = info$size, mtime = as.numeric(info$mtime)) else
-      tryCatch(as.character(cli::hash_file_sha256(members$path[i])), error = function(e) "")
+      tryCatch(as.character(cli::hash_file_sha256(path)), error = function(e) "")
+    manifest[[members$key[i]]] <- values[[path]]
+    held[[i]] <- TRUE
   }
 
-  list(manifest = manifest, files = c(unlist(hashed, use.names = FALSE), members$path),
+  list(manifest = manifest,
+       files = unique(c(hashed$place, hashed$file, members$place[held], members$path[held])),
        covered = list(roots = unlist(lib_roots, use.names = FALSE), excluded = excluded,
-                      watched = attr(members, "watched")))
+                      watched = attr(members, "watched"), present = present))
 }
 
 # What a run tested for or listed, without reading it, where nothing would
 # notice a change. lib_exists() notes the file it found and each folder it
 # searched before that did not hold the member; lib_members() notes the
-# folders it listed. A file found is judged as a file read is. A member that
-# was not there is covered where its folder is listed in full, as every
-# folder of a configured library is apart from the hidden ones, or where
-# the source names the member for that folder, so that the manifest takes
-# the file in once it is there. A listing rests on every member of its
-# folder, so only a folder listed in full covers it. The place is given as
-# the file, as the member's place in its folder, or as the folder.
+# folders it listed. A file found is judged at the place of its name, as a
+# file read is: a link is a member of its own, whatever it points to. A
+# member that was not there is covered where its folder is listed in full,
+# as every folder of a configured library is apart from the hidden ones, or
+# where the source names the member for that folder, so that the manifest
+# takes the file in once it is there. A listing rests on every member of
+# its folder, so only a folder listed in full covers it. The place is given
+# as the file, as the member's place in its folder, or as the folder.
 untracked_presence_tests <- function(tested, scan, attempt_dir) {
   tested <- unique(as.character(unlist(tested, use.names = FALSE)))
   if (!length(tested)) return(character())
   parts <- strsplit(tested, "\t", fixed = TRUE)
   kind <- vapply(parts, `[[`, character(1), 1L)
   member <- tolower(vapply(parts, `[[`, character(1), 2L))
-  at <- normalizePath(vapply(parts, function(part) paste(part[-(1:2)], collapse = "\t"), character(1)),
-                      winslash = "/", mustWork = FALSE)
+  noted <- vapply(parts, function(part) paste(part[-(1:2)], collapse = "\t"), character(1))
+  resolved <- normalizePath(noted, winslash = "/", mustWork = FALSE)
+  # A file found is judged at the place of its name, a folder as it resolves.
+  at <- ifelse(kind == "found", entry_place(noted), resolved)
   below <- function(paths, folders) vapply(paths, function(path) {
     any(path == folders | startsWith(path, paste0(folders, "/")))
   }, logical(1), USE.NAMES = FALSE)
-  own <- below(at, normalizePath(attempt_dir, winslash = "/", mustWork = FALSE))
+  attempt_dir <- normalizePath(attempt_dir, winslash = "/", mustWork = FALSE)
+  own <- below(at, attempt_dir) & below(resolved, attempt_dir)
   covered <- scan$covered
   listed_in_full <- !below(at, covered$excluded) & vapply(at, function(folder) {
     inside <- covered$roots[folder == covered$roots | startsWith(folder, paste0(covered$roots, "/"))]
@@ -482,7 +564,8 @@ untracked_presence_tests <- function(tested, scan, attempt_dir) {
   named_here <- vapply(seq_along(at), function(i) {
     any(paste0(watched$libref[watched$folder == at[[i]]], ".", member[[i]]) %in% watched$named)
   }, logical(1))
-  noticed <- ifelse(kind == "found", at %in% scan$files,
+  # A test needs the name to be tracked, with its content or without.
+  noticed <- ifelse(kind == "found", at %in% c(scan$files, covered$present),
     listed_in_full | (kind == "absent" & (paste(at, member, sep = "\r") %in% watched$read | named_here)))
   unique(ifelse(kind == "absent", paste0(at, "/", member), at)[!own & !noticed])
 }
@@ -494,23 +577,30 @@ untracked_presence_tests <- function(tested, scan, attempt_dir) {
 # the run's own: the output root also holds what earlier runs saved, and a
 # write folder the generated code names for itself can be any folder.
 untracked_input_reads <- function(read, tracked, attempt_dir) {
-  canonical <- function(paths) {
-    paths <- as.character(unlist(paths, use.names = FALSE))
-    unique(normalizePath(paths[!is.na(paths) & nzchar(paths)], winslash = "/", mustWork = FALSE))
-  }
-  read <- canonical(read)
-  attempt_dir <- canonical(attempt_dir)
-  own <- length(attempt_dir) == 1L & startsWith(read, paste0(attempt_dir[1L], "/"))
-  setdiff(read[!own], tracked)
+  read <- as.character(unlist(read, use.names = FALSE))
+  read <- read[!is.na(read) & nzchar(read)]
+  if (!length(read)) return(character())
+  # A file is judged at the place of its name. A member that is a link is
+  # tracked only where the manifest holds the link itself: the file it
+  # points to can be tracked while the link appears, goes or moves.
+  place <- unique(entry_place(read))
+  attempt_dir <- normalizePath(as.character(unlist(attempt_dir, use.names = FALSE)),
+                               winslash = "/", mustWork = FALSE)
+  inside <- function(paths) startsWith(paths, paste0(attempt_dir[1L], "/"))
+  own <- length(attempt_dir) == 1L &
+    inside(place) & inside(normalizePath(place, winslash = "/", mustWork = FALSE))
+  setdiff(place[!own], tracked)
 }
 
 # What the report says about them. A library inside the output directory is
 # refused when it is bound in the configuration, so for a file there the
-# advice starts with the output directory.
+# advice starts with the output directory. That holds for a link to a file
+# there as well, wherever the link itself stands.
 untracked_input_note <- function(untracked, output_root) {
   if (!length(untracked)) return(NULL)
   root <- normalizePath(output_root %||% "", winslash = "/", mustWork = FALSE)
-  inside <- nzchar(root) & startsWith(untracked, paste0(root, "/"))
+  inside <- nzchar(root) & (startsWith(untracked, paste0(root, "/")) |
+    startsWith(normalizePath(untracked, winslash = "/", mustWork = FALSE), paste0(root, "/")))
   paste0("untracked_input: ", paste(untracked, collapse = ", "),
     ". The programs read this input, tested whether it is there or listed its folder, and it ",
     "was not tracked for changes, so a change to it during the run would not have been noticed. ",

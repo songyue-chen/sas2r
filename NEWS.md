@@ -29,7 +29,13 @@
   the run. The tracking covers a folder whose name starts with a dot below a
   configured library, which the listing of that library leaves out, and a
   folder that a link in a configured library points into: the link covers
-  the one file it points to.
+  the one file it points to. A member that is itself a symbolic link is
+  tracked as a member of its own, beside the file it points to: the run is
+  blocked when the link appears, goes or is pointed at another file during
+  the run, also where that file is tracked through a configured library and
+  stays as it was. A link to nothing, and a link in a configured library to
+  a file in the output directory, are tracked as being there, without
+  content.
   An input file that the source names inside the output directory is
   refused with a request for a separate output directory, as a configured
   library there already was.
@@ -42,13 +48,15 @@
   member is there, with `lib_exists()`, or list the members of the library,
   with `lib_members()`: no file is read, but the result rests on files that
   were not tracked. The report names the file, the place where a member was
-  looked for and not found, or the folder that was listed. A test for a
-  member the run wrote itself, or in `WORK`, needs no review. Binding the
-  library in the configuration tracks every file in it. A file in the output
-  directory that the run did not write itself, such as a dataset an earlier
-  run saved there, counts as well, and the report then asks for a separate
-  output directory. Before, such a run could be reported as
-  `migration_ready`.
+  looked for and not found, or the folder that was listed. A member that is
+  a symbolic link is judged by its own place in the library, so a read of
+  it or a test for it under such a name needs review even where the file it
+  points to is tracked. A test for a member the run wrote itself, or in
+  `WORK`, needs no review. Binding the library in the configuration tracks
+  every file in it. A file in the output directory that the run did not
+  write itself, such as a dataset an earlier run saved there, counts as
+  well, and the report then asks for a separate output directory. Before,
+  such a run could be reported as `migration_ready`.
 
 - Report in `sas_preflight()` the input file the generated R reads. When a
   library folder holds one member in several formats, the configured engine's

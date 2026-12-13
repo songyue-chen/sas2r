@@ -274,6 +274,31 @@ test_that("lib_exists() and lib_members() note what they tested where a run can 
     note("listed", "", c(written, input))))
 })
 
+skip_if_no_links <- function() {
+  folder <- withr::local_tempdir()
+  file.create(file.path(folder, "a"))
+  made <- suppressWarnings(file.symlink(file.path(folder, "a"), file.path(folder, "b")))
+  if (!isTRUE(made)) testthat::skip("This file system cannot make a link")
+}
+
+test_that("lib_exists() notes a member that is a link at the place of the link", {
+  skip_if_no_links()
+  folder <- normalizePath(withr::local_tempdir(), winslash = "/")
+  input <- file.path(folder, "input")
+  elsewhere <- file.path(folder, "elsewhere")
+  dir.create(input)
+  dir.create(elsewhere)
+  saveRDS(data.frame(x = 1), file.path(elsewhere, "master.rds"))
+  file.symlink(file.path(elsewhere, "master.rds"), file.path(input, "a.rds"))
+  noted <- local({
+    .sas2r_registry <- list(raw = list(path = input, engine = "rds", write = "rds"))
+    lib_exists("raw", "a")
+    .sas2r_presence_tested
+  })
+  # The answer rests on the name in the folder, whatever it points to.
+  expect_identical(noted, paste("found", "a", file.path(input, "a.rds"), sep = "\t"))
+})
+
 test_that("a run that read an outside file it did not track is left for review", {
   skip_if_not_installed("dplyr")
   # The member name is put together while the program runs, so the source
@@ -654,6 +679,288 @@ test_that("a test for a member the run wrote itself or in WORK needs no review",
   expect_identical(presence_flag(tr), 1)
 })
 
+# A member can be a link to a file that is tracked elsewhere. The name in the
+# folder is then a fact of its own: the link can appear, go or point to
+# another file while the file it pointed to stays as it was.
+linked_member_study <- function(sas, env = parent.frame()) {
+  study <- source_bound_study(sas, env = env)
+  shared <- file.path(study$root, "shared")
+  dir.create(shared)
+  saveRDS(data.frame(y = 4:6), file.path(shared, "master.rds"))
+  saveRDS(data.frame(y = 7:9), file.path(shared, "other.rds"))
+  study$lookup <- file.path(study$input, "lookup.rds")
+  study$link <- function(to = "master") {
+    unlink(study$lookup)
+    stopifnot(file.symlink(file.path(shared, paste0(to, ".rds")), study$lookup))
+  }
+  study$config <- list(outputs = list(datasets = "work.out"), libraries = list(shared = shared))
+  study
+}
+run_linked_member <- function(study, code, reads = "raw.src", before_review = NULL) {
+  suppressMessages(sas_translate(study$program, config = study$config, out_dir = study$out_dir,
+    llm = scripted_translator(study, code, reads = reads, before_review = before_review)$llm,
+    execute = TRUE, max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
+}
+
+test_that("a member that is a link is tracked at its own place", {
+  skip_if_no_links()
+  study <- linked_member_study(presence_tested$single_quoted)
+  project <- sas_project(dirname(study$program), config = study$config)
+  absent <- input_hash_manifest(project)
+  expect_setequal(names(absent), c("shared/master.rds", "shared/other.rds", "libname:raw/src.rds"))
+
+  study$link("master")
+  linked <- input_hash_manifest(project)
+  expect_setequal(names(linked), c(names(absent), "libname:raw/lookup.rds"))
+  # The entry stands for the file the link points to.
+  expect_identical(linked[["libname:raw/lookup.rds"]], linked[["shared/master.rds"]])
+  by_time <- input_hash_manifest(project, metadata_only = TRUE)
+  expect_setequal(names(by_time), names(linked))
+  expect_identical(by_time[["libname:raw/lookup.rds"]], by_time[["shared/master.rds"]])
+
+  study$link("other")
+  moved <- input_hash_manifest(project)
+  expect_identical(moved[["libname:raw/lookup.rds"]], moved[["shared/other.rds"]])
+  expect_false(identical(moved[["libname:raw/lookup.rds"]], linked[["libname:raw/lookup.rds"]]))
+
+  unlink(study$lookup)
+  expect_identical(input_hash_manifest(project), absent)
+
+  # A link to nothing is still a name in the folder, which a test for the
+  # member finds. It has no content to track.
+  stopifnot(file.symlink(file.path(study$root, "none.rds"), study$lookup))
+  scan <- input_manifest_scan(project)
+  expect_setequal(names(scan$manifest), c(names(absent), "libname:raw/lookup.rds"))
+  expect_false(scan$manifest[["libname:raw/lookup.rds"]] %in% unlist(linked))
+  expect_false(study$lookup %in% scan$files)
+})
+
+test_that("a file that a link and a library both hold is hashed once", {
+  skip_if_no_links()
+  study <- linked_member_study(presence_tested$single_quoted)
+  study$link("master")
+  project <- sas_project(dirname(study$program), config = study$config)
+  hashed <- character()
+  hash <- cli::hash_file_sha256
+  local_mocked_bindings(hash_file_sha256 = function(paths) {
+    hashed <<- c(hashed, basename(paths))
+    hash(paths)
+  }, .package = "cli")
+  expect_length(input_hash_manifest(project), 4L)
+  expect_identical(sort(hashed), c("master.rds", "other.rds", "src.rds"))
+})
+
+test_that("a link in a configured library to a generated file or to nothing is tracked as being there", {
+  skip_if_no_links()
+  root <- normalizePath(withr::local_tempdir(), winslash = "/")
+  raw <- file.path(root, "raw")
+  saved <- file.path(root, "runs", "previous", "outputs")
+  dir.create(raw)
+  dir.create(saved, recursive = TRUE)
+  saveRDS(data.frame(x = 1:3), file.path(raw, "src.rds"))
+  saveRDS(data.frame(y = 1), file.path(saved, "made.rds"))
+  program <- file.path(root, "study", "program.sas")
+  dir.create(dirname(program))
+  writeLines("data work.out; set raw.src; run;", program)
+  project <- sas_project(dirname(program), config = list(libraries = list(raw = raw)))
+  project$input_manifest_exclude <- file.path(root, "runs")
+  expect_named(input_hash_manifest(project), "raw/src.rds")
+
+  link <- file.path(raw, "lookup.rds")
+  for (target in c(generated = file.path(saved, "made.rds"), nothing = file.path(root, "none.rds"))) {
+    stopifnot(file.symlink(target, link))
+    scan <- input_manifest_scan(project)
+    expect_named(scan$manifest, c("raw/lookup.rds", "raw/src.rds"), info = target)
+    # Its content is not tracked, so a read of it is still a read of an
+    # untracked file, and a change to a generated file changes nothing here.
+    expect_false(link %in% scan$files, info = target)
+    if (file.exists(target)) {
+      saveRDS(data.frame(y = 2:9), target)
+      expect_identical(input_hash_manifest(project), scan$manifest, info = target)
+    }
+    unlink(link)
+    expect_named(input_hash_manifest(project), "raw/src.rds", info = target)
+  }
+})
+
+test_that("a folder in a configured library that is a link into the generated output stays left out", {
+  skip_if_no_links()
+  root <- normalizePath(withr::local_tempdir(), winslash = "/")
+  raw <- file.path(root, "raw")
+  saved <- file.path(root, "runs", "previous")
+  dir.create(raw)
+  dir.create(saved, recursive = TRUE)
+  saveRDS(data.frame(x = 1:3), file.path(raw, "src.rds"))
+  saveRDS(data.frame(y = 1), file.path(saved, "made.rds"))
+  stopifnot(file.symlink(file.path(root, "runs"), file.path(raw, "latest")))
+  program <- file.path(root, "study", "program.sas")
+  dir.create(dirname(program))
+  writeLines("data work.out; set raw.src; run;", program)
+  project <- sas_project(dirname(program), config = list(libraries = list(raw = raw)))
+  project$input_manifest_exclude <- file.path(root, "runs")
+  expect_named(input_hash_manifest(project), "raw/src.rds")
+  # What a run writes there while it runs is no change to its inputs.
+  saveRDS(data.frame(y = 2), file.path(saved, "more.rds"))
+  expect_named(input_hash_manifest(project), "raw/src.rds")
+})
+
+test_that("the advice for an untracked link to a generated file is a separate output directory", {
+  skip_if_no_links()
+  root <- normalizePath(withr::local_tempdir(), winslash = "/")
+  raw <- file.path(root, "raw")
+  runs <- file.path(root, "runs")
+  dir.create(raw)
+  dir.create(runs)
+  saveRDS(data.frame(y = 1), file.path(runs, "made.rds"))
+  saveRDS(data.frame(y = 1), file.path(root, "plain.rds"))
+  stopifnot(file.symlink(file.path(runs, "made.rds"), file.path(raw, "lookup.rds")),
+            file.symlink(file.path(root, "plain.rds"), file.path(raw, "other.rds")))
+  # The name stands in an input folder, but what it points to is generated.
+  expect_match(untracked_input_note(file.path(raw, "lookup.rds"), runs),
+               "separate output directory", fixed = TRUE)
+  expect_no_match(untracked_input_note(file.path(raw, "other.rds"), runs),
+                  "separate output directory", fixed = TRUE)
+})
+
+test_that("a member that is a link blocks the run when the link appears, goes or moves", {
+  skip_if_not_installed("dplyr")
+  skip_if_no_links()
+  cases <- list(
+    stays = list(linked = TRUE),
+    appears = list(linked = FALSE, change = function(study) study$link()),
+    goes = list(linked = TRUE, change = function(study) unlink(study$lookup)),
+    moves = list(linked = TRUE, change = function(study) study$link("other")))
+  for (case in names(cases)) {
+    this <- cases[[case]]
+    study <- linked_member_study(presence_tested$single_quoted)
+    if (this$linked) study$link()
+    tr <- run_linked_member(study, presence_flag_code,
+      before_review = if (!is.null(this$change)) function() this$change(study))
+    record <- first_bundle_record(tr)
+    if (is.null(this$change)) {
+      expect_identical(tr$status, "migration_ready", info = case)
+      expect_identical(presence_flag(tr), 1, info = case)
+      expect_length(record$untracked_inputs, 0L)
+    } else {
+      expect_identical(tr$status, "blocked", info = case)
+      expect_match(record$condition$message, "input files changed", fixed = TRUE, info = case)
+    }
+    # The files in the configured library are as they were throughout.
+    expect_identical(readRDS(file.path(study$root, "shared", "master.rds"))$y, 4:6, info = case)
+  }
+})
+
+test_that("a test under a name built at run time for a member that is a link is left for review", {
+  skip_if_not_installed("dplyr")
+  skip_if_no_links()
+  cases <- list(
+    stays = list(linked = TRUE, flag = 1, where = "lookup.rds"),
+    appears = list(linked = FALSE, change = function(study) study$link(), flag = 1,
+                   where = "lookup.rds"),
+    goes = list(linked = TRUE, change = function(study) unlink(study$lookup), flag = 0,
+                where = "lookup"))
+  for (case in names(cases)) {
+    this <- cases[[case]]
+    study <- linked_member_study(built_presence$sas)
+    if (this$linked) study$link()
+    tr <- run_linked_member(study, built_presence$tested,
+      before_review = if (!is.null(this$change)) function() this$change(study))
+    expect_identical(tr$status, "needs_review", info = case)
+    expect_match(tr$status_reason, "untracked_input", fixed = TRUE, info = case)
+    # The place of the name in the library, not the file the link points to.
+    expect_identical(unlist(first_bundle_record(tr)$untracked_inputs),
+                     file.path(study$input, this$where), info = case)
+    expect_identical(presence_flag(tr), this$flag, info = case)
+  }
+})
+
+test_that("a member that is a link and is read is tracked as the link points", {
+  skip_if_not_installed("dplyr")
+  skip_if_no_links()
+  code <- c("m <- 'lookup'", "lib_write(lib_read('raw', m), 'work', 'out')")
+  rows <- function(tr) readRDS(file.path(tr$outputs_dir, "datasets", "work", "out.rds"))$y
+
+  named <- "data work.out; set raw.lookup; run;"
+  study <- linked_member_study(named)
+  study$link()
+  unchanged <- run_linked_member(study, code, reads = "raw.lookup")
+  expect_identical(unchanged$status, "migration_ready")
+  expect_length(first_bundle_record(unchanged)$untracked_inputs, 0L)
+  expect_identical(rows(unchanged), 4:6)
+
+  # The link is pointed at another tracked file: no file changes, the input does.
+  study <- linked_member_study(named)
+  study$link()
+  moved <- run_linked_member(study, code, reads = "raw.lookup",
+                             before_review = function() study$link("other"))
+  expect_identical(moved$status, "blocked")
+  expect_match(first_bundle_record(moved)$condition$message, "input files changed", fixed = TRUE)
+
+  # Under a name built at run time nothing tracks the place of the link.
+  study <- linked_member_study(c("%let m = lookup;", "data work.out; set raw.&m; run;"))
+  study$link()
+  built <- run_linked_member(study, code, reads = character())
+  expect_identical(built$status, "needs_review")
+  expect_identical(unlist(first_bundle_record(built)$untracked_inputs), study$lookup)
+  expect_identical(rows(built), 4:6)
+})
+
+test_that("resume does not reuse saved work after a member that is a link appeared or went", {
+  skip_if_not_installed("dplyr")
+  skip_if_no_links()
+  study <- linked_member_study(presence_tested$upper_case_double_quoted)
+  model <- scripted_translator(study, presence_flag_code, reads = "raw.src")
+  migrate <- function(resume) {
+    model$seen$asked <- character()
+    suppressMessages(sas_translate(study$program, config = study$config, out_dir = study$out_dir,
+      llm = model$llm, resume = resume, execute = TRUE, max_program_repair_rounds = 0L,
+      max_bundle_repair_rounds = 0L))
+  }
+  first <- migrate(resume = FALSE)
+  expect_identical(first$status, "migration_ready")
+  expect_identical(presence_flag(first), 0)
+
+  unchanged <- migrate(resume = TRUE)
+  expect_null(unchanged$diagnostics$resume_invalidated)
+  expect_length(model$seen$asked, 0L)
+
+  for (step in c("appears", "goes")) {
+    if (step == "appears") study$link() else unlink(study$lookup)
+    changed <- migrate(resume = TRUE)
+    expect_false(is.null(changed$diagnostics$resume_invalidated), info = step)
+    expect_identical(model$seen$asked, c("program_translation_v1", "program_review_v1"), info = step)
+    expect_identical(presence_flag(changed), as.numeric(step == "appears"), info = step)
+  }
+})
+
+test_that("a listing of a configured library notices a link to a generated file that appears or goes", {
+  skip_if_not_installed("dplyr")
+  skip_if_no_links()
+  cases <- list(stays = list(linked = TRUE), appears = list(linked = FALSE),
+                goes = list(linked = TRUE))
+  for (case in names(cases)) {
+    study <- source_bound_study(built_presence$sas)
+    # A file an earlier run left in the output folder, and a link to it.
+    saved <- file.path(study$out_dir, "previous", "made.rds")
+    dir.create(dirname(saved), recursive = TRUE)
+    saveRDS(data.frame(y = 1), saved)
+    link <- file.path(study$input, "lookup.rds")
+    if (cases[[case]]$linked) stopifnot(file.symlink(saved, link))
+    tr <- run_built_presence(study, built_presence$listed, configured = TRUE,
+      before_review = switch(case, appears = function() stopifnot(file.symlink(saved, link)),
+                             goes = function() unlink(link)))
+    if (case == "stays") {
+      expect_identical(tr$status, "migration_ready", info = case)
+      expect_identical(presence_flag(tr), 2L, info = case)
+      expect_length(first_bundle_record(tr)$untracked_inputs, 0L)
+    } else {
+      expect_identical(tr$status, "blocked", info = case)
+      expect_match(first_bundle_record(tr)$condition$message, "input files changed",
+                   fixed = TRUE, info = case)
+    }
+  }
+})
+
 test_that("a libref bound to two folders tracks the member read from each", {
   study <- source_bound_study("data work.a; set raw.src; run;")
   second <- file.path(study$root, "raw2")
@@ -984,6 +1291,27 @@ test_that("a named member is looked up only in a folder that holds a file of its
     "libname:raw/c1.rds"))
   # Six names and three folders make eighteen pairs; seven of them have a file.
   expect_identical(looked_up, 7L)
+})
+
+test_that("a folder of a libref that no name refers to is not listed for named members", {
+  study <- source_bound_study(c("%let ds = raw.src;", "data work.out; set &ds; run;"))
+  others <- file.path(study$root, c("other1", "other2"))
+  for (folder in others) {
+    dir.create(folder)
+    saveRDS(data.frame(x = 1), file.path(folder, "src.rds"))
+  }
+  cat(sprintf("libname %s '%s';\n", basename(others), others), file = study$program, sep = "",
+      append = TRUE)
+  project <- sas_project(dirname(study$program))
+  listed <- character()
+  list_files <- base::list.files
+  local_mocked_bindings(list.files = function(path = ".", ...) {
+    listed <<- c(listed, normalizePath(path, winslash = "/", mustWork = FALSE))
+    list_files(path, ...)
+  }, .package = "base")
+  expect_named(input_hash_manifest(project), "libname:raw/src.rds")
+  expect_identical(sum(listed == study$input), 1L)
+  expect_false(any(listed %in% others))
 })
 
 test_that("a study bound only by configuration pays no member lookup for its manifest", {

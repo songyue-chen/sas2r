@@ -492,7 +492,8 @@ lib_exists <- function(libref, member) {
   found <- sas2r_lib_member_file(reg, member)
   # A run collects what its programs tested for. The answer rests on the file
   # found and on each folder searched before it that did not hold the member;
-  # no file is read, so lib_read() notes nothing of this.
+  # no file is read, so lib_read() notes nothing of this. A file found is
+  # noted where its name stands: a link is there whatever it points to.
   canonical <- function(path) normalizePath(path, winslash = "/", mustWork = FALSE)
   dirs <- unique(c(if (!is.null(reg$write_path)) reg$write_path else reg$path,
                    if (!is.null(reg$read_path)) reg$read_path else reg$path))
@@ -502,7 +503,8 @@ lib_exists <- function(libref, member) {
   env <- sas2r_registry_env()
   assign(".sas2r_presence_tested", union(
     get0(".sas2r_presence_tested", envir = env, inherits = FALSE),
-    c(if (!is.null(found)) paste("found", member, canonical(found$path), sep = "\t"),
+    c(if (!is.null(found)) paste("found", member,
+        paste0(canonical(dirname(found$path)), "/", basename(found$path)), sep = "\t"),
       if (length(dirs)) paste("absent", member, dirs, sep = "\t"))), envir = env)
   !is.null(found)
 }
