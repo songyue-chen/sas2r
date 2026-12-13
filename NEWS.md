@@ -38,11 +38,17 @@
   programs read a file that was not tracked for changes. This happens when a
   library is bound only by a `LIBNAME` statement in the SAS source and the
   member name is put together while the program runs, for example from macro
-  variables. Binding the library in the configuration tracks every file in
-  it. A file in the output directory that the run did not write itself, such
-  as a dataset an earlier run saved there, counts as well, and the report then
-  asks for a separate output directory. Before, such a run could be reported
-  as `migration_ready`.
+  variables. The same holds when the programs only test whether such a
+  member is there, with `lib_exists()`, or list the members of the library,
+  with `lib_members()`: no file is read, but the result rests on files that
+  were not tracked. The report names the file, the place where a member was
+  looked for and not found, or the folder that was listed. A test for a
+  member the run wrote itself, or in `WORK`, needs no review. Binding the
+  library in the configuration tracks every file in it. A file in the output
+  directory that the run did not write itself, such as a dataset an earlier
+  run saved there, counts as well, and the report then asks for a separate
+  output directory. Before, such a run could be reported as
+  `migration_ready`.
 
 - Report in `sas_preflight()` the input file the generated R reads. When a
   library folder holds one member in several formats, the configured engine's

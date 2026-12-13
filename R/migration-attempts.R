@@ -212,22 +212,37 @@ source_bound_input_files <- function(project, effective, lib_roots, hashed = cha
   outside <- !is.na(bindings$selected_path) & !folder %in% roots
   if (!any(outside)) return(none)
   found <- none
+  # The members looked for, found or not: a member that is not there now is
+  # in the manifest as soon as it is. `read` holds the folder and the member
+  # of each read the scan sees, `named` the names it takes from elsewhere.
+  watched <- list(read = character())
   rows <- lineage$role == "reads" & lineage$binding_id %in% bindings$binding_id[outside]
   if (any(rows)) {
     inputs <- tryCatch(preflight_inputs(project, effective, rows = rows), error = function(e) NULL)
+    looked <- inputs[inputs$status %in% c("available", "missing", "created_if_missing") &
+                       !is.na(inputs$library_path), , drop = FALSE]
+    if (length(looked$library_path)) watched$read <- paste(
+      normalizePath(looked$library_path, winslash = "/", mustWork = FALSE),
+      tolower(sub("^[^.]+[.]", "", looked$dataset)), sep = "\r")
     inputs <- inputs[inputs$status == "available" & !is.na(inputs$path), , drop = FALSE]
     if (length(inputs$path)) found <- data.frame(
       key = paste0("libname:", tolower(sub("[.].*$", "", inputs$dataset)), "/", basename(inputs$path)),
       path = normalizePath(inputs$path, winslash = "/", mustWork = FALSE), stringsAsFactors = FALSE)
   }
-  found <- rbind(found, source_named_input_files(project, effective, outside, folder))
+  named <- source_named_input_files(project, effective, outside, folder)
+  watched <- c(watched, attr(named, "watched"))
+  finish <- function(files) {
+    attr(files, "watched") <- watched
+    files
+  }
+  found <- rbind(found, named)
   found <- found[!duplicated(found$path) & !found$path %in% hashed, , drop = FALSE]
-  if (!nrow(found)) return(none)
+  if (!nrow(found)) return(finish(none))
   found <- found[order(found$key, found$path, method = "radix"), , drop = FALSE]
   repeated <- stats::ave(seq_len(nrow(found)), found$key, FUN = seq_along)
   found$key[repeated > 1L] <- paste0(found$key[repeated > 1L], " #", repeated[repeated > 1L])
   rownames(found) <- NULL
-  found
+  finish(found)
 }
 
 # A program can name an input where the scan reads no dataset: as an argument
@@ -273,6 +288,12 @@ source_named_input_files <- function(project, effective, outside, folder) {
   }
   named <- setdiff(unique(as.character(unlist(names_at))), known)
   if (!length(named)) return(none)
+  # The names and the folders they are looked up in go back with the files:
+  # a named member is looked for in each of them, with a file there or not.
+  finish <- function(files) {
+    attr(files, "watched") <- list(named = named, libref = libref[rows], folder = folder[rows])
+    files
+  }
   listings <- new.env(parent = emptyenv())
   list_once <- function(path) {
     if (is.null(listings[[path]])) {
@@ -294,7 +315,7 @@ source_named_input_files <- function(project, effective, outside, folder) {
     data.frame(name = held, row = rep(j, length(held)))
   }))
   pairs <- pairs[order(pairs$name, pairs$row), , drop = FALSE]
-  if (!nrow(pairs)) return(none)
+  if (!nrow(pairs)) return(finish(none))
   engine <- vapply(rows, function(i) binding_read_engine(bindings[i, ], effective$seed), character(1))
   paths <- vapply(seq_len(nrow(pairs)), function(k) {
     j <- pairs$row[[k]]
@@ -302,10 +323,10 @@ source_named_input_files <- function(project, effective, outside, folder) {
       named_member[[pairs$name[[k]]]], list_files = list_once), error = function(e) NULL)
     hit$path %||% NA_character_
   }, character(1))
-  if (all(is.na(paths))) return(none)
-  data.frame(key = paste0("libname:", named_lib[pairs$name], "/", basename(paths)),
+  if (all(is.na(paths))) return(finish(none))
+  finish(data.frame(key = paste0("libname:", named_lib[pairs$name], "/", basename(paths)),
     path = normalizePath(paths, winslash = "/", mustWork = FALSE),
-    stringsAsFactors = FALSE)[!is.na(paths), , drop = FALSE]
+    stringsAsFactors = FALSE)[!is.na(paths), , drop = FALSE])
 }
 
 # The statements with the contents of their quoted strings blanked. A quoted
@@ -329,6 +350,9 @@ input_hash_manifest <- function(project, metadata_only = FALSE) {
 
 # The manifest and, beside it, the files it holds, each by the path it
 # resolves to. A run compares the files its programs read with these.
+# `covered` says what else a later scan would notice: every file below a
+# configured library (`roots`), outside the generated output (`excluded`),
+# and each member the source names in a library it binds (`watched`).
 input_manifest_scan <- function(project, metadata_only = FALSE) {
   if (is.null(project)) return(list(manifest = list(), files = character()))
 
@@ -422,7 +446,45 @@ input_manifest_scan <- function(project, metadata_only = FALSE) {
       tryCatch(as.character(cli::hash_file_sha256(members$path[i])), error = function(e) "")
   }
 
-  list(manifest = manifest, files = c(unlist(hashed, use.names = FALSE), members$path))
+  list(manifest = manifest, files = c(unlist(hashed, use.names = FALSE), members$path),
+       covered = list(roots = unlist(lib_roots, use.names = FALSE), excluded = excluded,
+                      watched = attr(members, "watched")))
+}
+
+# What a run tested for or listed, without reading it, where nothing would
+# notice a change. lib_exists() notes the file it found and each folder it
+# searched before that did not hold the member; lib_members() notes the
+# folders it listed. A file found is judged as a file read is. A member that
+# was not there is covered where its folder is listed in full, as every
+# folder of a configured library is apart from the hidden ones, or where
+# the source names the member for that folder, so that the manifest takes
+# the file in once it is there. A listing rests on every member of its
+# folder, so only a folder listed in full covers it. The place is given as
+# the file, as the member's place in its folder, or as the folder.
+untracked_presence_tests <- function(tested, scan, attempt_dir) {
+  tested <- unique(as.character(unlist(tested, use.names = FALSE)))
+  if (!length(tested)) return(character())
+  parts <- strsplit(tested, "\t", fixed = TRUE)
+  kind <- vapply(parts, `[[`, character(1), 1L)
+  member <- tolower(vapply(parts, `[[`, character(1), 2L))
+  at <- normalizePath(vapply(parts, function(part) paste(part[-(1:2)], collapse = "\t"), character(1)),
+                      winslash = "/", mustWork = FALSE)
+  below <- function(paths, folders) vapply(paths, function(path) {
+    any(path == folders | startsWith(path, paste0(folders, "/")))
+  }, logical(1), USE.NAMES = FALSE)
+  own <- below(at, normalizePath(attempt_dir, winslash = "/", mustWork = FALSE))
+  covered <- scan$covered
+  listed_in_full <- !below(at, covered$excluded) & vapply(at, function(folder) {
+    inside <- covered$roots[folder == covered$roots | startsWith(folder, paste0(covered$roots, "/"))]
+    length(inside) > 0L && any(!grepl("(^|/)[.]", substring(folder, nchar(inside) + 2L)))
+  }, logical(1), USE.NAMES = FALSE)
+  watched <- covered$watched
+  named_here <- vapply(seq_along(at), function(i) {
+    any(paste0(watched$libref[watched$folder == at[[i]]], ".", member[[i]]) %in% watched$named)
+  }, logical(1))
+  noticed <- ifelse(kind == "found", at %in% scan$files,
+    listed_in_full | (kind == "absent" & (paste(at, member, sep = "\r") %in% watched$read | named_here)))
+  unique(ifelse(kind == "absent", paste0(at, "/", member), at)[!own & !noticed])
 }
 
 # The files a run read that it did not write itself and that the input
@@ -450,8 +512,8 @@ untracked_input_note <- function(untracked, output_root) {
   root <- normalizePath(output_root %||% "", winslash = "/", mustWork = FALSE)
   inside <- nzchar(root) & startsWith(untracked, paste0(root, "/"))
   paste0("untracked_input: ", paste(untracked, collapse = ", "),
-    ". The programs read this input, and it was not tracked for changes, so a change to it ",
-    "during the run would not have been noticed. ",
+    ". The programs read this input, tested whether it is there or listed its folder, and it ",
+    "was not tracked for changes, so a change to it during the run would not have been noticed. ",
     if (any(inside)) paste0("No file inside the output directory is tracked",
       if (!all(inside)) paste0(" (", paste(untracked[inside], collapse = ", "), ")"),
       ": choose a separate output directory, then bind the library of the input in the ",

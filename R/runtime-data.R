@@ -354,7 +354,23 @@ lib_exists <- function(libref, member) {
       is.na(member) || !nzchar(member)) {
     stop('Use lib_exists("lib", "member") with two separate strings.', call. = FALSE)
   }
-  !is.null(sas2r_lib_member_file(sas2r_lib_entry(libref), member))
+  reg <- sas2r_lib_entry(libref)
+  found <- sas2r_lib_member_file(reg, member)
+  # A run collects what its programs tested for. The answer rests on the file
+  # found and on each folder searched before it that did not hold the member;
+  # no file is read, so lib_read() notes nothing of this.
+  canonical <- function(path) normalizePath(path, winslash = "/", mustWork = FALSE)
+  dirs <- unique(c(if (!is.null(reg$write_path)) reg$write_path else reg$path,
+                   if (!is.null(reg$read_path)) reg$read_path else reg$path))
+  dirs <- canonical(dirs[!is.na(dirs) & nzchar(dirs)])
+  if (!is.null(found))
+    dirs <- dirs[seq_len(match(canonical(dirname(found$path)), dirs, nomatch = length(dirs) + 1L) - 1L)]
+  env <- sas2r_registry_env()
+  assign(".sas2r_presence_tested", union(
+    get0(".sas2r_presence_tested", envir = env, inherits = FALSE),
+    c(if (!is.null(found)) paste("found", member, canonical(found$path), sep = "\t"),
+      if (length(dirs)) paste("absent", member, dirs, sep = "\t"))), envir = env)
+  !is.null(found)
 }
 
 #' List ordinary dataset members in a configured library
@@ -406,6 +422,13 @@ lib_members <- function(libref) {
     files <- list.files(dir, pattern = "\\.(rds|sas7bdat|xpt)$", full.names = TRUE, ignore.case = TRUE)
     names <- c(names, sub("\\.[^.]+$", "", basename(files[!dir.exists(files)])))
   }
+  # A run collects the folders its programs listed: the answer rests on every
+  # member file in them, and no file is read.
+  env <- sas2r_registry_env()
+  assign(".sas2r_presence_tested", union(
+    get0(".sas2r_presence_tested", envir = env, inherits = FALSE),
+    paste("listed", "", normalizePath(dirs, winslash = "/", mustWork = FALSE), sep = "\t")),
+    envir = env)
   names <- sort(unique(names[grepl("^[A-Za-z_][A-Za-z0-9_]*$", names)]), method = "radix")
   names[vapply(names, function(member) !is.null(sas2r_lib_member_file(reg, member)), logical(1))]
 }

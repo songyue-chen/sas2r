@@ -1038,7 +1038,8 @@ run_bundle_attempt <- function(
     }
     list(success = TRUE, executed = executed, population_checks = population_checks,
       log_notes = log_notes, output_dirs = output_dirs,
-      files_read = get0(".sas2r_files_read", envir = execution_env, inherits = FALSE))
+      files_read = get0(".sas2r_files_read", envir = execution_env, inherits = FALSE),
+      presence_tested = get0(".sas2r_presence_tested", envir = execution_env, inherits = FALSE))
   }
 
   startup_file <- tempfile("sas2r-empty-startup-")
@@ -1072,9 +1073,11 @@ run_bundle_attempt <- function(
   after_hashes <- after$manifest
   input_changed <- !identical(before_hashes, after_hashes)
   # The programs may have read an outside file under a name the source builds
-  # while it runs, which no scan of the source can know beforehand.
-  untracked <- if (passed) untracked_input_reads(res$files_read, after$files,
-    attempt$attempt_dir) else character()
+  # while it runs, which no scan of the source can know beforehand. They may
+  # also have tested for such a member or listed its library without reading.
+  untracked <- if (passed) unique(c(
+    untracked_input_reads(res$files_read, after$files, attempt$attempt_dir),
+    untracked_presence_tests(res$presence_tested, after, attempt$attempt_dir))) else character()
   if (input_changed) {
     # Preserve an existing runtime diagnosis (for example a removed input).
     # Integrity evidence is additional context, never a replacement for it.

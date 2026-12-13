@@ -246,6 +246,34 @@ test_that("lib_read() notes each file it reads where a run can collect it", {
   expect_identical(normalizePath(read, winslash = "/"), file.path(folder, c("a.rds", "b.rds")))
 })
 
+test_that("lib_exists() and lib_members() note what they tested where a run can collect it", {
+  folder <- normalizePath(withr::local_tempdir(), winslash = "/")
+  written <- file.path(folder, "written")
+  input <- file.path(folder, "input")
+  dir.create(written)
+  dir.create(input)
+  saveRDS(data.frame(x = 1), file.path(input, "a.rds"))
+  saveRDS(data.frame(x = 2), file.path(written, "b.rds"))
+  noted <- local({
+    .sas2r_registry <- list(raw = list(read_path = input, write_path = written, engine = "rds",
+                                       write = "rds"))
+    lib_exists("raw", "a")
+    lib_exists("raw", "b")
+    lib_exists("raw", "absent")
+    lib_exists("raw", "a")
+    lib_members("raw")
+    .sas2r_presence_tested
+  })
+  note <- function(kind, member, at) paste(kind, member, at, sep = "\t")
+  expect_setequal(noted, c(
+    # Found in the input folder, after the write folder had none.
+    note("found", "a", file.path(input, "a.rds")), note("absent", "a", written),
+    # Found in the write folder: the input folder was not searched.
+    note("found", "b", file.path(written, "b.rds")),
+    note("absent", "absent", c(written, input)),
+    note("listed", "", c(written, input))))
+})
+
 test_that("a run that read an outside file it did not track is left for review", {
   skip_if_not_installed("dplyr")
   # The member name is put together while the program runs, so the source
@@ -538,6 +566,92 @@ test_that("resume does not reuse saved work after a member the source tests for 
     expect_identical(model$seen$asked, c("program_translation_v1", "program_review_v1"), info = step)
     expect_identical(presence_flag(changed), as.numeric(step == "appears"), info = step)
   }
+})
+
+# A name put together while the program runs leaves no name in the source.
+# A test that the member is there reads no file, and neither does a listing
+# of the library, so the run notes what it tested and listed.
+built_presence <- list(
+  sas = c("%let m = lookup;", 'data work.out; set raw.src; has_lookup = exist("raw.&m"); run;'),
+  tested = c("m <- 'lookup'", "out <- lib_read('raw', 'src')",
+             "out$has_lookup <- as.numeric(lib_exists('raw', m))", "lib_write(out, 'work', 'out')"),
+  listed = c("out <- lib_read('raw', 'src')", "out$has_lookup <- length(lib_members('raw'))",
+             "lib_write(out, 'work', 'out')"))
+run_built_presence <- function(study, code, before_review = NULL, configured = FALSE) {
+  if (configured) writeLines(built_presence$sas, study$program)
+  suppressMessages(sas_translate(study$program,
+    config = c(list(outputs = list(datasets = "work.out")),
+               if (configured) list(libraries = list(raw = list(path = study$input, engine = "rds")))),
+    out_dir = study$out_dir,
+    llm = scripted_translator(study, code, reads = "raw.src", before_review = before_review,
+                              libname = !configured)$llm,
+    execute = TRUE, max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
+}
+
+test_that("a test for a member under a name built at run time is left for review", {
+  skip_if_not_installed("dplyr")
+  cases <- list(
+    stays_present = list(files = with_lookup, flag = 1, where = "lookup.rds"),
+    stays_absent = list(files = with_lookup["src"], flag = 0, where = "lookup"),
+    goes = list(files = with_lookup, change = function(lookup) file.remove(lookup), flag = 0,
+                where = "lookup"),
+    appears = list(files = with_lookup["src"], flag = 1, where = "lookup.rds",
+                   change = function(lookup) saveRDS(data.frame(x = 1:3), lookup)))
+  for (case in names(cases)) {
+    this <- cases[[case]]
+    study <- source_bound_study(built_presence$sas, files = this$files)
+    lookup <- file.path(study$input, "lookup.rds")
+    tr <- run_built_presence(study, built_presence$tested,
+      before_review = if (!is.null(this$change)) function() this$change(lookup))
+    expect_identical(tr$status, "needs_review", info = case)
+    expect_match(tr$status_reason, "untracked_input", fixed = TRUE, info = case)
+    # The file where there is one, the place it would be where there is none.
+    expect_identical(unlist(first_bundle_record(tr)$untracked_inputs),
+                     file.path(study$input, this$where), info = case)
+    expect_identical(presence_flag(tr), this$flag, info = case)
+  }
+})
+
+test_that("a listing of a library that only a LIBNAME statement binds is left for review", {
+  skip_if_not_installed("dplyr")
+  study <- source_bound_study(built_presence$sas, files = with_lookup)
+  tr <- run_built_presence(study, built_presence$listed)
+  expect_identical(tr$status, "needs_review")
+  expect_identical(unlist(first_bundle_record(tr)$untracked_inputs), study$input)
+  expect_identical(presence_flag(tr), 2L)
+})
+
+test_that("a test or a listing in a configured library needs no review", {
+  skip_if_not_installed("dplyr")
+  for (code in c("tested", "listed")) for (files in list(with_lookup, with_lookup["src"])) {
+    info <- paste(code, length(files))
+    study <- source_bound_study(built_presence$sas, files = files)
+    tr <- run_built_presence(study, built_presence[[code]], configured = TRUE)
+    expect_identical(tr$status, "migration_ready", info = info)
+    expect_length(first_bundle_record(tr)$untracked_inputs, 0L)
+  }
+  # Every file of the library is tracked, so a member that appears blocks the run.
+  study <- source_bound_study(built_presence$sas)
+  tr <- run_built_presence(study, built_presence$tested, configured = TRUE,
+    before_review = function() saveRDS(data.frame(x = 1:3), file.path(study$input, "lookup.rds")))
+  expect_identical(tr$status, "blocked")
+})
+
+test_that("a test for a member the run wrote itself or in WORK needs no review", {
+  skip_if_not_installed("dplyr")
+  study <- source_bound_study(c("data raw.made; set raw.src; run;", "%let m = made;",
+    'data work.out; set raw.src; has_lookup = exist("raw.&m") + exist("work.&m"); run;'))
+  tr <- suppressMessages(sas_translate(study$program,
+    config = list(outputs = list(datasets = "work.out")), out_dir = study$out_dir,
+    llm = scripted_translator(study, c("m <- 'made'", "out <- lib_read('raw', 'src')",
+        "lib_write(out, 'raw', 'made')",
+        "out$has_lookup <- as.numeric(lib_exists('raw', m)) + as.numeric(lib_exists('work', m))",
+        "lib_write(out, 'work', 'out')"),
+      reads = "raw.src", writes = c("raw.made", "work.out"))$llm,
+    execute = TRUE, max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
+  expect_identical(tr$status, "migration_ready")
+  expect_length(first_bundle_record(tr)$untracked_inputs, 0L)
+  expect_identical(presence_flag(tr), 1)
 })
 
 test_that("a libref bound to two folders tracks the member read from each", {
