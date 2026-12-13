@@ -281,30 +281,43 @@ source_named_input_files <- function(project, effective, outside, folder) {
     }
     listings[[path]]
   }
+  # A folder can hold a member only where one of its files has the member's
+  # name before the extension. One libref bound to many folders would
+  # otherwise cost a lookup for every pair of a name and a folder, and almost
+  # all of those find nothing. Which file stands for a member stays with the
+  # lookup itself.
+  named_lib <- sub("[.].*$", "", named)
+  named_member <- sub("^[^.]+[.]", "", named)
+  pairs <- do.call(rbind, lapply(seq_along(rows), function(j) {
+    stems <- tolower(sub("[.][^.]*$", "", basename(list_once(folder[rows[[j]]]))))
+    held <- which(named_lib == libref[rows[[j]]] & named_member %in% stems)
+    data.frame(name = held, row = rep(j, length(held)))
+  }))
+  pairs <- pairs[order(pairs$name, pairs$row), , drop = FALSE]
+  if (!nrow(pairs)) return(none)
   engine <- vapply(rows, function(i) binding_read_engine(bindings[i, ], effective$seed), character(1))
-  found <- lapply(named, function(dataset) {
-    here <- which(libref[rows] == sub("[.].*$", "", dataset))
-    paths <- unlist(lapply(here, function(j) {
-      hit <- tryCatch(sas2r_lib_member_file(list(read_path = folder[rows[[j]]], engine = engine[[j]]),
-        sub("^[^.]+[.]", "", dataset), list_files = list_once), error = function(e) NULL)
-      hit$path
-    }), use.names = FALSE)
-    if (!length(paths)) return(NULL)
-    data.frame(key = paste0("libname:", sub("[.].*$", "", dataset), "/", basename(paths)),
-      path = normalizePath(paths, winslash = "/", mustWork = FALSE), stringsAsFactors = FALSE)
-  })
-  found <- found[!vapply(found, is.null, logical(1))]
-  if (length(found)) do.call(rbind, found) else none
+  paths <- vapply(seq_len(nrow(pairs)), function(k) {
+    j <- pairs$row[[k]]
+    hit <- tryCatch(sas2r_lib_member_file(list(read_path = folder[rows[[j]]], engine = engine[[j]]),
+      named_member[[pairs$name[[k]]]], list_files = list_once), error = function(e) NULL)
+    hit$path %||% NA_character_
+  }, character(1))
+  if (all(is.na(paths))) return(none)
+  data.frame(key = paste0("libname:", named_lib[pairs$name], "/", basename(paths)),
+    path = normalizePath(paths, winslash = "/", mustWork = FALSE),
+    stringsAsFactors = FALSE)[!is.na(paths), , drop = FALSE]
 }
 
 # The statements with the contents of their quoted strings blanked. A quoted
 # string is data, so a name in it names no input. A statement is left as it
 # stands where SAS takes a string as a dataset name or as code: the dataset
-# of a hash object, OPEN(), CALL SYMPUT, CALL SYMPUTX and CALL EXECUTE. The
-# scan reads no dataset there, so the string is the only trace of the input.
+# of a hash object, OPEN(), EXIST(), CALL SYMPUT, CALL SYMPUTX and CALL
+# EXECUTE. The scan reads no dataset there, so the string is the only trace
+# of the input. For EXIST() the run leaves no trace either: a test that a
+# member is there reads no file, and a member that has gone has none to read.
 blank_data_strings <- function(text) {
   blanked <- vapply(text, mask_strings, "", USE.NAMES = FALSE)
-  taken <- grepl("(?i)\\b(?:dataset\\s*:|open\\s*\\(|call\\s+symputx?\\s*\\(|call\\s+execute\\s*\\()",
+  taken <- grepl("(?i)\\b(?:dataset\\s*:|(?:open|exist)\\s*\\(|call\\s+symputx?\\s*\\(|call\\s+execute\\s*\\()",
                  blanked, perl = TRUE)
   blanked[taken] <- text[taken]
   blanked

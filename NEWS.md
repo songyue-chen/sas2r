@@ -23,10 +23,13 @@
   of a macro call, the default of a macro parameter or the value of a macro
   variable. A name in a quoted string counts only where SAS takes the string
   as a dataset name or as code: the dataset of a hash object, `OPEN()`,
-  `CALL SYMPUT`, `CALL SYMPUTX` and `CALL EXECUTE`. The tracking covers a
-  folder whose name starts with a dot below a configured library, which the
-  listing of that library leaves out, and a folder that a link in a
-  configured library points into: the link covers the one file it points to.
+  `EXIST()`, `CALL SYMPUT`, `CALL SYMPUTX` and `CALL EXECUTE`. A member the
+  source names is tracked as it appears and as it goes, so a member that
+  `EXIST()` tests for blocks the run when it is created or removed during
+  the run. The tracking covers a folder whose name starts with a dot below a
+  configured library, which the listing of that library leaves out, and a
+  folder that a link in a configured library points into: the link covers
+  the one file it points to.
   An input file that the source names inside the output directory is
   refused with a request for a separate output directory, as a configured
   library there already was.

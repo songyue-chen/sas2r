@@ -445,6 +445,101 @@ test_that("a lookup that a hash object names in quotes is tracked through the ru
   expect_match(first_bundle_record(changed)$condition$message, "input files changed", fixed = TRUE)
 })
 
+# SAS takes a string as a dataset name where it tests that a member is there
+# as well. No row is read, so the run notes no file either, and a member that
+# has gone leaves nothing to note: the name in the source is the only trace.
+presence_tested <- list(
+  single_quoted = "data work.out; set raw.src; has_lookup = exist('raw.lookup'); run;",
+  upper_case_double_quoted = 'data work.out; set raw.src; has_lookup = EXIST("raw.lookup"); run;',
+  macro_function = c("%let has_lookup = %sysfunc(exist(raw.lookup));",
+                     "data work.out; set raw.src; has_lookup = &has_lookup; run;"))
+presence_flag_code <- c("out <- lib_read('raw', 'src')",
+  "out$has_lookup <- as.numeric(lib_exists('raw', 'lookup'))", "lib_write(out, 'work', 'out')")
+presence_flag <- function(tr) {
+  unique(readRDS(file.path(tr$outputs_dir, "datasets", "work", "out.rds"))$has_lookup)
+}
+
+test_that("a member the source tests for is tracked as it appears and as it goes", {
+  for (case in names(presence_tested)) {
+    study <- source_bound_study(presence_tested[[case]])
+    project <- sas_project(dirname(study$program))
+    absent <- input_hash_manifest(project)
+    expect_named(absent, "libname:raw/src.rds", info = case)
+
+    saveRDS(data.frame(x = 1:3), file.path(study$input, "lookup.rds"))
+    present <- input_hash_manifest(project)
+    expect_named(present, c("libname:raw/lookup.rds", "libname:raw/src.rds"), info = case)
+    expect_named(input_hash_manifest(project, metadata_only = TRUE), names(present), info = case)
+
+    file.remove(file.path(study$input, "lookup.rds"))
+    expect_identical(input_hash_manifest(project), absent, info = case)
+  }
+})
+
+test_that("a member the source tests for blocks the run when it appears or goes during the run", {
+  skip_if_not_installed("dplyr")
+  changes <- list(
+    stays_absent = list(files = with_lookup["src"]),
+    stays_present = list(files = with_lookup),
+    goes = list(files = with_lookup, change = function(lookup) file.remove(lookup)),
+    appears = list(files = with_lookup["src"],
+                   change = function(lookup) saveRDS(data.frame(x = 1:3), lookup)),
+    # Every file of a configured library is tracked, with or without the name.
+    goes_from_configured = list(files = with_lookup, change = function(lookup) file.remove(lookup),
+                                configured = TRUE))
+  for (case in names(changes)) {
+    change <- changes[[case]]
+    study <- source_bound_study(presence_tested$single_quoted, files = change$files)
+    lookup <- file.path(study$input, "lookup.rds")
+    model <- scripted_translator(study, presence_flag_code, reads = "raw.src",
+      before_review = if (!is.null(change$change)) function() change$change(lookup))
+    tr <- suppressMessages(sas_translate(study$program,
+      config = c(list(outputs = list(datasets = "work.out")),
+                 if (isTRUE(change$configured)) list(libraries = list(sdtm = study$input))),
+      out_dir = study$out_dir, llm = model$llm, execute = TRUE, max_program_repair_rounds = 0L,
+      max_bundle_repair_rounds = 0L))
+    record <- first_bundle_record(tr)
+    if (is.null(change$change)) {
+      expect_identical(tr$status, "migration_ready", info = case)
+      expect_identical(presence_flag(tr), as.numeric(file.exists(lookup)), info = case)
+      expect_length(record$untracked_inputs, 0L)
+      expect_identical(record$input_hashes_after, record$input_hashes_before, info = case)
+    } else {
+      expect_identical(tr$status, "blocked", info = case)
+      expect_match(record$condition$message, "input files changed", fixed = TRUE, info = case)
+    }
+  }
+})
+
+test_that("resume does not reuse saved work after a member the source tests for appeared or went", {
+  skip_if_not_installed("dplyr")
+  study <- source_bound_study(presence_tested$upper_case_double_quoted)
+  lookup <- file.path(study$input, "lookup.rds")
+  model <- scripted_translator(study, presence_flag_code, reads = "raw.src")
+  migrate <- function(resume) {
+    model$seen$asked <- character()
+    suppressMessages(sas_translate(study$program,
+      config = list(outputs = list(datasets = "work.out")), out_dir = study$out_dir,
+      llm = model$llm, resume = resume, execute = TRUE, max_program_repair_rounds = 0L,
+      max_bundle_repair_rounds = 0L))
+  }
+  first <- migrate(resume = FALSE)
+  expect_identical(first$status, "migration_ready")
+  expect_identical(presence_flag(first), 0)
+
+  unchanged <- migrate(resume = TRUE)
+  expect_null(unchanged$diagnostics$resume_invalidated)
+  expect_length(model$seen$asked, 0L)
+
+  for (step in c("appears", "goes")) {
+    if (step == "appears") saveRDS(data.frame(x = 1:3), lookup) else file.remove(lookup)
+    changed <- migrate(resume = TRUE)
+    expect_false(is.null(changed$diagnostics$resume_invalidated), info = step)
+    expect_identical(model$seen$asked, c("program_translation_v1", "program_review_v1"), info = step)
+    expect_identical(presence_flag(changed), as.numeric(step == "appears"), info = step)
+  }
+})
+
 test_that("a libref bound to two folders tracks the member read from each", {
   study <- source_bound_study("data work.a; set raw.src; run;")
   second <- file.path(study$root, "raw2")
@@ -739,6 +834,42 @@ test_that("names passed to macros add no lookup of the library at each place", {
   resolved <- 0L
   expect_named(input_hash_manifest(project), "libname:raw/src.rds")
   expect_identical(resolved, table_cost)
+})
+
+test_that("a named member is looked up only in a folder that holds a file of its name", {
+  root <- normalizePath(withr::local_tempdir(), winslash = "/")
+  # One libref, three folders. One member lies in two of them, one is stored
+  # in two formats, and one has a file name in upper case.
+  stored <- list(batch1 = c("a1.rds", "a1.xpt", "a2.rds", "both.rds"),
+                 batch2 = c("B1.RDS", "b2.rds"), batch3 = c("c1.rds", "both.rds"))
+  named <- list(batch1 = c("a1", "a2", "both"), batch2 = c("b1", "b2"), batch3 = "c1")
+  sas <- c("%macro copy(indata=);", "data work.stage; set &indata; run;", "%mend;")
+  for (batch in names(stored)) {
+    dir.create(file.path(root, batch))
+    for (file in stored[[batch]]) saveRDS(data.frame(x = 1), file.path(root, batch, file))
+    sas <- c(sas, sprintf("libname raw '%s';", file.path(root, batch)),
+             sprintf("%%copy(indata=raw.%s);", named[[batch]]))
+  }
+  program <- file.path(root, "study", "program.sas")
+  dir.create(dirname(program))
+  writeLines(sas, program)
+  project <- sas_project(dirname(program))
+
+  looked_up <- 0L
+  look_up <- sas2r_lib_member_file
+  local_mocked_bindings(sas2r_lib_member_file = function(...) {
+    looked_up <<- looked_up + 1L
+    look_up(...)
+  })
+  scan <- input_manifest_scan(project)
+  # The file of the library's own format stands for a member stored twice.
+  expect_setequal(scan$files, file.path(root, c("batch1/a1.rds", "batch1/a2.rds", "batch1/both.rds",
+    "batch2/B1.RDS", "batch2/b2.rds", "batch3/c1.rds", "batch3/both.rds")))
+  expect_setequal(names(scan$manifest), c("libname:raw/a1.rds", "libname:raw/a2.rds",
+    "libname:raw/both.rds", "libname:raw/both.rds #2", "libname:raw/B1.RDS", "libname:raw/b2.rds",
+    "libname:raw/c1.rds"))
+  # Six names and three folders make eighteen pairs; seven of them have a file.
+  expect_identical(looked_up, 7L)
 })
 
 test_that("a study bound only by configuration pays no member lookup for its manifest", {
