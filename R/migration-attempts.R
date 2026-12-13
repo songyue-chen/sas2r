@@ -194,15 +194,15 @@ read_attempt_record <- function(attempt_dir) {
 # The outside files read through a library that the configuration does not
 # bind: members that exist and that no step of the study produces. A study
 # bound only by configuration has none, and no file is looked up for it. The
-# key names the libref and the file; a libref bound to several folders that
-# hold the same file name gets a numbered key for each further folder.
+# key names the libref, the file and the folder: the first folder the source
+# binds the libref to gives the plain key, each further folder its number.
 # `place` is where the member stands, its folder and its own name, and `path`
 # the file that this resolves to; the two differ where the member is a link.
 # `hashed` holds the same two for the files of the configured libraries.
 source_bound_input_files <- function(project, effective, lib_roots,
                                      hashed = list(place = character(), file = character())) {
-  none <- data.frame(key = character(), place = character(), path = character(),
-                     stringsAsFactors = FALSE)
+  none <- data.frame(key = character(), libref = character(), place = character(),
+                     path = character(), stringsAsFactors = FALSE)
   lineage <- project$lineage
   if (is.null(effective) || is.null(lineage) || !"binding_id" %in% names(lineage)) return(none)
   bindings <- effective$bindings
@@ -235,7 +235,7 @@ source_bound_input_files <- function(project, effective, lib_roots,
     inputs <- inputs[inputs$status == "available" & !is.na(inputs$path), , drop = FALSE]
     if (length(inputs$path)) found <- data.frame(
       key = paste0("libname:", tolower(sub("[.].*$", "", inputs$dataset)), "/", basename(inputs$path)),
-      place = entry_place(inputs$path),
+      libref = tolower(sub("[.].*$", "", inputs$dataset)), place = entry_place(inputs$path),
       path = normalizePath(inputs$path, winslash = "/", mustWork = FALSE), stringsAsFactors = FALSE)
   }
   named <- source_named_input_files(project, effective, outside, folder)
@@ -249,9 +249,25 @@ source_bound_input_files <- function(project, effective, lib_roots,
     (found$place == found$path & found$path %in% hashed$file)
   found <- found[!duplicated(found$place) & !covered, , drop = FALSE]
   if (!nrow(found)) return(finish(none))
+  # A libref the source binds to several folders can hold a member of the
+  # same name in each, and the key says which folder a member stands in. The
+  # number is the place of the folder's path among the paths the source binds
+  # the libref to. It is taken from the text of the source alone: not from
+  # the files found, and not from the folders that exist. A member that moves
+  # from one of these folders to another therefore gets another key, also
+  # where no second folder holds a file of its name, and also where the
+  # folder it moves into was not there when the run started. A folder that
+  # no binding accounts for is written out, so that no two members share a key.
+  libref <- tolower(bindings$libref)
+  named <- paste(libref, bindings$source_path_expression, sep = "\r")
+  paths <- unique(named[!is.na(libref) & !is.na(bindings$source_path_expression)])
+  position <- stats::ave(seq_along(paths), sub("\r.*$", "", paths), FUN = seq_along)
+  at <- position[match(named[outside], paths)][
+    match(paste(found$libref, dirname(found$place), sep = "\r"),
+          paste(libref, folder, sep = "\r")[outside])]
+  found$key <- paste0(found$key, ifelse(is.na(at), paste0(" @ ", dirname(found$place)),
+                                        ifelse(!is.na(at) & at > 1L, paste0(" #", at), "")))
   found <- found[order(found$key, found$place, method = "radix"), , drop = FALSE]
-  repeated <- stats::ave(seq_len(nrow(found)), found$key, FUN = seq_along)
-  found$key[repeated > 1L] <- paste0(found$key[repeated > 1L], " #", repeated[repeated > 1L])
   rownames(found) <- NULL
   finish(found)
 }
@@ -269,8 +285,8 @@ source_bound_input_files <- function(project, effective, lib_roots,
 # nothing. `outside` marks the bindings of source-bound folders and `folder`
 # holds the resolved folder of every binding.
 source_named_input_files <- function(project, effective, outside, folder) {
-  none <- data.frame(key = character(), place = character(), path = character(),
-                     stringsAsFactors = FALSE)
+  none <- data.frame(key = character(), libref = character(), place = character(),
+                     path = character(), stringsAsFactors = FALSE)
   statements <- project$statements
   bindings <- effective$bindings
   # One row per libref and folder. A LIBNAME statement comes before the reads
@@ -340,7 +356,7 @@ source_named_input_files <- function(project, effective, outside, folder) {
   if (all(is.na(paths))) return(finish(none))
   held <- !is.na(paths)
   finish(data.frame(key = paste0("libname:", named_lib[pairs$name[held]], "/", basename(paths[held])),
-    place = entry_place(paths[held]),
+    libref = named_lib[pairs$name[held]], place = entry_place(paths[held]),
     path = normalizePath(paths[held], winslash = "/", mustWork = FALSE), stringsAsFactors = FALSE))
 }
 

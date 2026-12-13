@@ -723,6 +723,16 @@ test_that("a member that is a link is tracked at its own place", {
   expect_identical(moved[["libname:raw/lookup.rds"]], moved[["shared/other.rds"]])
   expect_false(identical(moved[["libname:raw/lookup.rds"]], linked[["libname:raw/lookup.rds"]]))
 
+  # A link is tracked by its name and the content it points to. Another file
+  # with the same bytes is the same input, as it is for a file replaced by a
+  # copy of itself.
+  shared <- file.path(study$root, "shared")
+  stopifnot(file.copy(file.path(shared, "other.rds"), file.path(shared, "twin.rds")))
+  twin_there <- input_hash_manifest(project)
+  study$link("twin")
+  expect_identical(input_hash_manifest(project), twin_there)
+  unlink(file.path(shared, "twin.rds"))
+
   unlink(study$lookup)
   expect_identical(input_hash_manifest(project), absent)
 
@@ -958,6 +968,152 @@ test_that("a listing of a configured library notices a link to a generated file 
       expect_match(first_bundle_record(tr)$condition$message, "input files changed",
                    fixed = TRUE, info = case)
     }
+  }
+})
+
+# One libref bound to two folders in turn, as a study does that reads a
+# member where it arrives and again where it is filed. A member that moves
+# from one folder to the other keeps its name and its content: only the
+# folder it stands in tells the two apart. The second folder sorts before
+# the first, so its number is its place in the source and not in a listing.
+rebound_study <- function(lookup_in = "incoming", env = parent.frame()) {
+  root <- normalizePath(withr::local_tempdir(.local_envir = env), winslash = "/")
+  folders <- c(incoming = file.path(root, "incoming"), done = file.path(root, "done"))
+  for (folder in folders) dir.create(folder)
+  saveRDS(data.frame(x = 1:3), file.path(folders[["incoming"]], "src.rds"))
+  saveRDS(data.frame(y = 4:6), file.path(folders[[lookup_in]], "lookup.rds"))
+  program <- file.path(root, "study", "program.sas")
+  dir.create(dirname(program))
+  writeLines(c(sprintf("libname raw '%s';", folders[["incoming"]]),
+    "data work.first; set raw.src; arrived = exist('raw.lookup'); run;",
+    "libname raw clear;", sprintf("libname raw '%s';", folders[["done"]]),
+    "data work.out; set work.first; filed = exist('raw.lookup'); run;"), program)
+  assign <- "sas2r_libname_assign('raw', '%s', engine = 'sas7bdat', write = 'rds')"
+  list(root = root, folders = folders, program = program, out_dir = file.path(root, "run"),
+    move = function(from, to) stopifnot(file.rename(file.path(folders[[from]], "lookup.rds"),
+                                                    file.path(folders[[to]], "lookup.rds"))),
+    code = c(sprintf(assign, folders[["incoming"]]), "d <- lib_read('raw', 'src')",
+      "d$arrived <- as.numeric(lib_exists('raw', 'lookup'))", "lib_write(d, 'work', 'first')",
+      "sas2r_libname_clear('raw')", sprintf(assign, folders[["done"]]),
+      "d$filed <- as.numeric(lib_exists('raw', 'lookup'))", "lib_write(d, 'work', 'out')"))
+}
+rebound_flags <- function(tr) {
+  out <- readRDS(file.path(tr$outputs_dir, "datasets", "work", "out.rds"))
+  c(arrived = unique(out$arrived), filed = unique(out$filed))
+}
+
+test_that("a member is tracked by the folder of its libref that holds it", {
+  study <- rebound_study()
+  project <- sas_project(dirname(study$program))
+  arrived <- input_hash_manifest(project)
+  expect_named(arrived, c("libname:raw/lookup.rds", "libname:raw/src.rds"))
+
+  # The same file under the same name, now in the second folder the source
+  # binds the libref to. The number says so whether or not the first folder
+  # holds a file of that name.
+  study$move("incoming", "done")
+  filed <- input_hash_manifest(project)
+  expect_named(filed, c("libname:raw/lookup.rds #2", "libname:raw/src.rds"))
+  expect_identical(filed[["libname:raw/lookup.rds #2"]], arrived[["libname:raw/lookup.rds"]])
+  expect_named(input_hash_manifest(project, metadata_only = TRUE), names(filed))
+
+  study$move("done", "incoming")
+  expect_identical(input_hash_manifest(project), arrived)
+
+  file.copy(file.path(study$folders[["incoming"]], "lookup.rds"), study$folders[["done"]])
+  expect_named(input_hash_manifest(project),
+               c("libname:raw/lookup.rds", "libname:raw/lookup.rds #2", "libname:raw/src.rds"))
+})
+
+test_that("the number of a folder does not depend on which folders are there", {
+  # The first folder the source binds the libref to is not there when the
+  # run starts. The member in the second folder still stands in the second:
+  # were it numbered among the folders that exist, it would take the plain
+  # key, and keep it after a move into the first folder once that is there.
+  root <- normalizePath(withr::local_tempdir(), winslash = "/")
+  first <- file.path(root, "first")
+  second <- file.path(root, "second")
+  dir.create(second)
+  saveRDS(data.frame(y = 4:6), file.path(second, "lookup.rds"))
+  dir.create(file.path(root, "study"))
+  writeLines(c(sprintf("libname raw '%s';", first),
+    "data work.a; a = exist('raw.lookup'); run;",
+    sprintf("libname raw '%s';", second),
+    "data work.b; b = exist('raw.lookup'); run;"), file.path(root, "study", "program.sas"))
+  project <- sas_project(file.path(root, "study"))
+  before <- input_hash_manifest(project)
+  expect_named(before, "libname:raw/lookup.rds #2")
+
+  # The folder alone is no input.
+  dir.create(first)
+  expect_identical(input_hash_manifest(project), before)
+
+  stopifnot(file.rename(file.path(second, "lookup.rds"), file.path(first, "lookup.rds")))
+  after <- input_hash_manifest(project)
+  expect_named(after, "libname:raw/lookup.rds")
+  expect_identical(after[[1L]], before[[1L]])
+})
+
+test_that("a member that moves between two folders of one libref blocks the run", {
+  skip_if_not_installed("dplyr")
+  cases <- list(stays = list(start = "incoming", flags = c(arrived = 1, filed = 0)),
+                is_filed = list(start = "incoming", to = "done"),
+                comes_back = list(start = "done", to = "incoming"))
+  for (case in names(cases)) {
+    this <- cases[[case]]
+    study <- rebound_study(lookup_in = this$start)
+    model <- scripted_translator(study, study$code, reads = "raw.src",
+      writes = c("work.first", "work.out"), libname = FALSE,
+      before_review = if (!is.null(this$to)) function() study$move(this$start, this$to))
+    tr <- suppressMessages(sas_translate(study$program,
+      config = list(outputs = list(datasets = "work.out")), out_dir = study$out_dir,
+      llm = model$llm, execute = TRUE, max_program_repair_rounds = 0L,
+      max_bundle_repair_rounds = 0L))
+    record <- first_bundle_record(tr)
+    if (is.null(this$to)) {
+      expect_identical(tr$status, "migration_ready", info = case)
+      expect_identical(rebound_flags(tr), this$flags, info = case)
+      expect_length(record$untracked_inputs, 0L)
+    } else {
+      expect_identical(tr$status, "blocked", info = case)
+      expect_match(record$condition$message, "input files changed", fixed = TRUE, info = case)
+      # The record shows the move: the same content under the other folder's key.
+      expect_setequal(unlist(record$input_hashes_after, use.names = FALSE),
+                      unlist(record$input_hashes_before, use.names = FALSE))
+      expect_false(setequal(names(record$input_hashes_after), names(record$input_hashes_before)),
+                   info = case)
+    }
+  }
+})
+
+test_that("resume does not reuse saved work after a member moved between two folders of one libref", {
+  skip_if_not_installed("dplyr")
+  study <- rebound_study()
+  model <- scripted_translator(study, study$code, reads = "raw.src",
+                               writes = c("work.first", "work.out"), libname = FALSE)
+  migrate <- function(resume) {
+    model$seen$asked <- character()
+    suppressMessages(sas_translate(study$program,
+      config = list(outputs = list(datasets = "work.out")), out_dir = study$out_dir,
+      llm = model$llm, resume = resume, execute = TRUE, max_program_repair_rounds = 0L,
+      max_bundle_repair_rounds = 0L))
+  }
+  first <- migrate(resume = FALSE)
+  expect_identical(first$status, "migration_ready")
+  expect_identical(rebound_flags(first), c(arrived = 1, filed = 0))
+
+  unchanged <- migrate(resume = TRUE)
+  expect_null(unchanged$diagnostics$resume_invalidated)
+  expect_length(model$seen$asked, 0L)
+
+  steps <- list(is_filed = c("incoming", "done"), comes_back = c("done", "incoming"))
+  for (step in names(steps)) {
+    study$move(steps[[step]][[1L]], steps[[step]][[2L]])
+    changed <- migrate(resume = TRUE)
+    expect_false(is.null(changed$diagnostics$resume_invalidated), info = step)
+    expect_identical(model$seen$asked, c("program_translation_v1", "program_review_v1"), info = step)
+    expect_identical(rebound_flags(changed),
+      if (step == "is_filed") c(arrived = 0, filed = 1) else c(arrived = 1, filed = 0), info = step)
   }
 })
 
@@ -1286,9 +1442,10 @@ test_that("a named member is looked up only in a folder that holds a file of its
   # The file of the library's own format stands for a member stored twice.
   expect_setequal(scan$files, file.path(root, c("batch1/a1.rds", "batch1/a2.rds", "batch1/both.rds",
     "batch2/B1.RDS", "batch2/b2.rds", "batch3/c1.rds", "batch3/both.rds")))
+  # A key carries the place of its folder among the three, from the second on.
   expect_setequal(names(scan$manifest), c("libname:raw/a1.rds", "libname:raw/a2.rds",
-    "libname:raw/both.rds", "libname:raw/both.rds #2", "libname:raw/B1.RDS", "libname:raw/b2.rds",
-    "libname:raw/c1.rds"))
+    "libname:raw/both.rds", "libname:raw/B1.RDS #2", "libname:raw/b2.rds #2",
+    "libname:raw/c1.rds #3", "libname:raw/both.rds #3"))
   # Six names and three folders make eighteen pairs; seven of them have a file.
   expect_identical(looked_up, 7L)
 })

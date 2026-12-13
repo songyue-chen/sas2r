@@ -30,12 +30,17 @@
   configured library, which the listing of that library leaves out, and a
   folder that a link in a configured library points into: the link covers
   the one file it points to. A member that is itself a symbolic link is
-  tracked as a member of its own, beside the file it points to: the run is
-  blocked when the link appears, goes or is pointed at another file during
-  the run, also where that file is tracked through a configured library and
-  stays as it was. A link to nothing, and a link in a configured library to
-  a file in the output directory, are tracked as being there, without
-  content.
+  tracked as a member of its own, by its name and the content it points to:
+  the run is blocked when the link appears, goes or is pointed at a file
+  with other content during the run, also where the files are tracked
+  through a configured library and stay as they were. Pointing a link at
+  another file with the same bytes is no change, as replacing a file by a
+  copy of itself is none. A link to nothing, and a link in a configured
+  library to a file in the output directory, are tracked as being there,
+  without content. Where the source binds one libref to several folders, a
+  member is tracked in the folder that holds it: a member that moves from
+  one of these folders to another blocks the run and makes `resume = TRUE`
+  discard the saved work, though its name and its content stay the same.
   An input file that the source names inside the output directory is
   refused with a request for a separate output directory, as a configured
   library there already was.
