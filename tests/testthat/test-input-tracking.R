@@ -1292,22 +1292,81 @@ test_that("a folder link in a configured library does not stand for the members 
   expect_identical(filed[["pub/sub/lookup.rds"]], arrived[["pub/sub/lookup.rds"]])
 })
 
+test_that("an entry tracked as being there below a folder link has the library's name for it", {
+  skip_if_no_links()
+  root <- normalizePath(withr::local_tempdir(), winslash = "/")
+  incoming <- file.path(root, "incoming")
+  published <- file.path(root, "published")
+  saved <- file.path(root, "runs", "previous")
+  for (folder in c(incoming, published, saved)) dir.create(folder, recursive = TRUE)
+  saveRDS(data.frame(x = 1:3), file.path(incoming, "src.rds"))
+  saveRDS(data.frame(y = 1), file.path(saved, "made.rds"))
+  stopifnot(file.symlink(incoming, file.path(published, "current")))
+  program <- file.path(root, "study", "program.sas")
+  dir.create(dirname(program))
+  writeLines(c(sprintf("libname raw '%s';", incoming), "data work.out; set raw.src; run;"), program)
+  project <- sas_project(dirname(program), config = list(libraries = list(pub = published)))
+  project$input_manifest_exclude <- file.path(root, "runs")
+  lookup <- file.path(incoming, "lookup.rds")
+  for (target in c(generated = file.path(saved, "made.rds"), nothing = file.path(root, "none.rds"))) {
+    stopifnot(file.symlink(target, lookup))
+    scan <- input_manifest_scan(project)
+    expect_identical(scan$manifest[["pub/current/lookup.rds"]], INPUT_PRESENT_ONLY, info = target)
+    # The library has the entry as `current/lookup.rds`. The name the entry
+    # has in the folder the source binds is another, which nothing tracks.
+    expect_identical(scan$covered$present, file.path(published, "current", "lookup.rds"),
+                     info = target)
+    expect_false(lookup %in% c(scan$files, scan$covered$present), info = target)
+    unlink(lookup)
+  }
+})
+
 test_that("a test under a name built at run time in a folder a configured link points to is left for review", {
   skip_if_not_installed("dplyr")
   skip_if_no_links()
-  study <- source_bound_study(built_presence$sas, files = with_lookup)
-  shared <- file.path(study$root, "shared")
-  dir.create(shared)
-  stopifnot(file.symlink(study$input, file.path(shared, "sub")))
-  tr <- suppressMessages(sas_translate(study$program,
-    config = list(outputs = list(datasets = "work.out"), libraries = list(shared = shared)),
-    out_dir = study$out_dir,
-    llm = scripted_translator(study, built_presence$tested, reads = "raw.src")$llm,
-    execute = TRUE, max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
-  expect_identical(tr$status, "needs_review")
-  expect_identical(unlist(first_bundle_record(tr)$untracked_inputs),
-                   file.path(study$input, "lookup.rds"))
-  expect_identical(presence_flag(tr), 1)
+  # The library has each entry of the folder under its own name for it,
+  # whether it tracks the content or only that the entry is there. Neither
+  # says anything about the name the entry has in the folder the source binds.
+  members <- list(
+    file = function(study, at) saveRDS(data.frame(x = 1:3), at),
+    link_to_nothing = function(study, at) stopifnot(file.symlink(file.path(study$root, "none.rds"), at)),
+    link_to_generated_file = function(study, at) {
+      made <- file.path(study$out_dir, "previous", "made.rds")
+      dir.create(dirname(made), recursive = TRUE)
+      saveRDS(data.frame(y = 1), made)
+      stopifnot(file.symlink(made, at))
+    })
+  for (member in names(members)) for (appears in c(FALSE, TRUE)) {
+    case <- paste(member, if (appears) "appears" else "stays")
+    study <- source_bound_study(built_presence$sas)
+    lookup <- file.path(study$input, "lookup.rds")
+    shared <- file.path(study$root, "shared")
+    prior <- file.path(study$root, "prior")
+    dir.create(shared)
+    dir.create(prior)
+    # Where the member appears during the run, it comes from a folder with
+    # the same files, and the link is pointed after it: the library's own
+    # entries are then as they were.
+    stopifnot(file.copy(file.path(study$input, "src.rds"), prior))
+    start <- if (appears) file.path(prior, "lookup.rds") else lookup
+    members[[member]](study, start)
+    sub <- file.path(shared, "sub")
+    stopifnot(file.symlink(dirname(start), sub))
+    arrive <- function() {
+      stopifnot(file.rename(start, lookup))
+      unlink(sub)
+      stopifnot(file.symlink(study$input, sub))
+    }
+    tr <- suppressMessages(sas_translate(study$program,
+      config = list(outputs = list(datasets = "work.out"), libraries = list(shared = shared)),
+      out_dir = study$out_dir,
+      llm = scripted_translator(study, built_presence$tested, reads = "raw.src",
+                                before_review = if (appears) arrive)$llm,
+      execute = TRUE, max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
+    expect_identical(tr$status, "needs_review", info = case)
+    expect_identical(unlist(first_bundle_record(tr)$untracked_inputs), lookup, info = case)
+    expect_identical(presence_flag(tr), 1, info = case)
+  }
 })
 
 # One folder bound by the source, and a configured library whose link points

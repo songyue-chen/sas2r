@@ -62,12 +62,14 @@
   it or a test for it under such a name needs review even where the file it
   points to is tracked. The other way round, a file that only a link
   elsewhere points to needs review when the programs read it or test for it
-  under such a name in its own folder. A test for a member the run wrote
-  itself, or in `WORK`, needs no review. Binding the library in the
-  configuration tracks every file in it. A file in the output directory
-  that the run did not write itself, such as a dataset an earlier run saved
-  there, counts as well, and the report then asks for a separate output
-  directory. Before, such a run could be reported as `migration_ready`.
+  under such a name in its own folder. So does a link to nothing or to a
+  file in the output directory that a configured library holds only through
+  a link to its folder. A test for a member the run wrote itself, or in
+  `WORK`, needs no review. Binding the library in the configuration tracks
+  every file in it. A file in the output directory that the run did not
+  write itself, such as a dataset an earlier run saved there, counts as
+  well, and the report then asks for a separate output directory. Before,
+  such a run could be reported as `migration_ready`.
 
 - Report in `sas_preflight()` the input file the generated R reads. When a
   library folder holds one member in several formats, the configured engine's

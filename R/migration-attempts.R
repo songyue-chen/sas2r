@@ -217,7 +217,9 @@ source_bound_input_files <- function(project, effective, lib_roots,
   # to another folder, or appears in this one, and the link is pointed after
   # it. The other way round, a member that is a link can appear, go or point
   # elsewhere while the file it pointed to stays as it was. So every name is
-  # an entry of its own, and one file under several names is hashed once.
+  # an entry of its own. A member takes the value a configured library has
+  # for the same file, so the file is not hashed again for the member. Two
+  # names in configured libraries for one file are each hashed.
   roots <- unlist(lib_roots, use.names = FALSE)
   outside <- !is.na(bindings$selected_path) & !folder %in% roots
   if (!any(outside)) return(none)
@@ -477,6 +479,13 @@ input_manifest_scan <- function(project, metadata_only = FALSE) {
     place <- entry_place(files)
     keys <- paste0(lib, "/", substring(files, nchar(root) + 2L))
     generated <- in_output(resolved)
+    # An entry below a folder that is a link has its name in the library and
+    # another in the folder it stands in. The library holds only the first,
+    # whether it tracks the content or only that the entry is there: a
+    # member of that folder can move or appear while the link is pointed
+    # after it.
+    below_link <- dirname(files) != dirname(place)
+    entry <- ifelse(below_link, files, place)
     kept <- logical(length(files))
     for (i in seq_along(files)) {
       f <- files[[i]]
@@ -487,7 +496,7 @@ input_manifest_scan <- function(project, metadata_only = FALSE) {
         # generated files under another name, and stays left out.
         if ((generated[[i]] || link_to_nothing(f)) && !in_output(dirname(place[[i]]))) {
           manifest[[keys[[i]]]] <- INPUT_PRESENT_ONLY
-          present <- c(present, place[[i]])
+          present <- c(present, entry[[i]])
         }
         next
       }
@@ -496,12 +505,7 @@ input_manifest_scan <- function(project, metadata_only = FALSE) {
       manifest[[keys[[i]]]] <- h
       kept[[i]] <- TRUE
     }
-    # A file below a folder that is a link has its name in the library and
-    # another in the folder it stands in. The library holds only the first:
-    # a member of that folder can move while the link is pointed after it.
-    below_link <- dirname(files) != dirname(place)
-    hashed[[lib]] <- list(place = ifelse(below_link, files, place)[kept], file = resolved[kept],
-                          key = keys[kept])
+    hashed[[lib]] <- list(place = entry[kept], file = resolved[kept], key = keys[kept])
   }
   hashed <- list(place = unlist(lapply(hashed, `[[`, "place"), use.names = FALSE),
                  file = unlist(lapply(hashed, `[[`, "file"), use.names = FALSE),
@@ -521,8 +525,9 @@ input_manifest_scan <- function(project, metadata_only = FALSE) {
     cli::cli_abort(paste("Input file {.path {members$path[inside][[1L]]}}, read through a LIBNAME",
       "statement in the SAS source, lies inside the generated output root;",
       "choose a separate output directory"), class = "sas2r_config_error")
-  # A file is hashed once: a member takes the value a library or another
-  # member has for the same file, whichever of them is the link.
+  # A member takes the value a library or another member has for the same
+  # file, whichever of them is the link, and is not hashed again. The
+  # listing of the configured libraries above hashes each of its entries.
   values <- new.env(parent = emptyenv())
   in_library <- match(members$path, hashed$file)
   held <- logical(nrow(members))
