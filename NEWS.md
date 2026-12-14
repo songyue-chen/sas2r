@@ -26,6 +26,13 @@
   constant beside a column with no rows gave one value, and assigning that to
   a dataset with no rows stopped the program.
 
+- Send back a reviewer answer whose verdict is `repair_required` while none
+  of its findings is graded material or high, within the existing retry
+  limit. The repair of a run takes only material or high findings, so such a
+  verdict left a program blocked there with nothing to repair. Findings
+  graded lower stay on the record beside a clean verdict, and the run outcome
+  now lists them for a person to read.
+
 - Do not accept a review whose verdict contradicts the rest of its answer. A
   reviewer answer that says no material finding was found is sent back, with
   the contradiction named and within the existing retry limit, when it lists

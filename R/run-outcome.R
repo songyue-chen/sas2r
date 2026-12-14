@@ -117,8 +117,10 @@ migration_outcome_lines <- function(outcome) {
 }
 
 # Reviewer findings that no fixer round can address: claims about the SAS
-# source itself, and context requests that only name components already in
-# this run. They are listed so a person sees them without opening each review.
+# source itself, context requests that only name components already in this
+# run, and every finding left beside a clean verdict, which the reviewer
+# graded below a repair. They are listed so a person sees them without
+# opening each review; a component with many shows its first five.
 human_judgment_findings <- function(evidence) {
   clip <- function(x, n = 240L) if (nchar(x) > n) paste0(substr(x, 1L, n - 3L), "...") else x
   unlist(lapply(names(evidence), function(cid) {
@@ -129,11 +131,15 @@ human_judgment_findings <- function(evidence) {
     events <- unlist(lapply(revisions, function(r) r$events %||% list()), recursive = FALSE)
     reviews <- Filter(function(e) identical(e$type, "review_completed"), events %||% list())
     if (!length(reviews)) return(NULL)
-    findings <- Filter(function(f) (f$repair_disposition %||% "") %in%
+    last <- utils::tail(reviews, 1L)[[1L]]
+    clean <- identical(last$verdict, "reviewed_no_material_finding")
+    findings <- Filter(function(f) clean || (f$repair_disposition %||% "") %in%
       c("source_syntax_claim_only", "context_available") || identical(f$category, "source_syntax_claim"),
-      utils::tail(reviews, 1L)[[1L]]$findings %||% list())
+      last$findings %||% list())
     if (!length(findings)) return(NULL)
-    paste0(cid, ": ", paste(vapply(findings, function(f) clip(as.character(
-      f$sas_evidence %||% f$r_evidence %||% "(no evidence text)")[1L]), ""), collapse = " | "))
+    shown <- utils::head(findings, 5L)
+    paste0(cid, ": ", paste(c(vapply(shown, function(f) clip(as.character(
+      f$sas_evidence %||% f$r_evidence %||% "(no evidence text)")[1L]), ""),
+      if (length(findings) > 5L) paste(length(findings) - 5L, "more in the machine report")), collapse = " | "))
   }), use.names = FALSE)
 }

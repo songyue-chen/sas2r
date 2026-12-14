@@ -28,7 +28,9 @@ test_that("inconclusive focused reviews cannot weaken clean helper consumers", {
     expect_identical(component_review_verdict(result$histories$p01), "reviewed_no_material_finding")
     events <- current_component_evidence(result$histories$p01)$events
     focused <- Filter(function(x) identical(x$type, "source_mismatch_review"), events)
-    expect_identical(focused[[1L]]$verdict, verdict)
+    # A repair verdict beside no finding is not an answer: it is sent back
+    # and, repeated, recorded as a review that did not come about.
+    expect_identical(focused[[1L]]$verdict, "review_unavailable")
     expect_length(result$diagnostics$rejected_repairs, 1L)
     rejected <- result$diagnostics$rejected_repairs[[1L]]$revisions$p01
     rejection <- Filter(function(x) identical(x$type, "repair_rejected"), events)[[1L]]
