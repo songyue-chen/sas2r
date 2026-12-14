@@ -331,6 +331,32 @@ test_that("a repair verdict that waits on a dependency is listed apart from one 
   expect_identical(held, c(
     "p01: waits on %derive_flag, adsl",
     "p03: no finding graded material or high cites both the SAS source and the R code"))
+  # What the classifier leaves to a person is not waiting on anything, even
+  # when it names a component; the findings beside it give the reason.
+  claim <- finding("the SAS is wrong", category = "source_syntax_claim", repair_disposition = "source_syntax_claim_only")
+  in_run <- finding("needs the caller", category = "missing_context", repair_disposition = "context_available",
+    unresolved_dependencies = list("p01"))
+  absent <- finding("body was cut", category = "missing_context", repair_disposition = "awaiting_context")
+  expect_identical(held_repair_verdicts(list(
+    p01 = evidence("repair_required", list(claim)),
+    p02 = evidence("repair_required", list(in_run)),
+    p03 = evidence("repair_required", list(claim, in_run, open)),
+    p04 = evidence("repair_required", list(in_run, absent)),
+    p05 = evidence("repair_required", list(claim, finding("no SAS cited", sas_evidence = ""))),
+    p06 = evidence("repair_required", list(finding("minor", severity = "low"))),
+    p07 = evidence("repair_required", list(claim, finding("wrong value"))))), c(
+    "p01: its findings are left to human judgment",
+    "p02: its findings are left to human judgment",
+    "p03: waits on %derive_flag, adsl",
+    "p04: waits on context the run could not supply",
+    "p05: no finding graded material or high cites both the SAS source and the R code",
+    "p06: no finding is graded material or high"))
+  # A review that could not be completed afterwards is the one that stands.
+  later <- evidence("repair_required", list(open))
+  later$revisions[[1L]]$events[[2L]] <- list(type = "review_unavailable", verdict = "review_unavailable")
+  expect_null(held_repair_verdicts(list(p01 = later)))
+  later$revisions[[1L]]$events[[3L]] <- list(type = "review_completed", verdict = "repair_required", findings = list(open))
+  expect_identical(held_repair_verdicts(list(p01 = later)), "p01: waits on %derive_flag, adsl")
   report <- list(status = "needs_review", component_evidence = list(
     p01 = c(evidence("repair_required", list(open)), list(review_status = "repair_required"))))
   details <- migration_run_outcome(list(), report,

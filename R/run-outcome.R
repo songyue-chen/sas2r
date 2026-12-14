@@ -162,17 +162,31 @@ last_completed_review <- function(component) {
 # finding graded material or high that cites both the SAS and the R it is
 # about and names no dependency still open (source_grounded_review_findings()).
 # A component whose repair verdict rests on other findings only is not waiting
-# for a repair of its own code: it waits for the context a finding names, or
-# for a person. Each is listed with that reason, so it is not read as one
-# more review a repair is under way for.
+# for a repair of its own code. Each is listed with the reason, so it is not
+# read as one more review a repair is under way for:
+# - findings the classifier leaves to a person (a claim about the SAS source,
+#   context that only names components of this run) are listed above as
+#   findings for human judgment, and that is the reason given here;
+# - of the rest, a dependency a graded finding names, or context the run
+#   could not supply, is what the verdict waits on;
+# - otherwise no graded finding cites both sources.
+# The verdict is that of the review that stands for the active revision
+# (component_review_record()): a review that later could not be completed
+# leaves no repair verdict to hold.
 held_repair_verdicts <- function(evidence) {
+  for_a_person <- function(f) (f$repair_disposition %||% "") %in% c("source_syntax_claim_only", "context_available")
   unlist(lapply(names(evidence), function(cid) {
-    last <- last_completed_review(evidence[[cid]])
-    if (!identical(last$verdict, "repair_required") || length(source_grounded_review_findings(last))) return(NULL)
-    graded <- Filter(function(f) (f$severity %||% "") %in% c("material", "high"), last$findings %||% list())
-    needs <- trimws(as.character(unlist(lapply(graded, function(f) f$unresolved_dependencies))))
+    review <- component_review_record(evidence[[cid]])
+    if (!identical(review$verdict, "repair_required") || length(source_grounded_review_findings(review))) return(NULL)
+    findings <- review$findings %||% list()
+    candidates <- Filter(function(f) !for_a_person(f) && (f$severity %||% "") %in% c("material", "high"), findings)
+    needs <- trimws(as.character(unlist(lapply(candidates, function(f) f$unresolved_dependencies))))
     needs <- unique(needs[nzchar(needs)])
+    waiting <- any(vapply(candidates, function(f) identical(f$repair_disposition, "awaiting_context"), logical(1)))
     paste0(cid, ": ", if (length(needs)) paste("waits on", paste(needs, collapse = ", ")) else
-      "no finding graded material or high cites both the SAS source and the R code")
+      if (waiting) "waits on context the run could not supply" else
+      if (length(candidates)) "no finding graded material or high cites both the SAS source and the R code" else
+      if (any(vapply(findings, for_a_person, logical(1)))) "its findings are left to human judgment" else
+      "no finding is graded material or high")
   }), use.names = FALSE)
 }
