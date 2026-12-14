@@ -194,7 +194,9 @@ review_bundle_mismatches <- function(state, attempt, assessment, round) {
       phase = "bundle", focus = targets, scope = if (full_review) "full" else "focused",
       helper = runtime_helper_code(state$runtime),
       helper_reference = helper_reference(), rulebook = load_rulebook(),
-      reviewer = state$reviewer_llm[c("provider", "model", "model_parameters", "endpoint", "api_version")],
+      reviewer = llm_role_identity(state$reviewer_llm, "reviewer",
+        project_dir = state$project$project_dir,
+        fields = c("provider", "model", "model_parameters", "endpoint", "api_version")),
       worker = worker_binding_hash("reviewer", skills = agent_skill_catalog(),
         project_dir = state$project$project_dir, schema = "program_review_v1")))
     events <- unlist(lapply(history$revisions, `[[`, "events"), recursive = FALSE)

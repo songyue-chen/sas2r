@@ -281,6 +281,41 @@ actionable_review_findings <- function(review) {
     c("awaiting_context", "source_syntax_claim_only", "context_available")), review$findings %||% list())
 }
 
+# The clean verdict says the review found nothing material. Three things in
+# the same answer say the opposite, and then one of the two is wrong and the
+# answer cannot be recorded as a clean review:
+# - a finding graded material that the coordinator would hand to the fixer;
+# - a translation defect graded high that the review grounds in the SAS source,
+#   by the rule the bundle repair uses to accept a finding as a reason to
+#   repair (source_grounded_review_findings());
+# - static_runnability "material_issue".
+# A finding that is not a repair item (context still awaited, a claim about
+# the SAS source's own syntax) does not contradict the verdict, and neither
+# does a high finding of another kind or with an open dependency. The text is
+# returned to the reviewer, so it names both ways out and prefers neither.
+review_verdict_problems <- function(verdict, findings, static_runnability = NULL) {
+  if (!identical(verdict, "reviewed_no_material_finding")) return(character())
+  review <- list(findings = findings)
+  material <- Filter(function(f) identical(f$severity, "material"),
+    actionable_review_findings(review))
+  high <- Filter(function(f) identical(f$severity, "high") &&
+    (f$category %||% "unknown") %in% c("translation_defect", "unknown"),
+    source_grounded_review_findings(review))
+  count <- function(n, what) sprintf("%d %s%s", n, what, if (n > 1L) "s" else "")
+  beside <- c(
+    if (length(material)) count(length(material), "material finding"),
+    if (length(high)) paste(count(length(high), "high-severity translation defect"),
+                            "with SAS and R evidence"))
+  c(
+    if (length(beside)) paste0("verdict \"reviewed_no_material_finding\" stands beside ",
+      paste(beside, collapse = " and "), ". Use \"repair_required\" when ",
+      "the finding holds, or grade the finding lower when it is not material."),
+    if (identical(static_runnability, "material_issue"))
+      paste0("verdict \"reviewed_no_material_finding\" stands beside static_runnability ",
+        "\"material_issue\". Use \"repair_required\" when there is a material issue, ",
+        "or another static_runnability value when there is none."))
+}
+
 program_review_needs_repair <- function(review) {
   identical(review$verdict, "repair_required") &&
     (!length(review$findings) || length(actionable_review_findings(review)) > 0L)

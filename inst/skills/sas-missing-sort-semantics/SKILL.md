@@ -52,7 +52,9 @@ When a descending sort is specified in SAS (e.g., `PROC SORT; BY DESCENDING var;
 - R's `order()`, `sort()`, and `dplyr::arrange()` place `NA` values **last** by default in ascending order (`na.last = TRUE`).
 - In contrast, SAS places missing values **first** in ascending order.
 - Direct translation to `order(x)` or `arrange(x)` without explicit `NA` handling causes missing values to appear at the bottom rather than the top, producing row-order mismatches in downstream operations.
-- Special missing values (`._`, `.A`-`.Z`) collapse to `NA_real_` in R unless explicitly mapped to domain-specific indicators or separate columns.
+- Special missing values (`._`, `.A`-`.Z`) are read from a SAS file as tagged missing values, such as `haven::tagged_na("a")`. Base R takes every one of them for the same `NA`: `is.na()`, `%in%`, `match()` and `dplyr::distinct()` cannot tell `.` from `.A`. `chr_cmp()`, `sas_sort()` and `sas_merge()` can.
+- Write the SAS literal `.A` as `haven::tagged_na("a")` and test it with `chr_cmp(x, haven::tagged_na("a"), "==")`. For an `IN` list that holds a missing value, compare each missing value on its own and keep the other values in the list: `x in (., 1)` is `chr_cmp(x, NA_real_, "==") | x %in% c(1)`.
+- SAS gives the ordinary missing value `.` for any calculation on a missing value, also a special one: after `x = .A; y = x + 1;` the value of `y` is `.`. R arithmetic keeps the tag, so `y` would still compare as `.A`. Reset a calculated value with `dplyr::na_if(y, NA_real_)` where the source later compares, sorts, merges or stores it. A plain copy (`y = x`) keeps the special missing value in both languages.
 
 ### 5. Collation and Session Locale Uncertainty
 
@@ -67,7 +69,7 @@ When translating or reviewing units involving sorting and order dependencies:
 1. **PROC SORT Translation**:
    - Verify that `BY` variables respect ascending vs. `DESCENDING` flags.
    - Ensure missing values are explicitly placed at the beginning for ascending sorts and at the end for descending sorts to match SAS behavior.
-   - For `NODUPKEY` and `DUPOUT=`, verify that deduplication retains the first record per BY-group according to the established order.
+   - For `NODUPKEY` and `DUPOUT=`, verify that deduplication retains the first record per BY-group according to the established order. `sas_sort(..., nodupkey = TRUE)` compares BY values as SAS does; a plain `dplyr::distinct()` treats `"A"` and `"A "`, a blank and a missing value, and `.` and `.A` differently from SAS.
 
 2. **BY-Group Processing**:
    - In SAS DATA steps, `BY` statements create automatic `FIRST.variable` and `LAST.variable` flags based on sorted groups.

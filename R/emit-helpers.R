@@ -463,6 +463,19 @@ autoexec_lines <- function(entries, undeclared, work_entry, execution_root = NUL
 #' @param seed The projection's configured libraries.
 #' @return A character vector of R source lines.
 #' @noRd
+# The engine a bound libref reads with. The generated LIBNAME assignment and
+# preflight's search for an input member both use it, so both look for the
+# same file first.
+binding_read_engine <- function(row, seed = list()) {
+  if (identical(row$selection_origin, "source")) {
+    # `nzchar(NA)` is TRUE, so the NA test has to come first.
+    if (!is.na(row$source_engine) && nzchar(row$source_engine))
+      row$source_engine else "sas7bdat"
+  } else {
+    seed[[row$libref]]$engine %||% "sas7bdat"
+  }
+}
+
 emit_libref_statement <- function(row, seed = list()) {
   libref <- row$libref
   if (identical(row$status, "ambiguous_libref")) {
@@ -476,13 +489,7 @@ emit_libref_statement <- function(row, seed = list()) {
   configured <- seed[[libref]]
   if (identical(row$status, "bound")) {
     path <- confine_libref_path(row$selected_path, libref)
-    engine <- if (identical(row$selection_origin, "source")) {
-      # `nzchar(NA)` is TRUE, so the NA test has to come first.
-      if (!is.na(row$source_engine) && nzchar(row$source_engine))
-        row$source_engine else "sas7bdat"
-    } else {
-      configured$engine %||% "sas7bdat"
-    }
+    engine <- binding_read_engine(row, seed)
     # `write` is how sas2r saves a dataset, which SAS has no way to say, so it
     # comes from configuration whichever authority supplied the location.
     write <- configured$write %||% "rds"
@@ -573,6 +580,33 @@ emit_lib_writes <- function(var_name, outputs) {
 
 
 # Only ordinary, syntactic SAS names can be inserted as unquoted R names.
+# The expressions of one dplyr::summarise() run in order, and a result takes
+# the place of an input column of the same name for every expression after it.
+# SAS and SQL compute each statistic from the input. A result whose name a
+# later expression reads is therefore computed under a holding name and given
+# its own name in a following rename, which leaves the column where it was.
+# `reads` holds, per expression, the input columns that expression reads.
+# `keys` are the grouping columns. summarise() returns them beside the
+# results, so a result that takes the name of a grouping column is held as
+# well, and that grouping column is dropped before the result gets its name.
+summarise_from_input <- function(aliases, bodies, reads, keys = character()) {
+  n <- length(aliases)
+  replaces_key <- tolower(aliases) %in% tolower(keys)
+  held <- replaces_key | vapply(seq_len(n), function(k) k < n &&
+    aliases[[k]] %in% unlist(reads[seq(k + 1L, n)], use.names = FALSE), logical(1))
+  computed <- ifelse(held, paste0(".new_", aliases), aliases)
+  dropped <- keys[tolower(keys) %in% tolower(aliases)]
+  list(
+    parts = sprintf("%s = %s", computed, bodies),
+    rename = c(
+      if (length(dropped)) sprintf("  dplyr::select(%s)",
+        if (length(dropped) == 1L) paste0("-", dropped) else
+          sprintf("-c(%s)", paste(dropped, collapse = ", "))),
+      if (any(held)) sprintf("  dplyr::rename(%s)",
+        paste(sprintf("%s = %s", aliases[held], computed[held]), collapse = ", "))),
+    dropped = dropped)
+}
+
 deterministic_names <- function(names) {
   all(!is.na(names) & grepl("^[A-Za-z_][A-Za-z0-9_]{0,31}$", names) &
     make.names(names) == names)

@@ -30,7 +30,7 @@ Independent LLM review is designed to assist human engineers, not to grant unear
 
 - **`reviewed_no_material_finding`**: The reviewer reported no material issues in the candidate code and contract. This remains an AI review outcome, not an independent SAS execution.
 - **`repair_required`**: Reviewer identified material issues (e.g. inverted logic, missing condition, incorrect library mapping) that trigger immediate component repair.
-- **`review_unavailable`**: No usable review was obtained, for example because no LLM is configured, a request failed, or a budget limit was reached. Smoke verification can continue, but required lineage with unavailable review keeps the final bundle at `needs_review` unless an execution/output failure makes it `blocked`.
+- **`review_unavailable`**: No usable review was obtained, for example because no LLM is configured, a request failed, or a budget limit was reached. This also covers an answer that contradicts itself: the verdict `reviewed_no_material_finding` beside a material finding, beside a high-severity translation defect that the review supports with SAS and R evidence, or beside `static_runnability: material_issue`. Such an answer is sent back to the reviewer; if it stays contradictory, the review is recorded as unavailable and its findings are kept. Smoke verification can continue, but required lineage with unavailable review keeps the final bundle at `needs_review` unless an execution/output failure makes it `blocked`.
 
 ### Reading progress messages
 
@@ -108,7 +108,8 @@ Each run has a timestamp-first folder directly in the output directory. Attempts
 In `manifest.json`, every component's `dependencies` field is a JSON array,
 including `[]` for no dependencies and `["provider_id"]` for a single dependency.
 
-- Library writes are redirected to attempt directories. Input hashes are checked after execution; changes fail the run. Generated R still runs with local filesystem and network access. Use operating-system isolation for untrusted code.
+- Library writes are redirected to attempt directories, unless the generated R passes a `write_path` of its own to `sas2r_libname_assign()`. Such a write goes to the folder the code names, which can be an input folder. Input hashes are checked after execution; changes fail the run. A write of this kind is therefore noticed only where it changes a tracked input file: another file in that folder, such as an older copy of a dataset the study writes, can be replaced without notice. Generated R still runs with local filesystem and network access. Use operating-system isolation for untrusted code.
+- Every file in a configured library is tracked for changes. For a library that only a `LIBNAME` statement in the SAS source binds, the members the source names are tracked, also when the name is an argument of a macro call or the value of a macro variable. A name in a quoted string counts only where SAS takes the string as a dataset name or as code: the dataset of a hash object, `OPEN()`, `EXIST()`, `CALL SYMPUT`, `CALL SYMPUTX` and `CALL EXECUTE`. A member the source names is tracked as it appears and as it goes. A member that is a symbolic link is tracked as a member of its own, by its name and the content it points to: a link that appears, goes or is pointed at a file with other content is a change, also where the files are tracked elsewhere and stay as they were. Pointing a link at another file with the same bytes is no change. A member is tracked under its own name also where a link in a configured library points to its file or to its folder, so one file can stand in the record under two keys with the same hash. Where the source binds one libref to several folders, a member is tracked in the folder that holds it, so a member that moves from one of these folders to another is a change. In the record of an attempt the key of such a member is `libname:<libref>/<file>`, followed by ` #2`, ` #3` and so on for the second and each further folder the source binds the libref to; a moved member shows there as the same hash under another key. Where the path in a `LIBNAME` statement passes through a symbolic link, the record also holds the folder the path leads to, under the key `libname:<libref> folder`, and pointing the link at another folder is a change, also where the other folder holds the same files. On Windows, where R cannot read a link, the record holds this entry wherever the path leads to another folder than it names, as it does through a junction. When the programs read another file from such a library, for example under a name put together from macro variables, the run is marked `needs_review` with the reason `untracked_input`. The same holds when they test whether such a member is there or list the members of the library: the report then names the file, the place where the member was looked for, or the folder. A member the run wrote itself needs no review. Bind the library in the configuration to have every file in it tracked. A file in the output directory that the run did not write itself, such as a dataset an earlier run saved there, is reported in the same way; choose a separate output directory for that run.
 - Attempt outputs, logs, and `record.json` are captured atomically.
 - Deterministic selection ensures newer attempts are selected only if they improve upon or maintain previous pass criteria without regressions.
 
@@ -295,6 +296,13 @@ With `pdftools` installed, the output gate checks extracted PDF text and rejects
 missing required text. This checks presence across the PDF; it does not verify
 each page, layout or statistical values. Those still need review or suitable
 reference evidence.
+
+Text drawn in a PNG or JPEG image cannot be read back. A text assertion on an
+image is recorded as not checked, and the output is marked `needs_review`.
+
+A PDF output has to start with the PDF header and end with its `%%EOF` line.
+A file without that last line was cut off while it was written and fails the
+output gate.
 
 ## Moving a deliverable
 

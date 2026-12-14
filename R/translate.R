@@ -396,7 +396,7 @@ sas_translate <- function(
   }, error = function(error) {
     state <- error$migration_state %||% state
     if (identical(stage, "preflight") && inherits(error, c("sas2r_invalid_argument",
-        "sas2r_config_error", "sas2r_llm_config_error", "sas2r_output_contract_error", "sas2r_budget_config_error", "sas2r_run_locked"))) stop(error)
+        "sas2r_config_error", "sas2r_stale_project", "sas2r_llm_config_error", "sas2r_output_contract_error", "sas2r_budget_config_error", "sas2r_run_locked"))) stop(error)
     if (stage %in% c("translation", "bundle execution and repair"))
       state$package_bug_diagnosis <- migration_package_bug_diagnosis(state, llm = resolved_llm,
         failure = error, stage = stage)

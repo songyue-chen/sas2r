@@ -14,15 +14,20 @@
 #' @param df A data frame.
 #' @param by Character vector of BY variables.
 #' @param descending Character vector of those BY variables to sort descending.
+#' @param nodupkey `TRUE` for `PROC SORT NODUPKEY`: after sorting, keep the
+#'   first row of each BY value. BY values are equal as SAS compares them:
+#'   trailing blanks are ignored, a blank character value equals a missing
+#'   one, and special missing values are distinct.
 #' @param ... Ignored.
-#' @return `df` reordered.
+#' @return `df` reordered, without the later rows of a repeated BY value when
+#'   `nodupkey` is `TRUE`.
 #' @family runtime helpers
 #' @examples
 #' sas_sort(data.frame(id = c(2, NA, 1)), by = "id")
 #' sas_sort(data.frame(id = c(2, NA, 1)), by = "id", descending = "id")
+#' sas_sort(data.frame(id = c("B", "A ", "A"), row = 1:3), by = "id", nodupkey = TRUE)
 #' @export
-# NOTE: NODUPKEY dedups adjacent sorted keys; distinct() semantics match only after sorting -- which this pipeline guarantees.
-sas_sort <- function(df, by, descending = character(), ...) {
+sas_sort <- function(df, by, descending = character(), nodupkey = FALSE, ...) {
   # Rank of each SAS missing value, used to order BY values: NA where x is not
   # missing, 0 for ._, 1 for . (an untagged NA or NaN), 2-27 for .A-.Z. Special
   # missing values are haven tagged NAs; haven reads them with lower-case tags
@@ -77,13 +82,25 @@ sas_sort <- function(df, by, descending = character(), ...) {
       x[x == "" & !is.na(x)] <- NA_character_
       x <- match(x, sort(unique(x), method = "radix", na.last = NA))
     }
-    if (desc) {
-      rank(-xtfrm(x), na.last = TRUE, ties.method = "min")
-    } else {
-      rank(xtfrm(x), na.last = FALSE, ties.method = "min")
-    }
+    # Every missing value is the same BY value and the smallest one. rank()
+    # would give each missing value a position of its own, and a later BY
+    # variable could then not order the rows that share it.
+    key <- rank(xtfrm(x), na.last = "keep", ties.method = "min")
+    key[is.na(key)] <- 0
+    if (desc) -key else key
   })
   ord <- do.call(order, c(cols, list(method = "radix")))
+  if (isTRUE(nodupkey) && length(ord) > 1L) {
+    # NODUPKEY keeps the first row of each BY value. Two rows hold the same
+    # BY values exactly when they have the same sort key in every BY variable:
+    # the key ignores trailing blanks, gives a blank and a missing character
+    # value one position, and keeps special missing values apart. The rows
+    # are ordered by these keys, so equal ones are next to each other.
+    n <- length(ord)
+    repeated <- rep(TRUE, n - 1L)
+    for (key in cols) repeated <- repeated & key[ord[-1L]] == key[ord[-n]]
+    ord <- ord[c(TRUE, !repeated)]
+  }
   df[ord, , drop = FALSE]
 }
 

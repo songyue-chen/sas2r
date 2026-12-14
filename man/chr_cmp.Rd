@@ -21,7 +21,10 @@ equals missing). With an operator, the logical SAS would produce -- never
 \description{
 SAS comparison of possibly-missing values. Character operands ignore
 trailing blanks, and a missing character value (\code{""} or \code{NA}) sorts below
-every non-missing one; numeric missing sorts below every number.
+every non-missing one; numeric missing sorts below every number. Special
+missing values are distinct, as in SAS: \code{._}, \code{.}, then \code{.A} to \code{.Z}, each
+equal only to itself, so a comparison with \code{.} is false for \code{.A}. Use
+\code{\link[=sas_missing]{sas_missing()}} to test for any missing value.
 }
 \details{
 Supply an explicit operator in Boolean conditions. Omitting \code{op} returns

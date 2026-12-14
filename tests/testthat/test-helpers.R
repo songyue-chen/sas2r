@@ -469,3 +469,83 @@ test_that("sas_merge combines factors with different levels by value", {
   expect_identical(levels(same$k), lv)
   expect_identical(as.character(same$k), c("a", "b", "c"))
 })
+
+test_that("chr_cmp tells SAS special missing values apart", {
+  key <- c(NA_real_, haven::tagged_na("a"), haven::tagged_na("b"), 1)
+  # `key = .` is true for the ordinary missing value only.
+  expect_identical(chr_cmp(key, NA_real_, "=="), c(TRUE, FALSE, FALSE, FALSE))
+  expect_identical(chr_cmp(key, NA_real_, "!="), c(FALSE, TRUE, TRUE, TRUE))
+  expect_identical(chr_cmp(NA_real_, key, "=="), c(TRUE, FALSE, FALSE, FALSE))
+  # A tag written in either case names the same special missing value.
+  expect_identical(chr_cmp(key, haven::tagged_na("A"), "=="), c(FALSE, TRUE, FALSE, FALSE))
+  # SAS orders ._ < . < .A < ... < .Z, all below every number.
+  expect_identical(chr_cmp(key, NA_real_, ">"), c(FALSE, TRUE, TRUE, TRUE))
+  expect_identical(chr_cmp(key, haven::tagged_na("a"), "<="), c(TRUE, TRUE, FALSE, FALSE))
+  expect_identical(chr_cmp(key, haven::tagged_na("a"), ">="), c(FALSE, TRUE, TRUE, TRUE))
+  expect_true(chr_cmp(haven::tagged_na("_"), NA_real_, "<"))
+  expect_identical(chr_cmp(key, -1e300, "<"), c(TRUE, TRUE, TRUE, FALSE))
+  expect_identical(chr_cmp(key, NA_real_), c(0L, 1L, 1L, 1L))
+  expect_identical(chr_cmp(NA_real_, key), c(0L, -1L, -1L, -1L))
+  # A missing value that carries no tag is the ordinary one.
+  expect_identical(chr_cmp(c(NA_integer_, 1L), NA_real_, "=="), c(TRUE, FALSE))
+  expect_true(chr_cmp(NaN, NA_real_, "=="))
+  expect_true(chr_cmp(NA, NA_real_, "=="))
+  # Numbers and ordinary missing values compare as before.
+  expect_identical(chr_cmp(c(61, 70, NA), c(61, 60, NA), op = "=="), c(TRUE, FALSE, TRUE))
+  expect_identical(chr_cmp(c(1, NA, 3), c(1, 2, 2), op = "<"), c(FALSE, TRUE, FALSE))
+  expect_identical(chr_cmp(c(1, NA, 3), c(1, 2, 2)), c(0L, -1L, 1L))
+  expect_identical(chr_cmp(numeric(), NA_real_, "=="), logical())
+})
+
+test_that("sas_sort orders a later BY variable within the missing values of an earlier one", {
+  # Every missing value of a BY variable is one BY value, so the next BY
+  # variable decides the order among those rows.
+  rows <- data.frame(id = c(2, 1, 2), obs = 1:3)
+  sites <- list(blank = "", padded = c("", "  ", NA), integer = NA_integer_,
+                number = NA_real_, factor = factor(c("", NA, "")), logical = NA)
+  for (kind in names(sites)) {
+    d <- cbind(site = sites[[kind]], rows)
+    expect_identical(sas_sort(d, by = c("site", "id"))$obs, c(2L, 1L, 3L), info = kind)
+    expect_identical(sas_sort(d, by = c("site", "id"), descending = "site")$obs,
+                     c(2L, 1L, 3L), info = kind)
+    expect_identical(sas_sort(d, by = c("site", "id"), descending = "id")$obs,
+                     c(1L, 3L, 2L), info = kind)
+    # NODUPKEY: rows 1 and 3 hold the same BY values and are not neighbours
+    # in the input.
+    expect_identical(sas_sort(d, by = c("site", "id"), nodupkey = TRUE)$obs,
+                     c(2L, 1L), info = kind)
+    expect_identical(sas_sort(d, by = c("site", "id"), descending = "id", nodupkey = TRUE)$obs,
+                     c(1L, 2L), info = kind)
+  }
+  # Missing and present values of the first BY variable together.
+  mixed <- data.frame(site = c("B", "", "A", NA, "B", ""), id = c(1, 2, 1, 1, 1, 2), obs = 1:6)
+  expect_identical(sas_sort(mixed, by = c("site", "id"))$obs, c(4L, 2L, 6L, 3L, 1L, 5L))
+  expect_identical(sas_sort(mixed, by = c("site", "id"), nodupkey = TRUE)$obs, c(4L, 2L, 3L, 1L))
+  expect_identical(sas_sort(mixed, by = c("site", "id"), descending = "site", nodupkey = TRUE)$obs,
+                   c(1L, 3L, 4L, 2L))
+})
+
+test_that("sas_sort with nodupkey keeps the first row of each SAS BY value", {
+  # Special missing values are different BY values.
+  special <- data.frame(key = c(NA_real_, haven::tagged_na("a"), haven::tagged_na("b"), 1), obs = 1:4)
+  expect_identical(sas_sort(special, by = "key", nodupkey = TRUE)$obs, 1:4)
+  repeated <- data.frame(key = c(haven::tagged_na("a"), NA, haven::tagged_na("A"), NaN, 2, 2), obs = 1:6)
+  expect_identical(sas_sort(repeated, by = "key", nodupkey = TRUE)$obs, c(2L, 1L, 5L))
+
+  # Trailing blanks do not distinguish values, and a blank value is the missing one.
+  text <- data.frame(key = c("A", "A ", "B", "", NA), obs = 1:5)
+  expect_identical(sas_sort(text, by = "key", nodupkey = TRUE)$obs, c(4L, 1L, 3L))
+  expect_identical(sas_sort(transform(text, key = factor(key)), by = "key", nodupkey = TRUE)$obs,
+                   c(4L, 1L, 3L))
+
+  # Every BY variable takes part, in either direction.
+  two <- data.frame(g = c("x", "x", "y", "x", "x"), n = c(2L, NA, 1L, 2L, NA), obs = 1:5)
+  expect_identical(sas_sort(two, by = c("g", "n"), descending = "n", nodupkey = TRUE)$obs,
+                   c(1L, 2L, 3L))
+  expect_identical(sas_sort(two, by = c("g", "n"), nodupkey = TRUE)$obs, c(2L, 1L, 3L))
+
+  # Without the option every row is kept.
+  expect_identical(sas_sort(text, by = "key")$obs, c(4L, 5L, 1L, 2L, 3L))
+  expect_identical(nrow(sas_sort(text[0, ], by = "key", nodupkey = TRUE)), 0L)
+  expect_identical(sas_sort(text[2, ], by = "key", nodupkey = TRUE)$obs, 2L)
+})

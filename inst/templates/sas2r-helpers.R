@@ -30,6 +30,39 @@ chr_cmp <- function(a, b, op = NULL) {
     stop('chr_cmp: op must be NULL or one of "==", "!=", "<", "<=", ">", ">=". Use op = "==" for equality.',
          call. = FALSE)
   }
+  # Numeric operands in SAS order, as -1, 0 or 1. A missing value is below
+  # every number, and missing values are ordered among themselves: ._, then .,
+  # then .A to .Z. Each is equal only to itself, so `x = .` is false for .A.
+  # Special missing values are haven tagged NAs, read with lower-case tags
+  # while R code may write upper-case ones. A missing value with no tag, NaN
+  # included, is the ordinary one.
+  sas2r_numeric_order <- function(a, b) {
+    if (!length(a) || !length(b)) return(integer())
+    n <- max(length(a), length(b))
+    a <- rep_len(a, n); b <- rep_len(b, n)
+    # 0 for ._, 1 for ., 2-27 for .A-.Z, 28 for a number.
+    rank_of <- function(x) {
+      out <- rep(28L, length(x))
+      miss <- is.na(x)
+      if (!any(miss)) return(out)
+      out[miss] <- 1L
+      if (is.double(x)) {
+        tag <- tolower(haven::na_tag(x[miss]))
+        tag[is.na(tag)] <- "."
+        rank <- match(tag, c("_", ".", letters)) - 1L
+        rank[is.na(rank)] <- 1L
+        out[miss] <- rank
+      }
+      out
+    }
+    a_rank <- rank_of(a); b_rank <- rank_of(b)
+    a_val <- as.numeric(a); b_val <- as.numeric(b)
+    a_val[a_rank < 28L] <- 0; b_val[b_rank < 28L] <- 0
+    order <- (a_rank > b_rank) - (a_rank < b_rank)
+    tied <- order == 0L
+    order[tied] <- (a_val[tied] > b_val[tied]) - (a_val[tied] < b_val[tied])
+    as.integer(order)
+  }
   if (missing(op) || is.null(op)) {
     if (is.character(a) || is.character(b)) {
       strip <- function(x) sub(" +$", "", x)
@@ -58,15 +91,7 @@ chr_cmp <- function(a, b, op = NULL) {
       }
       return(res)
     } else {
-      a_val <- ifelse(is.na(a), -Inf, a)
-      b_val <- ifelse(is.na(b), -Inf, b)
-      res <- integer(max(length(a), length(b)))
-      lt <- a_val < b_val
-      gt <- a_val > b_val
-      res[lt] <- -1L
-      res[gt] <- 1L
-      res[!lt & !gt] <- 0L
-      return(res)
+      return(sas2r_numeric_order(a, b))
     }
   }
   if (is.character(a) || is.character(b)) {
@@ -107,15 +132,14 @@ chr_cmp <- function(a, b, op = NULL) {
     }
     return(res)
   } else {
-    a_val <- ifelse(is.na(a), -Inf, a)
-    b_val <- ifelse(is.na(b), -Inf, b)
+    order <- sas2r_numeric_order(a, b)
     switch(op,
-      "==" = a_val == b_val,
-      "!=" = a_val != b_val,
-      "<"  = a_val < b_val,
-      "<=" = a_val <= b_val,
-      ">"  = a_val > b_val,
-      ">=" = a_val >= b_val
+      "==" = order == 0L,
+      "!=" = order != 0L,
+      "<"  = order < 0L,
+      "<=" = order <= 0L,
+      ">"  = order > 0L,
+      ">=" = order >= 0L
     )
   }
 }
@@ -435,16 +459,19 @@ sas2r_lib_member_path <- function(dir, member, ext) {
   file.path(dir, paste0(member, ext))
 }
 
-sas2r_lib_member_file <- function(reg, member) {
+sas2r_lib_member_file <- function(reg, member, list_files = NULL) {
   sas2r_lib_member_path("", member, "")
+  if (is.null(list_files)) list_files <- function(path) {
+    files <- list.files(path, full.names = TRUE)
+    files[!dir.exists(files)]
+  }
   write_dir <- if (!is.null(reg$write_path)) reg$write_path else reg$path
   read_dir <- if (!is.null(reg$read_path)) reg$read_path else reg$path
   locations <- list(list(path = write_dir, types = unique(c(reg$write, "rds", "sas7bdat", "xpt"))),
                     list(path = read_dir, types = unique(c(reg$engine, "rds", "sas7bdat", "xpt"))))
   for (location in locations) {
     if (is.null(location$path) || is.na(location$path) || !nzchar(location$path)) next
-    files <- list.files(location$path, full.names = TRUE)
-    files <- files[!dir.exists(files)]
+    files <- list_files(location$path)
     for (type in location$types) {
       hits <- files[tolower(basename(files)) == paste0(tolower(member), ".", type)]
       if (length(hits) > 1L) stop("Ambiguous dataset member: ", member, call. = FALSE)
@@ -461,7 +488,25 @@ lib_exists <- function(libref, member) {
       is.na(member) || !nzchar(member)) {
     stop('Use lib_exists("lib", "member") with two separate strings.', call. = FALSE)
   }
-  !is.null(sas2r_lib_member_file(sas2r_lib_entry(libref), member))
+  reg <- sas2r_lib_entry(libref)
+  found <- sas2r_lib_member_file(reg, member)
+  # A run collects what its programs tested for. The answer rests on the file
+  # found and on each folder searched before it that did not hold the member;
+  # no file is read, so lib_read() notes nothing of this. A file found is
+  # noted where its name stands: a link is there whatever it points to.
+  canonical <- function(path) normalizePath(path, winslash = "/", mustWork = FALSE)
+  dirs <- unique(c(if (!is.null(reg$write_path)) reg$write_path else reg$path,
+                   if (!is.null(reg$read_path)) reg$read_path else reg$path))
+  dirs <- canonical(dirs[!is.na(dirs) & nzchar(dirs)])
+  if (!is.null(found))
+    dirs <- dirs[seq_len(match(canonical(dirname(found$path)), dirs, nomatch = length(dirs) + 1L) - 1L)]
+  env <- sas2r_registry_env()
+  assign(".sas2r_presence_tested", union(
+    get0(".sas2r_presence_tested", envir = env, inherits = FALSE),
+    c(if (!is.null(found)) paste("found", member,
+        paste0(canonical(dirname(found$path)), "/", basename(found$path)), sep = "\t"),
+      if (length(dirs)) paste("absent", member, dirs, sep = "\t"))), envir = env)
+  !is.null(found)
 }
 
 lib_members <- function(libref) {
@@ -486,6 +531,13 @@ lib_members <- function(libref) {
     files <- list.files(dir, pattern = "\\.(rds|sas7bdat|xpt)$", full.names = TRUE, ignore.case = TRUE)
     names <- c(names, sub("\\.[^.]+$", "", basename(files[!dir.exists(files)])))
   }
+  # A run collects the folders its programs listed: the answer rests on every
+  # member file in them, and no file is read.
+  env <- sas2r_registry_env()
+  assign(".sas2r_presence_tested", union(
+    get0(".sas2r_presence_tested", envir = env, inherits = FALSE),
+    paste("listed", "", normalizePath(dirs, winslash = "/", mustWork = FALSE), sep = "\t")),
+    envir = env)
   names <- sort(unique(names[grepl("^[A-Za-z_][A-Za-z0-9_]*$", names)]), method = "radix")
   names[vapply(names, function(member) !is.null(sas2r_lib_member_file(reg, member)), logical(1))]
 }
@@ -575,6 +627,11 @@ lib_read <- function(libref, member, ...) {
         "\nSearched: ", paste(searched, collapse = ", "), "\nExecution root: ", root),
       identifiers = paste(libref, member, sep = "."))
   }
+  # A run collects the files its programs read, so that a read of an outside
+  # file that nothing tracks for changes does not go unnoticed.
+  env <- sas2r_registry_env()
+  assign(".sas2r_files_read", union(get0(".sas2r_files_read", envir = env, inherits = FALSE),
+                                    target$path), envir = env)
   df <- if (target$type == "rds") readRDS(target$path)
   else if (target$type == "sas7bdat") haven::read_sas(target$path)
   else if (target$type == "xpt") haven::read_xpt(target$path)
@@ -812,8 +869,7 @@ sas_uninitialized <- function(df, vars, type = "numeric") {
 # Runtime helpers: PROC SORT and MERGE. Part of the runtime every translated
 # program carries; see ?sas2r_runtime.
 
-# NOTE: NODUPKEY dedups adjacent sorted keys; distinct() semantics match only after sorting -- which this pipeline guarantees.
-sas_sort <- function(df, by, descending = character(), ...) {
+sas_sort <- function(df, by, descending = character(), nodupkey = FALSE, ...) {
   # Rank of each SAS missing value, used to order BY values: NA where x is not
   # missing, 0 for ._, 1 for . (an untagged NA or NaN), 2-27 for .A-.Z. Special
   # missing values are haven tagged NAs; haven reads them with lower-case tags
@@ -868,13 +924,25 @@ sas_sort <- function(df, by, descending = character(), ...) {
       x[x == "" & !is.na(x)] <- NA_character_
       x <- match(x, sort(unique(x), method = "radix", na.last = NA))
     }
-    if (desc) {
-      rank(-xtfrm(x), na.last = TRUE, ties.method = "min")
-    } else {
-      rank(xtfrm(x), na.last = FALSE, ties.method = "min")
-    }
+    # Every missing value is the same BY value and the smallest one. rank()
+    # would give each missing value a position of its own, and a later BY
+    # variable could then not order the rows that share it.
+    key <- rank(xtfrm(x), na.last = "keep", ties.method = "min")
+    key[is.na(key)] <- 0
+    if (desc) -key else key
   })
   ord <- do.call(order, c(cols, list(method = "radix")))
+  if (isTRUE(nodupkey) && length(ord) > 1L) {
+    # NODUPKEY keeps the first row of each BY value. Two rows hold the same
+    # BY values exactly when they have the same sort key in every BY variable:
+    # the key ignores trailing blanks, gives a blank and a missing character
+    # value one position, and keeps special missing values apart. The rows
+    # are ordered by these keys, so equal ones are next to each other.
+    n <- length(ord)
+    repeated <- rep(TRUE, n - 1L)
+    for (key in cols) repeated <- repeated & key[ord[-1L]] == key[ord[-n]]
+    ord <- ord[c(TRUE, !repeated)]
+  }
   df[ord, , drop = FALSE]
 }
 

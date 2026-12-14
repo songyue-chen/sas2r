@@ -69,7 +69,9 @@ emit_data_step <- function(ir, src_file = "") {
                   Filter(function(s) s$kind == "rename", tail_steps))
   for (s in tail_steps) {
     piece <- switch(s$kind,
-      keep = sprintf("dplyr::select(%s)", paste(s$vars, collapse = ", ")),
+      # KEEP names variables and does not move them: the result keeps the
+      # order the data set has, not the order the statement lists.
+      keep = sprintf("dplyr::select(dplyr::everything() & c(%s))", paste(s$vars, collapse = ", ")),
       drop = sprintf("dplyr::select(-c(%s))", paste(s$vars, collapse = ", ")),
       rename = sprintf("dplyr::rename(%s)",
         paste(sprintf("%s = %s", s$pairs[, "new"], s$pairs[, "old"]),

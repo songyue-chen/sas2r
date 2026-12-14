@@ -7,7 +7,7 @@ test_that("helper documentation stays synchronized with the runtime help", {
 test_that("helper call checks reject invented arguments using actual signatures", {
   for (code in c('sas_merge(a, b, by = "id", all.x = TRUE)',
                  'sas_merge(a, b, by = "id", in_a = "left")',
-                 'sas_sort(df, "id", nodupkey = TRUE)',
+                 'sas_sort(df, "id", unique = TRUE)',
                  'sas_if_else(test = x, yes = y, no = z)')) {
     expect_true(any(lint_r_code(code)$kind == "helper_misuse"), info = code)
   }
@@ -15,6 +15,7 @@ test_that("helper call checks reject invented arguments using actual signatures"
                  'sas_merge(by = "id", b = right, a = left, keep = "full")',
                  'sas_sum(x, y, z)', 'sas_min(a = x, b = y)',
                  'wrapper <- function(...) sas_sum(...)',
+                 'sas_sort(df, "id", nodupkey = TRUE)',
                  'x |> sas_sort("id")')) {
     expect_false(any(lint_r_code(code)$kind == "helper_misuse"), info = code)
   }
@@ -43,7 +44,8 @@ test_that("the shared helper reference includes argument rules and return values
   expect_match(docs$chr_cmp$text, 'integer vector of -1, 0, 1', fixed = TRUE)
   expect_match(docs$chr_cmp$text, 'op = "=="', fixed = TRUE)
   expect_match(docs$sas_sort$text, 'descending: Character vector', fixed = TRUE)
-  expect_match(docs$sas_sort$text, 'Returns:\ndf reordered.', fixed = TRUE)
+  expect_match(docs$sas_sort$text, 'nodupkey: TRUE for PROC SORT NODUPKEY', fixed = TRUE)
+  expect_match(docs$sas_sort$text, 'Returns:\ndf reordered, without the later rows of a repeated BY value', fixed = TRUE)
   expect_match(docs$sas_merge$text, 'a, b: Data frames, in statement order.', fixed = TRUE)
   expect_match(docs$sas_merge$text, 'Returns:\nThe merged data frame.', fixed = TRUE)
   expect_match(docs$split_ds$text, 'lib', fixed = TRUE)

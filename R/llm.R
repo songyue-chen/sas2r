@@ -247,6 +247,26 @@ new_llm <- function(request, provider, capabilities = NULL, model = NULL,
   ), class = "sas2r_llm", audit_redactor = audit_redactor)
 }
 
+# What identifies the model behind a role's saved evidence. The adapter's
+# `model` is its base model; a `tiers` entry sends a role's requests to another
+# one. The identity names the model the role's tier selects, the same one
+# run_agent() asks, so changing that model alone makes the evidence stale.
+# Several roles give one identity; when their models differ it lists each.
+# With no tier mapping the result is the adapter's own fields, unchanged.
+llm_role_identity <- function(llm, roles, project_dir = NULL,
+                              fields = c("provider", "model", "endpoint", "api_version",
+                                         "model_parameters")) {
+  if (is.null(llm)) return(NULL)
+  specs <- tryCatch(load_agent_specs(project_dir = project_dir), error = function(e) list())
+  models <- lapply(stats::setNames(roles, roles), function(role) {
+    tier <- specs[[role]]$tier %||% "frontier"
+    tryCatch(llm_capabilities_for(llm, tier = tier)$model, error = function(e) NULL) %||% llm$model
+  })
+  identity <- llm[fields]
+  identity["model"] <- list(if (length(unique(models)) == 1L) models[[1L]] else models)
+  identity
+}
+
 llm_audit_redactor <- function(llm) {
   redactor <- attr(llm, "audit_redactor", exact = TRUE)
   if (is.function(redactor)) redactor else redact_llm_secrets

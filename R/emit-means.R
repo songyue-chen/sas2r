@@ -82,11 +82,15 @@ emit_proc_means <- function(us) {
   allowed_tokens <- c("proc", "class", "var", "output", "run", "quit")
   if (!all(tolower(code_rows$first_token) %in% allowed_tokens)) return(reject)
 
+  # A statistic may not take the name of the class variable: the output
+  # would hold both under one name.
+  if (any(aliases %in% cls)) return(reject)
+
   src <- split_ds(norm_ds(data_in[1]))
   target <- split_ds(norm_ds(out_ds[1]))
-  parts <- vapply(seq_along(stat_ids), function(k) {
-    sprintf("%s = %s", aliases[k], means_stat_expr(stat_ids[k], v))
-  }, character(1))
+  stats <- summarise_from_input(aliases,
+    vapply(stat_ids, means_stat_expr, character(1), v = v, USE.NAMES = FALSE),
+    reads = rep(list(tolower(v)), length(aliases)))
 
   lines <- c(sprintf('%s <- lib_read("%s", "%s")', target[["member"]], src[["lib"]], src[["member"]]),
              "  sas2r_fold_names()",
@@ -94,7 +98,8 @@ emit_proc_means <- function(us) {
                sprintf("  dplyr::filter(!is.na(%s) & (!is.character(%s) | trimws(%s) != \"\"))", cls, cls, cls),
              if (length(cls)) sprintf("  dplyr::group_by(%s)", cls),
              sprintf("  dplyr::summarise(%s, `_freq_` = dplyr::n(), .groups = \"drop\")",
-                     paste(parts, collapse = ", ")))
+                     paste(stats$parts, collapse = ", ")),
+             stats$rename)
   code <- paste(lines, collapse = " |>\n")
   code <- paste0(code, sprintf('\nlib_write(%s, "%s", "%s")',
                                 target[["member"]], target[["lib"]], target[["member"]]))

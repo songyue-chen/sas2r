@@ -4,17 +4,23 @@
 \alias{sas2r_lib_member_file}
 \title{Find a dataset member without reading its contents}
 \usage{
-sas2r_lib_member_file(reg, member)
+sas2r_lib_member_file(reg, member, list_files = NULL)
 }
 \arguments{
 \item{reg}{A resolved library registry entry.}
 
 \item{member}{A dataset member name, without a path or extension.}
+
+\item{list_files}{Optional function that returns the member files of a
+directory. A caller that looks up many members passes one that lists
+each directory once.}
 }
 \value{
 A list containing \code{type} and \code{path}, or \code{NULL} for an absent member.
-The write directory precedes the read directory; formats are tried in
-RDS, SAS7BDAT, XPT order. Directories are not dataset member files.
+The write directory precedes the read directory. In each, the
+library's own format is tried first (its \code{write} format in the write
+directory, its \code{engine} in the read directory), then RDS, SAS7BDAT and
+XPT. Directories are not dataset member files.
 }
 \description{
 Find a dataset member without reading its contents

@@ -24,7 +24,9 @@ pipe and never call `library()`.
 | SAS construct | Preferred R | Keep in mind |
 |---|---|---|
 | DATA step assignments, IF/THEN/ELSE, WHERE, IF ... DELETE | `dplyr::mutate`, `dplyr::if_else`, `dplyr::case_when`, `dplyr::filter` | Comparisons that may see missing values go through `chr_cmp()` or explicit `is.na()` guards: SAS missing is below every value in `<` and `>` tests. |
-| PROC SORT, BY-group FIRST./LAST., RETAIN within a group | `sas_sort()` first, then `dplyr::group_by` with `dplyr::row_number()`, `dplyr::n()`, `dplyr::lag()`, `cumsum()` | `dplyr::arrange` puts NA last; SAS sorts missing first. NODUPKEY is `dplyr::distinct` only after `sas_sort`. |
+| PROC SORT, BY-group FIRST./LAST., RETAIN within a group | `sas_sort()` first, then `dplyr::group_by` with `dplyr::row_number()`, `dplyr::n()`, `dplyr::lag()`, `cumsum()` | `dplyr::arrange` puts NA last; SAS sorts missing first. NODUPKEY is `sas_sort(..., nodupkey = TRUE)`: `dplyr::distinct` does not compare BY values as SAS does (trailing blanks, blank against missing, special missing values). |
+| Division | `x / dplyr::na_if(y, 0)` | SAS sets the result of a division by zero to missing; R gives `Inf` or `NaN`, which later comparisons and statistics treat as numbers. A nonzero constant divisor needs no guard. |
+| KEEP, DROP | `dplyr::select` | KEEP names variables and does not move them: `dplyr::select(dplyr::everything() & c(b, a))` keeps the order the data set has. |
 | MERGE ... BY | `sas_merge()` | A many-to-many MERGE has no join equivalent; keep the helper's refusal visible. |
 | PROC SQL joins and GROUP BY | `dplyr::inner_join`, `dplyr::left_join`, `dplyr::full_join`, `dplyr::summarise` | `COUNT(DISTINCT x)` excludes missing: `dplyr::n_distinct(x, na.rm = TRUE)`. Check how the source treats missing join keys before choosing `na_matches`. |
 | PROC MEANS, SUMMARY, FREQ | `dplyr::summarise`, `dplyr::count` | Keep `sas_mean()` and `sas_sum()` where SAS missing handling differs from `na.rm`; percentile definitions follow the statistical-defaults skill. |

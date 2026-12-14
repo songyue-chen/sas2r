@@ -1,3 +1,143 @@
+# sas2r 0.6.5
+
+- Do not accept a review whose verdict contradicts the rest of its answer. A
+  reviewer answer that says no material finding was found is sent back, with
+  the contradiction named and within the existing retry limit, when it lists
+  a material finding, lists a high-severity translation defect supported by
+  SAS and R evidence, or reports `static_runnability: material_issue`. If the
+  answer stays inconsistent, the review is recorded as unavailable and the
+  program needs review; the findings are kept in the record. The
+  contradiction alone never starts a repair. Before, such a program could be
+  reported as validated.
+
+- Record a text assertion on a PNG or JPEG output as not checked. Text drawn
+  in an image cannot be read back, so the output is marked `needs_review`.
+  Before, the output passed without the text being looked for.
+
+- Track input files read through a library that only a `LIBNAME` statement in
+  the SAS source binds. A change to such a file during a run blocks the run,
+  and a change between runs makes `resume = TRUE` discard the saved work, as
+  for a library bound in the configuration. Only the members the source
+  names are tracked, and a member the study itself writes is not. A name
+  counts where a statement reads the dataset and also where it is an argument
+  of a macro call, the default of a macro parameter or the value of a macro
+  variable. A name in a quoted string counts only where SAS takes the string
+  as a dataset name or as code: the dataset of a hash object, `OPEN()`,
+  `EXIST()`, `CALL SYMPUT`, `CALL SYMPUTX` and `CALL EXECUTE`. A member the
+  source names is tracked as it appears and as it goes, so a member that
+  `EXIST()` tests for blocks the run when it is created or removed during
+  the run. The tracking covers a folder whose name starts with a dot below a
+  configured library, which the listing of that library leaves out, and a
+  folder that a link in a configured library points into: the link covers
+  the one file it points to. A member that is itself a symbolic link is
+  tracked as a member of its own, by its name and the content it points to:
+  the run is blocked when the link appears, goes or is pointed at a file
+  with other content during the run, also where the files are tracked
+  through a configured library and stay as they were. Pointing a link at
+  another file with the same bytes is no change, as replacing a file by a
+  copy of itself is none. A link to nothing, and a link in a configured
+  library to a file in the output directory, are tracked as being there,
+  without content. Where the source binds one libref to several folders, a
+  member is tracked in the folder that holds it: a member that moves from
+  one of these folders to another blocks the run and makes `resume = TRUE`
+  discard the saved work, though its name and its content stay the same.
+  A member is tracked under its own name also where a link in a configured
+  library points to its file or to its folder: such a link keeps its name
+  and its content while the member moves or appears and the link is pointed
+  after it, so the link alone would not show the change. Where the path in
+  a `LIBNAME` statement passes through a symbolic link, the folder the path
+  leads to is tracked as well: pointing the link at another folder blocks
+  the run, also where the other folder holds the same files. On Windows R
+  cannot read a link. There the folder is tracked wherever the path leads to
+  another folder than it names, as it does through a junction, and a link to
+  nothing is not tracked as being there.
+  An input file that the source names inside the output directory is
+  refused with a request for a separate output directory, as a configured
+  library there already was.
+
+- Mark a run `needs_review`, with the reason `untracked_input`, when its
+  programs read a file that was not tracked for changes. This happens when a
+  library is bound only by a `LIBNAME` statement in the SAS source and the
+  member name is put together while the program runs, for example from macro
+  variables. The same holds when the programs only test whether such a
+  member is there, with `lib_exists()`, or list the members of the library,
+  with `lib_members()`: no file is read, but the result rests on files that
+  were not tracked. The report names the file, the place where a member was
+  looked for and not found, or the folder that was listed. A member that is
+  a symbolic link is judged by its own place in the library, so a read of
+  it or a test for it under such a name needs review even where the file it
+  points to is tracked. The other way round, a file that only a link
+  elsewhere points to needs review when the programs read it or test for it
+  under such a name in its own folder. So does a link to nothing or to a
+  file in the output directory that a configured library holds only through
+  a link to its folder. A test for a member the run wrote itself, or in
+  `WORK`, needs no review. Binding the library in the configuration tracks
+  every file in it. A file in the output directory that the run did not
+  write itself, such as a dataset an earlier run saved there, counts as
+  well, and the report then asks for a separate output directory. Before,
+  such a run could be reported as `migration_ready`.
+
+- Report in `sas_preflight()` the input file the generated R reads. When a
+  library folder holds one member in several formats, the configured engine's
+  file comes first, as in the read itself. Before, preflight always named the
+  RDS file.
+
+- Refresh saved work on `resume = TRUE` when the model behind a `tiers` entry
+  changes. Before, only the adapter's base `model` was compared, so a review
+  made by one model was reused after the tier was pointed at another.
+
+- Refuse a scanned project whose SAS source files changed after the scan.
+  `sas_translate()` and `sas_preflight()` stop with a rescan instruction and
+  write nothing. Before, the code came from the scan and the review read the
+  edited file.
+
+- Rule-based translation follows SAS in more cases:
+  - `PROC MEANS` and a `PROC SQL` summary compute every statistic from the
+    input when an output name equals the name of an input variable, as in
+    `mean=x n=n_obs`. Before, a later statistic was computed from the first
+    result. In a grouped `PROC SQL` query, a summary named like the grouping
+    column takes that column's place in the result. A query that also
+    selects or orders by the grouping column under that name, and a
+    `PROC MEANS` statistic named like the class variable, are left to the AI
+    translator.
+  - `KEEP` keeps the variables in the order of the dataset, not in the order
+    the statement lists them.
+  - `PROC SQL` writes the columns of the `SELECT` list, in that order, also
+    for a grouped query, and `ORDER BY` may name a column the query does not
+    select.
+  - A division by zero gives a missing value: `x / y` is written as
+    `x / dplyr::na_if(y, 0)` unless the divisor is a nonzero constant.
+    Before, the result was `Inf` or `NaN`, and a later comparison treated
+    `Inf` as a number.
+  - Arithmetic to the left of `IN` is done first: `a / b in (1, 2)` tests
+    the quotient, as `(a / b) in (1, 2)` does. Before, the generated R tested
+    `b` alone and divided `a` by the answer.
+  - Special missing values (`._`, `.A` to `.Z`) compare as in SAS: each is
+    equal only to itself, and they sort before every number. `x = .` no
+    longer selects `.A`. The literals `.A` to `.Z` and `._` are translated
+    as tagged missing values, and an `IN` list that holds a missing value
+    matches that missing value only: `x in (., 1)` no longer selects `.A`.
+    One limit remains: SAS gives `.` for a calculation on a special missing
+    value, while R keeps the tag, so a calculated value does not compare
+    equal to `.` in rule-based code. `sas_missing()` is true for both.
+  - `PROC SORT NODUPKEY` is translated to `sas_sort(..., nodupkey = TRUE)`,
+    a new argument. BY values are compared as SAS compares them: trailing
+    blanks are ignored, a blank value equals a missing one, and special
+    missing values stay distinct. The first row of each BY group is kept.
+  - `sas_sort()` treats the missing values of a character, integer, logical
+    or factor BY variable as one value, so a later BY variable orders the
+    rows that share it. Before, such rows kept their input order whatever
+    the later BY variables held.
+
+- The header of a generated program names no translation route. Before, a
+  program written by the AI translator was also labelled a deterministic
+  translation.
+
+- Require a PDF output to end with `%%EOF` on a line of its own, and find
+  that line when the file holds binary data near its end. Before, a complete
+  file with such data could fail the structure check, and a file that had
+  lost only its last line passed it.
+
 # sas2r 0.6.2
 
 - Work with haven 2.6.0. That version keeps a column's SAS format in a new

@@ -300,19 +300,27 @@ sas2r_lib_member_path <- function(dir, member, ext) {
 #' @param reg A resolved library registry entry.
 #' @param member A dataset member name, without a path or extension.
 #' @return A list containing `type` and `path`, or `NULL` for an absent member.
-#'   The write directory precedes the read directory; formats are tried in
-#'   RDS, SAS7BDAT, XPT order. Directories are not dataset member files.
+#'   The write directory precedes the read directory. In each, the
+#'   library's own format is tried first (its `write` format in the write
+#'   directory, its `engine` in the read directory), then RDS, SAS7BDAT and
+#'   XPT. Directories are not dataset member files.
+#' @param list_files Optional function that returns the member files of a
+#'   directory. A caller that looks up many members passes one that lists
+#'   each directory once.
 #' @keywords internal
-sas2r_lib_member_file <- function(reg, member) {
+sas2r_lib_member_file <- function(reg, member, list_files = NULL) {
   sas2r_lib_member_path("", member, "")
+  if (is.null(list_files)) list_files <- function(path) {
+    files <- list.files(path, full.names = TRUE)
+    files[!dir.exists(files)]
+  }
   write_dir <- if (!is.null(reg$write_path)) reg$write_path else reg$path
   read_dir <- if (!is.null(reg$read_path)) reg$read_path else reg$path
   locations <- list(list(path = write_dir, types = unique(c(reg$write, "rds", "sas7bdat", "xpt"))),
                     list(path = read_dir, types = unique(c(reg$engine, "rds", "sas7bdat", "xpt"))))
   for (location in locations) {
     if (is.null(location$path) || is.na(location$path) || !nzchar(location$path)) next
-    files <- list.files(location$path, full.names = TRUE)
-    files <- files[!dir.exists(files)]
+    files <- list_files(location$path)
     for (type in location$types) {
       hits <- files[tolower(basename(files)) == paste0(tolower(member), ".", type)]
       if (length(hits) > 1L) stop("Ambiguous dataset member: ", member, call. = FALSE)
@@ -346,7 +354,25 @@ lib_exists <- function(libref, member) {
       is.na(member) || !nzchar(member)) {
     stop('Use lib_exists("lib", "member") with two separate strings.', call. = FALSE)
   }
-  !is.null(sas2r_lib_member_file(sas2r_lib_entry(libref), member))
+  reg <- sas2r_lib_entry(libref)
+  found <- sas2r_lib_member_file(reg, member)
+  # A run collects what its programs tested for. The answer rests on the file
+  # found and on each folder searched before it that did not hold the member;
+  # no file is read, so lib_read() notes nothing of this. A file found is
+  # noted where its name stands: a link is there whatever it points to.
+  canonical <- function(path) normalizePath(path, winslash = "/", mustWork = FALSE)
+  dirs <- unique(c(if (!is.null(reg$write_path)) reg$write_path else reg$path,
+                   if (!is.null(reg$read_path)) reg$read_path else reg$path))
+  dirs <- canonical(dirs[!is.na(dirs) & nzchar(dirs)])
+  if (!is.null(found))
+    dirs <- dirs[seq_len(match(canonical(dirname(found$path)), dirs, nomatch = length(dirs) + 1L) - 1L)]
+  env <- sas2r_registry_env()
+  assign(".sas2r_presence_tested", union(
+    get0(".sas2r_presence_tested", envir = env, inherits = FALSE),
+    c(if (!is.null(found)) paste("found", member,
+        paste0(canonical(dirname(found$path)), "/", basename(found$path)), sep = "\t"),
+      if (length(dirs)) paste("absent", member, dirs, sep = "\t"))), envir = env)
+  !is.null(found)
 }
 
 #' List ordinary dataset members in a configured library
@@ -398,6 +424,13 @@ lib_members <- function(libref) {
     files <- list.files(dir, pattern = "\\.(rds|sas7bdat|xpt)$", full.names = TRUE, ignore.case = TRUE)
     names <- c(names, sub("\\.[^.]+$", "", basename(files[!dir.exists(files)])))
   }
+  # A run collects the folders its programs listed: the answer rests on every
+  # member file in them, and no file is read.
+  env <- sas2r_registry_env()
+  assign(".sas2r_presence_tested", union(
+    get0(".sas2r_presence_tested", envir = env, inherits = FALSE),
+    paste("listed", "", normalizePath(dirs, winslash = "/", mustWork = FALSE), sep = "\t")),
+    envir = env)
   names <- sort(unique(names[grepl("^[A-Za-z_][A-Za-z0-9_]*$", names)]), method = "radix")
   names[vapply(names, function(member) !is.null(sas2r_lib_member_file(reg, member)), logical(1))]
 }
@@ -561,6 +594,11 @@ lib_read <- function(libref, member, ...) {
         "\nSearched: ", paste(searched, collapse = ", "), "\nExecution root: ", root),
       identifiers = paste(libref, member, sep = "."))
   }
+  # A run collects the files its programs read, so that a read of an outside
+  # file that nothing tracks for changes does not go unnoticed.
+  env <- sas2r_registry_env()
+  assign(".sas2r_files_read", union(get0(".sas2r_files_read", envir = env, inherits = FALSE),
+                                    target$path), envir = env)
   df <- if (target$type == "rds") readRDS(target$path)
   else if (target$type == "sas7bdat") haven::read_sas(target$path)
   else if (target$type == "xpt") haven::read_xpt(target$path)
