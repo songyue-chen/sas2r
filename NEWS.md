@@ -41,6 +41,13 @@
   and the translation rules now say so and tell the reviewer to raise no
   finding about a `LIBNAME` call or a format it lacks.
 
+- Record why an answer written before the tool phase ended was not used. The
+  model log gives the reason, an answer that a role's own check rejected is
+  counted apart from one that does not match the output schema, and the check's
+  findings are sent with the request for the final answer. The usage summary
+  shows the accepted answers for each role. An answer that leaves out a field
+  the schema allows to be null is read with null for it.
+
 - Do not accept a review whose verdict contradicts the rest of its answer. A
   reviewer answer that says no material finding was found is sent back, with
   the contradiction named and within the existing retry limit, when it lists
