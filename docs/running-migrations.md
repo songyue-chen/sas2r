@@ -642,6 +642,14 @@ variable has that variable's length: give the pair after each assignment to
 it, as in `sas_attrib(out, copied = c(key = "code"), like = read)`. A `RENAME`
 keeps the length when the pair is given, as in
 `sas_attrib(out, renamed = c(key = "code"))` after `rename code = key;`.
+
+A variable the step makes has no label in SAS unless a `LABEL` statement
+gives one. R hands a computed column the label of the column it came from, so
+after `m = n + 1;` the new `m` would be saved with the label of `n`. Name the
+variables just assigned, as in `sas_attrib(out, assigned = "m", like = read)`:
+only they are compared with the dataset read, and one it lacks keeps no label
+but the one `labels` gives in the same call.
+
 Programs translated by rule get these calls after each assignment and each
 `RENAME`. In those programs a first value fixes a length only where it is one
 quoted literal of plain ASCII text, or one variable whose length is declared

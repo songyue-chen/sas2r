@@ -65,9 +65,12 @@ variable has in the dataset the step read: pass that dataset as
 sas_attrib(like = ) after an assignment and before a statement that tests the
 assigned variable, and give a RENAME pair as renamed so the length follows the
 variable. A new variable first assigned another variable (key = code;) has that
-variable's length: give the pair as copied after each assignment to it. A value
-cut to a declared length is what SAS stores; never widen a length or leave out
-the cut to keep a value whole. The run report counts what was cut.
+variable's length: give the pair as copied after each assignment to it. A
+variable the step makes has no label unless LABEL gives one, but R hands a
+computed column the label of the column it came from (m = n + 1): name the
+variables just assigned as assigned. A value cut to a declared length is what
+SAS stores; never widen a length or leave out the cut to keep a value whole.
+The run report counts what was cut.
 
 ## Readable report tables
 

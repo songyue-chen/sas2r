@@ -239,27 +239,27 @@ test_that("each assignment is followed by the length and label of its variable",
   # length of the first quoted literal for a variable the dataset lacks, the
   # dataset's own for one it has.
   expect_identical(code[c(4, 5)], c('dplyr::mutate(c = "B") |>',
-    'sas_attrib(lengths = c(c = "$1"), like = out[names(out) %in% "c"]) |>'))
-  expect_identical(code[7L], 'sas_attrib(like = out[names(out) %in% "n"]) |>')
+    'sas_attrib(assigned = "c", lengths = c(c = "$1"), like = out) |>'))
+  expect_identical(code[7L], 'sas_attrib(assigned = "n", like = out) |>')
   expect_match(code[8L], "dplyr::mutate(hit = ", fixed = TRUE)
-  expect_identical(code[9L], 'sas_attrib(like = out[names(out) %in% "hit"]) |>')
+  expect_identical(code[9L], 'sas_attrib(assigned = "hit", like = out) |>')
   expect_match(code[10L], "dplyr::select(", fixed = TRUE)
   # The first statement that assigns fixes the length, also under a condition
   # and for every later assignment: a literal by its own length, another
   # variable by the length that variable has when the step runs.
   code <- lines("data out; set a; if id = 9 then sev = 'MILD';\nsev = 'SEVERE';\nx = Sev;\nx = 'LONGER';\nrun;")
   expect_identical(grep("sas_attrib", code, value = TRUE), c(
-    rep('sas_attrib(lengths = c(sev = "$4"), like = out[names(out) %in% "sev"]) |>', 2L),
-    'sas_attrib(copied = c(x = "sev"), like = out[names(out) %in% "x"]) |>',
-    'sas_attrib(copied = c(x = "sev"), like = out[names(out) %in% "x"])'))
+    rep('sas_attrib(assigned = "sev", lengths = c(sev = "$4"), like = out) |>', 2L),
+    'sas_attrib(assigned = "x", copied = c(x = "sev"), like = out) |>',
+    'sas_attrib(assigned = "x", copied = c(x = "sev"), like = out)'))
   # Only a first value that is one variable and no more names it; a variable
   # assigned to itself, or first assigned anything else, names none.
   code <- lines("data out; set a; if id = 1 then y = base;\nz = 'N';\nz = base;\nv = V;\nw = base || 'X';\nw = base;\nrun;")
   expect_identical(grep("sas_attrib", code, value = TRUE), c(
-    'sas_attrib(copied = c(y = "base"), like = out[names(out) %in% "y"]) |>',
-    rep('sas_attrib(lengths = c(z = "$1"), like = out[names(out) %in% "z"]) |>', 2L),
-    'sas_attrib(like = out[names(out) %in% "v"]) |>',
-    'sas_attrib(like = out[names(out) %in% "w"]) |>', 'sas_attrib(like = out[names(out) %in% "w"])'))
+    'sas_attrib(assigned = "y", copied = c(y = "base"), like = out) |>',
+    rep('sas_attrib(assigned = "z", lengths = c(z = "$1"), like = out) |>', 2L),
+    'sas_attrib(assigned = "v", like = out) |>',
+    'sas_attrib(assigned = "w", like = out) |>', 'sas_attrib(assigned = "w", like = out)'))
   measured <- function(value) {
     found <- regmatches(step(sprintf("data out; set a; v = %s; run;", value)), regexpr('c\\(v = "\\$[0-9]+"\\)', step(
       sprintf("data out; set a; v = %s; run;", value))))
@@ -442,6 +442,43 @@ test_that("a new variable first assigned another variable takes that variable's 
     truncation("MERGE", "key", 2L, 4L, 2L, 2L), truncation("assignment", "wide", 4L, 6L, 1L, 2L),
     truncation("assignment", "b", 2L, 6L, 1L, 2L), truncation("assignment", "part", 2L, 4L, 2L, 2L),
     truncation("assignment", "key", 2L, 3L, 1L, 2L)))
+})
+
+test_that("a variable the step makes has no label, whatever column its value came from", {
+  skip_if_not_installed("dplyr")
+  first <- sas_attrib(data.frame(id = c(1, 2), code = c("A", "B"), other = c("WXYZ", "WXYZ"), n = c(1, 2),
+    plain = c("p", "q")), lengths = c(code = "$2", other = "$4"), labels = c(code = "Code", other = "Other", n = "Count"))
+  long <- data.frame(id = c(1, 2), code = c("LONGVALUE", "LONGVALUE"))
+  run <- rule_run(list(first = first, long = long), c(
+    # Made by a copy, by a calculation, by a literal and then a copy, and under a condition.
+    "data work.made; set raw.first; key=code; m=n+1; lit='AB'; lit=other; if id=2 then part=code; run;",
+    # A variable the dataset has keeps its own label, or none, whatever is assigned to it.
+    "data work.kept; set raw.first; n=n+1; code=other; plain=code; run;",
+    # After a RENAME the new variable still has none and the old one its own.
+    "data work.moved; set raw.first; key=code; rename key=k2 n=count; keep id key n; run;",
+    # The next step reads the variables as they were written.
+    "data work.later; set work.made; key='X'; m=m*2; keep id key m; run;",
+    # A copy renamed to the name of its source is not that variable: the
+    # length declared for `code` says nothing about `plain`.
+    "data work.back; set raw.first; plain=code; drop code; rename plain=code; keep id plain; run;",
+    "data work.merged; merge work.back raw.long; by id; run;"),
+    c("made", "kept", "moved", "later", "back", "merged"))
+  labels <- function(member) Filter(Negate(is.null), lapply(run$data[[member]], attr, "label"))
+  expect_identical(labels("made"), list(code = "Code", other = "Other", n = "Count"))
+  expect_identical(attributes(run$data$made$key), list(sas2r_length = c(key = 2L)))
+  expect_identical(run$data$made$m, c(2, 3))
+  expect_identical(as.vector(run$data$made$lit), c("WX", "WX"))
+  expect_identical(attributes(run$data$made$lit), list(sas2r_length = c(lit = 2L)))
+  expect_identical(labels("kept"), list(code = "Code", other = "Other", n = "Count"))
+  expect_null(attributes(run$data$kept$plain))
+  expect_identical(labels("moved"), list(count = "Count"))
+  expect_identical(attributes(run$data$moved$k2), list(sas2r_length = c(k2 = 2L)))
+  expect_length(labels("later"), 0L)
+  expect_identical(run$data$later$m, c(4, 6))
+  expect_null(attributes(run$data$back$code))
+  expect_identical(as.vector(run$data$merged$code), c("LONGVALUE", "LONGVALUE"))
+  expect_identical(run$notes, list(truncation("assignment", "lit", 2L, 4L, 2L, 2L),
+    truncation("assignment", "code", 2L, 4L, 2L, 2L)))
 })
 
 test_that("a renamed variable keeps its length for the SET and MERGE that follow", {

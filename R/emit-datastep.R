@@ -34,8 +34,9 @@ emit_data_step <- function(ir, src_file = "") {
   # it. An assignment changes neither. R makes a new column on assignment, so
   # a step that assigns runs its statements as a second pipeline over the
   # dataset read, and each assignment is followed at once by sas_attrib():
-  # `like` holds the assigned variable as the dataset read has it. For a
-  # variable the dataset lacks, `lengths` holds the length a first quoted
+  # `assigned` names the variable and `like` is the dataset read, which
+  # describes it where it has it. A variable the dataset lacks is one the
+  # step makes: it has no label, `lengths` holds the length a first quoted
   # literal gives it, and `copied` names the variable first assigned to it,
   # whose length it takes. The value is cut, and the cut counted, before the
   # next statement can read, overwrite or delete it.
@@ -70,10 +71,10 @@ emit_data_step <- function(ir, src_file = "") {
   conform <- function(var) {
     width <- first[[var]]$length
     source <- first[[var]]$copied
-    sprintf("    sas_attrib(%slike = %s[names(%s) %%in%% \"%s\"])",
+    sprintf("    sas_attrib(assigned = \"%s\", %slike = %s)", var,
       if (!is.na(width)) sprintf("lengths = c(%s = \"$%d\"), ", var, width)
       else if (!is.na(source)) sprintf("copied = c(%s = \"%s\"), ", var, source) else "",
-      outp[["member"]], outp[["member"]], var)
+      outp[["member"]])
   }
   pieces <- if (assigns) sprintf("%s <- %s", outp[["member"]], outp[["member"]]) else read
   cmts <- ""

@@ -57,6 +57,16 @@
   declared length through the `copied` argument. Before, such a step kept
   the longer value, and a comparison or a later `MERGE` saw it whole.
 
+- Give a variable that a DATA step makes no label, as SAS does. R hands a
+  computed column the label of the column it came from, so after `m = n + 1;`
+  or `key = code;` the new variable was saved with the label of `n` or
+  `code`. `sas_attrib()` takes the names of the variables just assigned as
+  `assigned` and removes that label from one the dataset in `like` lacks; a
+  label for it is given in `labels`. Translation by rule names each assigned
+  variable. A length that came along with a copied column is removed as
+  well, so a copy renamed to the name of its source is not taken for that
+  variable by a later `SET` or `MERGE`.
+
 - Count the values cut to a declared character length. `sas_attrib()`,
   `sas_set()` and `sas_merge()` signal a message when a value loses
   characters, and the run report lists each case under the SAS log notes: the

@@ -10,7 +10,8 @@ sas_attrib(
   labels = NULL,
   like = NULL,
   renamed = NULL,
-  copied = NULL
+  copied = NULL,
+  assigned = NULL
 )
 }
 \arguments{
@@ -35,6 +36,10 @@ name.}
 variable first assigned to it, as \code{c(key = "code")} for \code{key = code;}:
 a variable the dataset in \code{like} lacks takes that variable's declared
 length. Give it after each assignment to the new variable.}
+
+\item{assigned}{\code{NULL}, or the names of the variables the step has just
+assigned, with \code{like}: only they are compared with it, and one it lacks
+has no label but the one \code{labels} gives.}
 }
 \value{
 \code{df} with the declared lengths and labels applied. Names match
@@ -79,7 +84,9 @@ that follows \code{SET} changes nothing; a \code{LENGTH} that stands before \cod
 declared on the dataset before the step reads it. A length does not pass
 to a column of another name: after a \code{RENAME}, give the pair in \code{renamed},
 and for a variable the step makes from another, as in \code{key = code;}, in
-\code{copied}.
+\code{copied}. A variable the step makes has no label in SAS, while R hands a
+computed column the label of the column it came from: name the variables
+just assigned in \code{assigned}.
 
 A cut that loses characters is what SAS stores, so the length is never
 widened to keep a value whole. It is signalled as a message, and a run

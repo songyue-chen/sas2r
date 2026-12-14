@@ -559,7 +559,9 @@ sas_set <- function(..., id = NULL) {
 #' declared on the dataset before the step reads it. A length does not pass
 #' to a column of another name: after a `RENAME`, give the pair in `renamed`,
 #' and for a variable the step makes from another, as in `key = code;`, in
-#' `copied`.
+#' `copied`. A variable the step makes has no label in SAS, while R hands a
+#' computed column the label of the column it came from: name the variables
+#' just assigned in `assigned`.
 #'
 #' A cut that loses characters is what SAS stores, so the length is never
 #' widened to keep a value whole. It is signalled as a message, and a run
@@ -581,6 +583,9 @@ sas_set <- function(..., id = NULL) {
 #'   variable first assigned to it, as `c(key = "code")` for `key = code;`:
 #'   a variable the dataset in `like` lacks takes that variable's declared
 #'   length. Give it after each assignment to the new variable.
+#' @param assigned `NULL`, or the names of the variables the step has just
+#'   assigned, with `like`: only they are compared with it, and one it lacks
+#'   has no label but the one `labels` gives.
 #' @return `df` with the declared lengths and labels applied. Names match
 #'   columns in any letter case.
 #' @seealso [sas_set()], [sas_uninitialized()], [sas2r_runtime]
@@ -595,7 +600,8 @@ sas_set <- function(..., id = NULL) {
 #' step$arm <- sas_if_else(step$usubjid == "02", "Placebo", step$arm)
 #' sas_attrib(step, like = out)$arm
 #' @export
-sas_attrib <- function(df, lengths = NULL, labels = NULL, like = NULL, renamed = NULL, copied = NULL) {
+sas_attrib <- function(df, lengths = NULL, labels = NULL, like = NULL, renamed = NULL, copied = NULL,
+                       assigned = NULL) {
   if (!is.data.frame(df)) stop("sas_attrib(): df must be a data frame", call. = FALSE)
   if (!is.null(like) && !is.data.frame(like)) {
     stop("sas_attrib(): like is the data frame the step read, whose variables keep their length and label",
@@ -627,7 +633,16 @@ sas_attrib <- function(df, lengths = NULL, labels = NULL, like = NULL, renamed =
     stop('sas_attrib(): copied is a named character vector, new variable = the variable first assigned ',
          'to it, such as c(key = "code")', call. = FALSE)
   }
-  for (given in list(lengths, labels, renamed, copied)) {
+  if (!is.null(assigned) && !(is.character(assigned) && !anyNA(assigned) &&
+                              all(grepl("^[A-Za-z_][A-Za-z0-9_]*$", assigned)))) {
+    stop('sas_attrib(): assigned names the variables the step has just assigned, such as c("aval", "chg")',
+         call. = FALSE)
+  }
+  if (!is.null(assigned) && is.null(like)) {
+    stop("sas_attrib(): assigned needs like, the data frame the step read, to tell a variable the step ",
+         "makes from one it read", call. = FALSE)
+  }
+  for (given in list(lengths, labels, renamed, copied, if (!is.null(assigned)) structure(assigned, names = assigned))) {
     twice <- names(given)[duplicated(tolower(names(given)))]
     if (length(twice)) stop("sas_attrib(): name each variable once; ", twice[[1L]],
                             " is named twice", call. = FALSE)
@@ -745,14 +760,34 @@ sas_attrib <- function(df, lengths = NULL, labels = NULL, like = NULL, renamed =
     from <- which(tolower(names(like)) == tolower(old_name(name)))
     if (length(from) == 1L) from else NA_integer_
   }
+  # A length recorded under another variable's name came with a column R
+  # copied. It describes nothing here, and would be taken for this variable's
+  # own after a RENAME to that name.
+  not_its_own <- function(at) {
+    width <- attr(df[[at]], "sas2r_length", exact = TRUE)
+    !is.null(width) && !identical(names(width), tolower(names(df)[[at]]))
+  }
+  # `assigned` names the variables a statement has just assigned. Only they
+  # are compared with the dataset read, and one that dataset lacks is a
+  # variable the step makes. SAS gives such a variable no label; R gave it
+  # the label of the column its value was computed from, as in `m = n + 1`.
+  # A LABEL for it is `labels` in this call, which is applied last.
+  for (name in assigned) {
+    at <- column(name)
+    if (is.na(at) || !is.na(described(names(df)[[at]]))) next
+    if (!is.null(attr(df[[at]], "label", exact = TRUE))) attr(df[[at]], "label") <- NULL
+    if (not_its_own(at)) attr(df[[at]], "sas2r_length") <- NULL
+  }
   for (at in seq_along(df)) {
     name <- names(df)[[at]]
+    if (!is.null(assigned) && !tolower(name) %in% tolower(assigned)) next
     from <- described(name)
     if (is.na(from) || identical(df[[at]], like[[from]])) next
     label <- attr(like[[from]], "label", exact = TRUE)
     if (!tolower(name) %in% tolower(names(labels)) &&
         !identical(attr(df[[at]], "label", exact = TRUE), label)) attr(df[[at]], "label") <- label
     width <- declared_length(like[[from]], names(like)[[from]])
+    if (is.na(width) && not_its_own(at)) attr(df[[at]], "sas2r_length") <- NULL
     value <- df[[at]]
     if (is.na(width) || !(is.character(value) || is.factor(value))) next
     had <- attributes(value)

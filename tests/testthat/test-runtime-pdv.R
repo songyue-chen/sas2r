@@ -565,6 +565,54 @@ test_that("sas_attrib gives a variable first assigned another variable that vari
   }
 })
 
+test_that("sas_attrib gives a variable the step makes no label from another column", {
+  for (attrib in runtime_copies("sas_attrib")) {
+    first <- attrib(data.frame(id = c(1, 2), code = c("A", "B"), n = c(1, 2), plain = c("p", "q")),
+      lengths = c(code = "$2"), labels = c(code = "Code", n = "Count"))
+    # R gives a computed column what the column it came from carries.
+    step <- first
+    step$key <- step$code
+    step$m <- step$n + 1
+    expect_identical(attr(step$key, "label"), "Code")
+    expect_identical(attr(step$m, "label"), "Count")
+    out <- attrib(step, assigned = c("key", "M"), like = first)
+    expect_null(attributes(out$key))
+    expect_identical(out$m, c(2, 3))
+    expect_identical(out[names(first)], first)
+    # A LABEL for the new variable is given in the same call. A variable that
+    # is not named is left as it is.
+    out <- attrib(step, labels = c(m = "More"), assigned = "m", like = first)
+    expect_identical(attr(out$m, "label"), "More")
+    expect_identical(attr(out$key, "label"), "Code")
+    expect_null(attr(attrib(step, labels = c(m = " "), assigned = "m", like = first)$m, "label"))
+    # With the pair, the length is recorded as the new variable's own.
+    out <- attrib(step, copied = c(key = "code"), assigned = "key", like = first)
+    expect_identical(attributes(out$key), list(sas2r_length = c(key = 2L)))
+    # Only the variables named are compared with the dataset read.
+    step$code <- c("A", "LONG")
+    step$n <- c(5, 6)
+    out <- attrib(step, assigned = "N", like = first)
+    expect_identical(attr(out$n, "label"), "Count")
+    expect_identical(out$code, step$code)
+    out <- suppressMessages(attrib(step, assigned = "code", like = first))
+    expect_identical(as.vector(out$code), c("A", "LO"))
+    expect_identical(attr(out$code, "label"), "Code")
+    expect_identical(out$n, step$n)
+    # A variable the dataset has without a label or a length takes neither
+    # from the column assigned to it, named or not.
+    step$plain <- first$code
+    expect_identical(attr(step$plain, "sas2r_length"), c(code = 2L))
+    expect_null(attributes(attrib(step, assigned = "plain", like = first)$plain))
+    expect_null(attributes(suppressMessages(attrib(step, like = first))$plain))
+    expect_identical(attrib(first, assigned = "absent", like = first), first)
+    # Without the dataset read there is no telling a new variable from an old.
+    expect_error(attrib(step, assigned = "m"), "needs like")
+    expect_error(attrib(step, assigned = c("m", "M"), like = first), "named twice")
+    expect_error(attrib(step, assigned = c(1, 2), like = first), "assigned")
+    expect_error(attrib(step, assigned = "not a name", like = first), "assigned")
+  }
+})
+
 test_that("sas_set takes the label and format of each variable in input order", {
   for (set in runtime_copies("sas_set")) {
     later <- data.frame(x = haven::labelled(7, label = "SECOND"))
