@@ -56,12 +56,21 @@
   now lists them for a person to read.
 
 - Report a generated program that lacks the `sas2r_libname_assign()` call for
-  a `LIBNAME` statement whose own path the run selected, or that replaces the
-  compiled format catalog `.sas2r_formats`, as a failed mechanical check. The
-  program is sent back with the call to add. Before, a reviewer had to notice
-  either case. Nothing is asked of the R of a startup file: it is never run,
-  and the translation rules now say so and tell the reviewer to raise no
-  finding about a `LIBNAME` call or a format it lacks.
+  a `LIBNAME` statement whose own path the run selected, or that replaces or
+  removes the compiled format catalog `.sas2r_formats`, as a failed mechanical
+  check. The program is sent back with the call to add. Before, a reviewer
+  had to notice either case. Nothing is asked of the R of a startup file: it
+  is never run, and the translation rules now say so and tell the reviewer to
+  raise no finding about a `LIBNAME` call or a format it lacks.
+
+- Check the order of the `LIBNAME` calls for a libref that a program binds
+  more than once. A program that assigned a libref to one folder, read it,
+  and assigned it to a second folder passed the check with one call, or with
+  the two calls reversed, and then read both times from the same folder. The
+  calls now have to follow the statements, `LIBNAME ... CLEAR` included. This
+  is checked where every such call is a top-level call with a literal libref
+  and path; the reviewer still judges the other cases and where each call
+  stands among the steps that read the library.
 
 - Record why an answer written before the tool phase ended was not used. The
   model log gives the reason, an answer that a role's own check rejected is

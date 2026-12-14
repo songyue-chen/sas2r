@@ -68,7 +68,7 @@ check_program_revision <- function(r_path, contract = NULL, registry = NULL, hel
     code_for_lint <- deparse_expressions(drop_module_bootstrap(parsed))
   }
 
-  lint_res <- lint_r_code(code_for_lint, allowlist = allowlist)
+  lint_res <- lint_for_component(lint_r_code(code_for_lint, allowlist = allowlist), project, contract$component_id)
   if (!is.null(helper_patch)) {
     helper_lint <- lint_helper_patch(helper_patch$content %||% "", allowlist = allowlist)
     if (nrow(helper_lint)) helper_lint$detail <- paste0(helper_patch$path %||% "candidate helpers", ": ", helper_lint$detail)

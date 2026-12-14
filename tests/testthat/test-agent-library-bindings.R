@@ -212,3 +212,64 @@ test_that("a missing LIBNAME call is sent back to the translator before any revi
   expect_match(report$component_evidence$copy$mechanical_retry$errors,
     "no sas2r_libname_assign() call for raw", fixed = TRUE)
 })
+
+test_that("the calls for a libref bound more than once follow the order of its LIBNAME statements", {
+  root <- withr::local_tempdir()
+  one <- file.path(root, "one"); dir.create(one)
+  two <- file.path(root, "two"); dir.create(two)
+  configured <- file.path(root, "configured"); dir.create(configured)
+  source <- file.path(root, "prog.sas")
+  assign <- function(path) sprintf('sas2r_libname_assign("raw", %s)', deparse(path))
+  copy <- function(out) sprintf('lib_write(lib_read("raw", "src"), "work", "%s")', out)
+  problems <- function(project, ...) check_component_library_assignments(paste(c(...), collapse = "\n"), project, "prog")
+
+  writeLines(c(sprintf("libname raw %s;", deparse(one)), "data work.a; set raw.src; run;",
+    sprintf("libname raw %s;", deparse(two)), "data work.b; set raw.src; run;"), source)
+  project <- sas_project(source)
+  expect_length(problems(project, assign(one), copy("a"), assign(two), copy("b")), 0L)
+  # Without the second call both steps read the first folder.
+  left_out <- problems(project, assign(one), copy("a"), copy("b"))
+  expect_length(left_out, 1L)
+  expect_match(left_out, "lint_error [library_binding]", fixed = TRUE)
+  expect_match(left_out, "binds raw more than once", fixed = TRUE)
+  expect_match(left_out, sprintf('sas2r_libname_assign("raw", %s,', deparse(normalizePath(two, winslash = "/"))),
+               fixed = TRUE)
+  expect_length(problems(project, assign(one), copy("a"), assign(one), copy("b")), 1L)
+  expect_length(problems(project, assign(two), copy("a"), assign(one), copy("b")), 1L)
+  expect_length(problems(project, assign(one), copy("a"), assign(two), copy("b"), assign(one)), 1L)
+  # Saying the same binding twice changes nothing.
+  expect_length(problems(project, assign(one), assign(one), copy("a"), assign(two), copy("b")), 0L)
+  # A call inside a branch or a function may or may not run: the order is not
+  # judged here and stays with the review.
+  expect_length(problems(project, assign(one), copy("a"), paste("if (ready)", assign(two)), copy("b")), 0L)
+  expect_length(problems(project, assign(one), copy("a"),
+    paste("rebind <- function()", assign(one)), "rebind()", copy("b")), 0L)
+  expect_length(problems(project, assign(one), copy("a"), 'sas2r_libname_assign("raw", folder)', copy("b")), 0L)
+
+  code_file <- withr::local_tempfile(fileext = ".R")
+  writeLines(c(assign(one), copy("a"), copy("b")), code_file)
+  checks <- check_program_revision(code_file, contract = list(component_id = "prog"), project = project)
+  expect_false(checks$pass)
+  expect_match(paste(checks$errors, collapse = "\n"), "binds raw more than once", fixed = TRUE)
+
+  # CLEAR after a source assignment: with no configured library the libref is
+  # gone, and the R code has to clear it too.
+  writeLines(c(sprintf("libname raw %s;", deparse(one)), "data work.a; set raw.src; run;",
+    "libname raw clear;", "data work.b; set work.a; run;"), source)
+  project <- sas_project(source)
+  expect_length(problems(project, assign(one), copy("a")), 1L)
+  expect_length(problems(project, assign(one), copy("a"), 'sas2r_libname_clear("raw")'), 0L)
+  # With a configured library, CLEAR puts that one back.
+  project <- sas_project(source, config = list(libraries = list(raw = list(path = configured, engine = "rds"))))
+  expect_length(problems(project, assign(one), copy("a"), copy("b")), 1L)
+  expect_length(problems(project, assign(one), copy("a"), assign(configured), copy("b")), 0L)
+
+  # A first statement that leaves the configured library in force needs no
+  # call, as for a libref bound once; the assignment after it does.
+  writeLines(c('libname raw "no/such/folder";', "data work.a; set raw.src; run;",
+    sprintf("libname raw %s;", deparse(two)), "data work.b; set raw.src; run;"), source)
+  project <- sas_project(source, config = list(libraries = list(raw = list(path = configured, engine = "rds"))))
+  expect_length(problems(project, copy("a"), assign(two), copy("b")), 0L)
+  expect_length(problems(project, assign(configured), copy("a"), assign(two), copy("b")), 0L)
+  expect_length(problems(project, assign(two), copy("a"), assign(configured), copy("b")), 1L)
+})

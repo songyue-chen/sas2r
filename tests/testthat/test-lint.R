@@ -228,7 +228,16 @@ test_that("code that replaces the compiled format catalog is a lint error", {
     '.sas2r_formats = list()',
     'f <- function() .sas2r_formats <<- list()',
     'assign(".sas2r_formats", list())',
-    'if (TRUE) { .sas2r_formats <- list(yn = 1) }')) {
+    'if (TRUE) { .sas2r_formats <- list(yn = 1) }',
+    # Taking the catalog away hides it just as a new value does.
+    '.sas2r_formats <- NULL',
+    '.sas2r_formats = NULL',
+    'assign(".sas2r_formats", NULL)',
+    'rm(.sas2r_formats)',
+    'rm(x, .sas2r_formats)',
+    'rm(list = ".sas2r_formats")',
+    'rm(list = c("x", ".sas2r_formats"))',
+    'remove(".sas2r_formats")')) {
     expect_length(replaced(code), 1L)
     expect_match(replaced(code), "autoexec.R", fixed = TRUE)
   }
@@ -239,7 +248,27 @@ test_that("code that replaces the compiled format catalog is a lint error", {
     '.sas2r_formats <- c(.sas2r_formats, list(built = 1))',
     '.sas2r_formats <- utils::modifyList(get0(".sas2r_formats"), list(built = 1))',
     'x <- sas_put(1, "yn.")',
+    'rm(x)',
+    'rm(list = setdiff(ls(), keep))',
     'formats <- .sas2r_formats')) {
     expect_length(replaced(code), 0L)
   }
+})
+
+test_that("the catalog rule is not applied to a startup unit, whose R is never run", {
+  root <- withr::local_tempdir()
+  writeLines("proc format; value yn 1='Y' 0='N'; run;", file.path(root, "autoexec.sas"))
+  writeLines("data work.a; x = 1; run;", file.path(root, "prog.sas"))
+  project <- sas_project(root)
+  code_file <- withr::local_tempfile(fileext = ".R")
+  writeLines('.sas2r_formats <- list(yn = list(type = "numeric"))', code_file)
+  expect_false(any(grepl("format_catalog_replaced",
+    check_program_revision(code_file, contract = list(component_id = "setup"), project = project)$errors)))
+  # A program does run, so there the rule stands.
+  expect_true(any(grepl("format_catalog_replaced",
+    check_program_revision(code_file, contract = list(component_id = "prog"), project = project)$errors)))
+  lint <- lint_r_code(readLines(code_file))
+  expect_false("format_catalog_replaced" %in% lint_for_component(lint, project, "setup")$kind)
+  expect_true("format_catalog_replaced" %in% lint_for_component(lint, project, "prog")$kind)
+  expect_true("format_catalog_replaced" %in% lint_for_component(lint, NULL, "setup")$kind)
 })

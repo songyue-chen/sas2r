@@ -78,6 +78,66 @@ check_component_library_assignments <- function(code, project, component_id) {
         ". Add the resolved LIBNAME operation where the statement stands: ",
         paste(lines[!startsWith(lines, "#")], collapse = " ")))
     }
+    errors <- c(errors, library_rebinding_errors(expressions, bindings[bindings$kind == "statement" &
+      bindings$unit_id %in% statements$unit_id & !bindings$libref %in% c("work", resolved$libref), ,
+      drop = FALSE], env, project$config$libraries))
   }
   unique(errors)
+}
+
+# A libref the unit binds more than once reads a different folder after each
+# statement, so one call that names any of the folders is not enough: the
+# calls have to bind the folders in the order of the statements. This is
+# decided only for what can be read off the code: every LIBNAME operation of
+# the program is a top-level call with a literal libref and path, and every
+# statement for the libref was resolved. A call inside a branch, a loop or a
+# function, a computed name or path, and a statement the plan left conditional
+# or unbound are not interpreted; the review keeps those, and it keeps where
+# each call stands among the steps that read the library.
+library_rebinding_errors <- function(expressions, rows, env, seed) {
+  helpers <- c("sas2r_libname_assign", "sas2r_libname_clear")
+  literal <- function(x) is.character(x) && length(x) == 1L && !is.na(x)
+  operations <- lapply(as.list(expressions), function(expr) {
+    if (!is.call(expr)) return(NULL)
+    name <- if (is.name(expr[[1L]])) as.character(expr[[1L]]) else
+      if (is.call(expr[[1L]]) && identical(expr[[1L]][[1L]], as.name("::")) &&
+          identical(expr[[1L]][[2L]], as.name("sas2r"))) as.character(expr[[1L]][[3L]]) else ""
+    if (!name %in% helpers) return(NULL)
+    call <- tryCatch(match.call(get(name, mode = "function"), expr), error = function(e) NULL)
+    list(libref = if (literal(call$libref)) tolower(call$libref) else NA_character_,
+      binding = if (name == "sas2r_libname_clear") "<clear>" else
+        if (literal(call$read_path)) sas2r_assignment_path(call$read_path, env) else NA_character_)
+  })
+  operations <- Filter(Negate(is.null), operations)
+  if (sum(all.names(expressions) %in% helpers) > length(operations) ||
+      any(vapply(operations, function(op) is.na(op$libref), logical(1)))) return(character())
+  # Each binding once: saying it again changes nothing.
+  changes <- function(x) x[c(TRUE, x[-1L] != x[-length(x)])]
+  errors <- character()
+  for (libref in unique(rows$libref[duplicated(rows$libref)])) {
+    stated <- rows[rows$libref == libref, , drop = FALSE]
+    stated <- stated[order(stated$unit_id, stated$use_line), , drop = FALSE]
+    bound <- stated$status == "bound" & !is.na(stated$selected_path)
+    if (!all(bound | stated$action %in% "clear")) next
+    expected <- ifelse(bound, vapply(stated$selected_path, function(path)
+      if (is.na(path)) NA_character_ else sas2r_assignment_path(path, env), ""), "<clear>")
+    actual <- vapply(Filter(function(op) identical(op$libref, libref), operations), `[[`, "", "binding")
+    if (anyNA(actual)) next
+    # A first statement that only leaves the configured library in force
+    # needs no call, as for a libref bound once.
+    optional <- cumprod(bound & !stated$selection_origin %in% "source")
+    accepted <- lapply(c(0L, seq_len(sum(optional))), function(skipped)
+      changes(expected[seq_along(expected) > skipped]))
+    if (any(vapply(accepted, identical, logical(1), changes(unname(actual))))) next
+    lines <- unlist(lapply(seq_len(nrow(stated)), function(i) {
+      emitted <- emit_libref_statement(stated[i, , drop = FALSE], seed)
+      paste0("line ", stated$use_line[[i]], ": ", paste(emitted[!startsWith(emitted, "#")], collapse = " "))
+    }))
+    errors <- c(errors, paste0(
+      "lint_error [library_binding]: the SAS source binds ", libref, " more than once and the R code's ",
+      "LIBNAME calls for it do not follow the statements. Each step reads the library its nearest ",
+      "LIBNAME statement above it bound. Perform each operation where its statement stands: ",
+      paste(lines, collapse = "; ")))
+  }
+  errors
 }
