@@ -374,7 +374,33 @@ source_named_input_files <- function(project, effective, outside, folder) {
 # also where the other folder has the same files. A path with no link in it
 # leads where the source says and has no entry. The key numbers the paths of
 # a libref as the key of a member does.
+#
+# R reads the target of a symbolic link on Unix-alikes, and there each part
+# of the path is asked whether it is a link. On Windows `Sys.readlink()`
+# answers "" for every path, also for a link and for a junction, while
+# `normalizePath()` follows both. There a path passes through a link when it
+# leads to another folder than its text reads.
 INPUT_FOLDER_LEADS_TO <- "leads to"
+links_are_readable <- function() .Platform$OS.type != "windows"
+
+# A path as its text reads, with no look at the file system: one kind of
+# separator, no `.` part, no doubled separator, and each `..` taken with the
+# part before it. A backslash separates on Windows and is part of a name
+# elsewhere.
+path_as_written <- function(path, windows = .Platform$OS.type == "windows") {
+  if (windows) path <- chartr("\\", "/", path)
+  start_of <- if (windows) "^(//[^/]+/[^/]+|[A-Za-z]:)?/*" else "^/*"
+  vapply(path, function(one) {
+    if (is.na(one)) return(NA_character_)
+    start <- regmatches(one, regexpr(start_of, one))
+    kept <- character()
+    for (part in strsplit(substring(one, nchar(start) + 1L), "/+")[[1L]]) {
+      if (part == "..") kept <- utils::head(kept, -1L)
+      else if (nzchar(part) && part != ".") kept <- c(kept, part)
+    }
+    paste0(sub("/+$", "/", start), paste(kept, collapse = "/"))
+  }, character(1), USE.NAMES = FALSE)
+}
 source_library_folder_links <- function(bindings, project_root) {
   libref <- tolower(bindings$libref)
   named <- paste(libref, bindings$source_path_expression, sep = "\r")
@@ -391,14 +417,22 @@ source_library_folder_links <- function(bindings, project_root) {
   full <- ifelse(is_abs_path(written), written,
                  if (rooted) file.path(project_root, written) else NA_character_)
   full <- sub("(?<=[^/\\\\])[/\\\\]+$", "", full, perl = TRUE)
-  through_link <- vapply(full, function(path) {
-    if (is.na(path)) return(FALSE)
-    parts <- path
-    while (!identical(dirname(parts[[1L]]), parts[[1L]])) parts <- c(dirname(parts[[1L]]), parts)
-    # The target of a path that is not there is missing, not empty.
-    target <- Sys.readlink(parts)
-    any(!is.na(target) & nzchar(target))
-  }, logical(1), USE.NAMES = FALSE) & !grepl("[&%]", written)
+  through_link <- !is.na(full) & !grepl("[&%]", written)
+  concrete <- full[through_link]
+  through_link[through_link] <- if (links_are_readable()) {
+    vapply(concrete, function(path) {
+      parts <- path
+      while (!identical(dirname(parts[[1L]]), parts[[1L]])) parts <- c(dirname(parts[[1L]]), parts)
+      # The target of a path that is not there is missing, not empty.
+      target <- Sys.readlink(parts)
+      any(!is.na(target) & nzchar(target))
+    }, logical(1), USE.NAMES = FALSE)
+  } else {
+    # Both sides are read the same way, so a folder that is not there yet,
+    # which is handed back as it was given, is no link.
+    path_as_written(normalizePath(concrete, winslash = "/", mustWork = FALSE)) !=
+      path_as_written(concrete)
+  }
   if (!any(through_link)) return(list())
   keys <- paste0("libname:", sub("\r.*$", "", paths), " folder",
                  ifelse(position > 1L, paste0(" #", position), ""))[through_link]

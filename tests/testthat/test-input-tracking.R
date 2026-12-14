@@ -274,11 +274,66 @@ test_that("lib_exists() and lib_members() note what they tested where a run can 
     note("listed", "", c(written, input))))
 })
 
-skip_if_no_links <- function() {
+# What R can do with a symbolic link here. On Windows it makes one and then
+# cannot read it, and cannot put another in its place.
+link_support <- function() {
   folder <- withr::local_tempdir()
-  file.create(file.path(folder, "a"))
-  made <- suppressWarnings(file.symlink(file.path(folder, "a"), file.path(folder, "b")))
-  if (!isTRUE(made)) testthat::skip("This file system cannot make a link")
+  for (name in c("a", "other")) file.create(file.path(folder, name))
+  link <- file.path(folder, "b")
+  made <- isTRUE(suppressWarnings(file.symlink(file.path(folder, "a"), link)))
+  read <- made && nzchar(Sys.readlink(link))
+  unlink(link)
+  c(made = made, read = read,
+    pointed = made && isTRUE(suppressWarnings(file.symlink(file.path(folder, "other"), link))))
+}
+skip_if_no_links <- function() {
+  if (!link_support()[["made"]]) testthat::skip("This file system cannot make a link")
+}
+# For the tests that point a link elsewhere, take one away or rest on a link
+# to nothing.
+skip_if_links_stay_unread <- function() {
+  can <- link_support()
+  if (!can[["read"]] || !can[["pointed"]]) {
+    testthat::skip("R cannot read a symbolic link here and point it elsewhere")
+  }
+}
+
+# A link to a folder. On Windows that is a junction: R cannot remove a
+# symbolic link it made for a folder there. The tests are not skipped on
+# Windows. A junction that cannot be made fails them, so a run that passes
+# there has run them.
+on_windows <- function() .Platform$OS.type == "windows"
+link_folder <- function(target, link) {
+  isTRUE(suppressWarnings(if (on_windows()) Sys.junction(target, link) else file.symlink(target, link)))
+}
+unlink_folder <- function(link) unlink(link, recursive = on_windows())
+skip_if_no_folder_links <- function() {
+  if (on_windows()) return(invisible())
+  folder <- withr::local_tempdir()
+  dir.create(file.path(folder, "a"))
+  if (!link_folder(file.path(folder, "a"), file.path(folder, "b"))) {
+    testthat::skip("This file system cannot link a folder")
+  }
+}
+
+# The scan as it runs where R reads no symbolic link, as on Windows: every
+# path reads as no link, and the scan knows that it cannot tell.
+local_unread_links <- function(env = parent.frame()) {
+  scan <- source_library_folder_links
+  as_on_windows <- new.env(parent = environment(scan))
+  as_on_windows$Sys.readlink <- function(paths) rep.int("", length(paths))
+  as_on_windows$links_are_readable <- function() FALSE
+  environment(scan) <- as_on_windows
+  local_mocked_bindings(source_library_folder_links = scan, .env = env)
+}
+# Runs a test each way the scan can tell that a path passes through a link:
+# by reading the link, and by where the path leads. Windows has the second.
+each_way_of_telling_a_link <- function(test) {
+  test()
+  if (!on_windows()) {
+    local_unread_links()
+    test()
+  }
 }
 
 test_that("lib_exists() notes a member that is a link at the place of the link", {
@@ -703,7 +758,7 @@ run_linked_member <- function(study, code, reads = "raw.src", before_review = NU
 }
 
 test_that("a member that is a link is tracked at its own place", {
-  skip_if_no_links()
+  skip_if_links_stay_unread()
   study <- linked_member_study(presence_tested$single_quoted)
   project <- sas_project(dirname(study$program), config = study$config)
   absent <- input_hash_manifest(project)
@@ -761,7 +816,7 @@ test_that("a file that a link and a library both hold is hashed once", {
 })
 
 test_that("a link in a configured library to a generated file or to nothing is tracked as being there", {
-  skip_if_no_links()
+  skip_if_links_stay_unread()
   root <- normalizePath(withr::local_tempdir(), winslash = "/")
   raw <- file.path(root, "raw")
   saved <- file.path(root, "runs", "previous", "outputs")
@@ -834,7 +889,7 @@ test_that("the advice for an untracked link to a generated file is a separate ou
 
 test_that("a member that is a link blocks the run when the link appears, goes or moves", {
   skip_if_not_installed("dplyr")
-  skip_if_no_links()
+  skip_if_links_stay_unread()
   cases <- list(
     stays = list(linked = TRUE),
     appears = list(linked = FALSE, change = function(study) study$link()),
@@ -862,7 +917,7 @@ test_that("a member that is a link blocks the run when the link appears, goes or
 
 test_that("a test under a name built at run time for a member that is a link is left for review", {
   skip_if_not_installed("dplyr")
-  skip_if_no_links()
+  skip_if_links_stay_unread()
   cases <- list(
     stays = list(linked = TRUE, flag = 1, where = "lookup.rds"),
     appears = list(linked = FALSE, change = function(study) study$link(), flag = 1,
@@ -886,7 +941,7 @@ test_that("a test under a name built at run time for a member that is a link is 
 
 test_that("a member that is a link and is read is tracked as the link points", {
   skip_if_not_installed("dplyr")
-  skip_if_no_links()
+  skip_if_links_stay_unread()
   code <- c("m <- 'lookup'", "lib_write(lib_read('raw', m), 'work', 'out')")
   rows <- function(tr) readRDS(file.path(tr$outputs_dir, "datasets", "work", "out.rds"))$y
 
@@ -917,7 +972,7 @@ test_that("a member that is a link and is read is tracked as the link points", {
 
 test_that("resume does not reuse saved work after a member that is a link appeared or went", {
   skip_if_not_installed("dplyr")
-  skip_if_no_links()
+  skip_if_links_stay_unread()
   study <- linked_member_study(presence_tested$upper_case_double_quoted)
   model <- scripted_translator(study, presence_flag_code, reads = "raw.src")
   migrate <- function(resume) {
@@ -945,7 +1000,7 @@ test_that("resume does not reuse saved work after a member that is a link appear
 
 test_that("a listing of a configured library notices a link to a generated file that appears or goes", {
   skip_if_not_installed("dplyr")
-  skip_if_no_links()
+  skip_if_links_stay_unread()
   cases <- list(stays = list(linked = TRUE), appears = list(linked = FALSE),
                 goes = list(linked = TRUE))
   for (case in names(cases)) {
@@ -1162,7 +1217,7 @@ published_study <- function(lookup_in = "incoming", env = parent.frame()) {
 }
 
 test_that("a member that a link in a configured library points to is tracked under its own name", {
-  skip_if_no_links()
+  skip_if_links_stay_unread()
   study <- published_study()
   project <- sas_project(dirname(study$program), config = study$config)
   hashed <- character()
@@ -1198,7 +1253,7 @@ test_that("a member that a link in a configured library points to is tracked und
 
 test_that("a member that moves blocks the run though a configured link follows it", {
   skip_if_not_installed("dplyr")
-  skip_if_no_links()
+  skip_if_links_stay_unread()
   cases <- list(
     stays = list(flags = c(arrived = 1, filed = 0)),
     moves_with_the_link = list(change = function(study) {
@@ -1232,7 +1287,7 @@ test_that("a member that moves blocks the run though a configured link follows i
 
 test_that("resume does not reuse saved work after a member moved and a configured link followed it", {
   skip_if_not_installed("dplyr")
-  skip_if_no_links()
+  skip_if_links_stay_unread()
   study <- published_study()
   model <- scripted_translator(study, study$code, reads = "raw.src",
                                writes = c("work.first", "work.out"), libname = FALSE)
@@ -1259,7 +1314,7 @@ test_that("resume does not reuse saved work after a member moved and a configure
 })
 
 test_that("a folder link in a configured library does not stand for the members of the folder", {
-  skip_if_no_links()
+  skip_if_no_folder_links()
   # The library lists the folder's files under the names it has for them.
   # The names the files have in the folder the source binds are other names:
   # a member can move to the next folder and the link be pointed after it.
@@ -1267,8 +1322,8 @@ test_that("a folder link in a configured library does not stand for the members 
   published <- file.path(study$root, "published")
   dir.create(published)
   point <- function(at) {
-    unlink(file.path(published, "sub"))
-    stopifnot(file.symlink(study$folders[[at]], file.path(published, "sub")))
+    unlink_folder(file.path(published, "sub"))
+    stopifnot(link_folder(study$folders[[at]], file.path(published, "sub")))
   }
   point("incoming")
   project <- sas_project(dirname(study$program),
@@ -1293,7 +1348,7 @@ test_that("a folder link in a configured library does not stand for the members 
 })
 
 test_that("an entry tracked as being there below a folder link has the library's name for it", {
-  skip_if_no_links()
+  skip_if_links_stay_unread()
   root <- normalizePath(withr::local_tempdir(), winslash = "/")
   incoming <- file.path(root, "incoming")
   published <- file.path(root, "published")
@@ -1323,7 +1378,7 @@ test_that("an entry tracked as being there below a folder link has the library's
 
 test_that("a test under a name built at run time in a folder a configured link points to is left for review", {
   skip_if_not_installed("dplyr")
-  skip_if_no_links()
+  skip_if_links_stay_unread()
   # The library has each entry of the folder under its own name for it,
   # whether it tracks the content or only that the entry is there. Neither
   # says anything about the name the entry has in the folder the source binds.
@@ -1382,7 +1437,7 @@ linked_folder_study <- function(lookup_in = "first", env = parent.frame()) {
   saveRDS(data.frame(x = 1:3), file.path(folders[["seed"]], "src.rds"))
   for (folder in folders[lookup_in]) saveRDS(data.frame(y = 4:6), file.path(folder, "lookup.rds"))
   current <- file.path(root, "current")
-  stopifnot(file.symlink(folders[[lookup_in[[1L]]]], current))
+  stopifnot(link_folder(folders[[lookup_in[[1L]]]], current))
   program <- file.path(root, "study", "program.sas")
   dir.create(dirname(program))
   writeLines(c(sprintf("libname seed '%s';", folders[["seed"]]),
@@ -1390,8 +1445,8 @@ linked_folder_study <- function(lookup_in = "first", env = parent.frame()) {
     "%let m = lookup;", "data work.out; set seed.src;",
     "  has_lookup = exist('raw.lookup') + 10 * exist(\"other.&m\"); run;"), program)
   point <- function(to) {
-    unlink(current)
-    stopifnot(file.symlink(folders[[to]], current))
+    unlink_folder(current)
+    stopifnot(link_folder(folders[[to]], current))
   }
   assign <- "sas2r_libname_assign('%s', '%s', engine = 'sas7bdat', write = 'rds')"
   list(root = root, folders = folders, program = program, out_dir = file.path(root, "run"),
@@ -1410,71 +1465,87 @@ linked_folder_study <- function(lookup_in = "first", env = parent.frame()) {
 }
 folder_entry <- function(folder) paste("leads to", folder)
 
+test_that("a path is read as its text says, with no look at the file system", {
+  expect_identical(
+    path_as_written(c("/a/b/../c", "/a/./b//c/", "/a/b/../../../c", "/", NA), windows = FALSE),
+    c("/a/c", "/a/b/c", "/c", "/", NA))
+  # A backslash separates on Windows and is part of a name elsewhere.
+  expect_identical(path_as_written("/a/b\\..\\c", windows = FALSE), "/a/b\\..\\c")
+  expect_identical(
+    path_as_written(c("C:\\study\\data\\..\\raw", "c:/study/./raw/", "C:/", "C:/..",
+                      "//server/share/a/../b"), windows = TRUE),
+    c("C:/study/raw", "c:/study/raw", "C:/", "C:/", "//server/share/b"))
+})
+
 test_that("the folder a source LIBNAME reaches through a link is tracked", {
-  skip_if_no_links()
-  study <- linked_folder_study()
-  project <- sas_project(dirname(study$program))
-  at_first <- input_hash_manifest(project)
-  # The library bound to a folder itself has no such entry: its folder is
-  # the one the source names.
-  members <- c("libname:raw/lookup.rds", "libname:seed/src.rds")
-  expect_named(at_first, c("libname:raw folder", members))
-  expect_identical(at_first[["libname:raw folder"]], folder_entry(study$folders[["first"]]))
-  expect_named(input_hash_manifest(project, metadata_only = TRUE), names(at_first))
+  skip_if_no_folder_links()
+  each_way_of_telling_a_link(function() {
+    study <- linked_folder_study()
+    project <- sas_project(dirname(study$program))
+    at_first <- input_hash_manifest(project)
+    # The library bound to a folder itself has no such entry: its folder is
+    # the one the source names.
+    members <- c("libname:raw/lookup.rds", "libname:seed/src.rds")
+    expect_named(at_first, c("libname:raw folder", members))
+    expect_identical(at_first[["libname:raw folder"]], folder_entry(study$folders[["first"]]))
+    expect_named(input_hash_manifest(project, metadata_only = TRUE), names(at_first))
 
-  # The member moves and the link is pointed after it. Each name of the
-  # library has the content it had, and the folder they stand in is another.
-  study$move("first", "second")
-  at_second <- input_hash_manifest(project)
-  expect_identical(at_second[members], at_first[members])
-  expect_identical(at_second[["libname:raw folder"]], folder_entry(study$folders[["second"]]))
+    # The member moves and the link is pointed after it. Each name of the
+    # library has the content it had, and the folder they stand in is another.
+    study$move("first", "second")
+    at_second <- input_hash_manifest(project)
+    expect_identical(at_second[members], at_first[members])
+    expect_identical(at_second[["libname:raw folder"]], folder_entry(study$folders[["second"]]))
 
-  # The same where both folders hold the same files and only the link moves.
-  both <- linked_folder_study(lookup_in = c("first", "second"))
-  project <- sas_project(dirname(both$program))
-  before <- input_hash_manifest(project)
-  both$point("second")
-  after <- input_hash_manifest(project)
-  expect_identical(after[members], before[members])
-  expect_false(identical(after, before))
+    # The same where both folders hold the same files and only the link moves.
+    both <- linked_folder_study(lookup_in = c("first", "second"))
+    project <- sas_project(dirname(both$program))
+    before <- input_hash_manifest(project)
+    both$point("second")
+    after <- input_hash_manifest(project)
+    expect_identical(after[members], before[members])
+    expect_false(identical(after, before))
+  })
 })
 
 test_that("a link anywhere in the path of a source LIBNAME is tracked, a path without one is not", {
-  skip_if_no_links()
-  root <- normalizePath(withr::local_tempdir(), winslash = "/")
-  held <- c("v1/sdtm", "v2/sdtm", "plain")
-  for (folder in c(held, "study")) dir.create(file.path(root, folder), recursive = TRUE)
-  for (folder in held) saveRDS(data.frame(x = 1:3), file.path(root, folder, "src.rds"))
-  current <- file.path(root, "current")
-  stopifnot(file.symlink(file.path(root, "v1"), current))
-  # One path is given in full and the others from the folder of the
-  # programs. The last libref is bound twice, the second time through the
-  # link, and its key has the number of that path as a member's key has.
-  writeLines(c(sprintf("libname deep '%s';", file.path(current, "sdtm")),
-    "libname near '../current/sdtm';", "libname plain '../plain';",
-    "data work.out; set deep.src near.src plain.src; run;",
-    "libname twice '../plain';", "libname twice '../current/sdtm';",
-    # A path can end in a slash, and the link can be its last part.
-    sprintf("libname whole '%s/';", current)),
-    file.path(root, "study", "program.sas"))
-  project <- sas_project(file.path(root, "study"))
-  first <- input_hash_manifest(project)
-  # Two librefs name one folder, and the member in it has one key.
-  expect_named(first, c("libname:deep folder", "libname:near folder", "libname:twice folder #2",
-                        "libname:whole folder", "libname:deep/src.rds", "libname:plain/src.rds"))
-  expect_identical(first[["libname:whole folder"]], folder_entry(file.path(root, "v1")))
-  expect_identical(first[["libname:deep folder"]], folder_entry(file.path(root, "v1", "sdtm")))
-  expect_identical(first[["libname:near folder"]], folder_entry(file.path(root, "v1", "sdtm")))
+  skip_if_no_folder_links()
+  each_way_of_telling_a_link(function() {
+    root <- normalizePath(withr::local_tempdir(), winslash = "/")
+    held <- c("v1/sdtm", "v2/sdtm", "plain")
+    for (folder in c(held, "study")) dir.create(file.path(root, folder), recursive = TRUE)
+    for (folder in held) saveRDS(data.frame(x = 1:3), file.path(root, folder, "src.rds"))
+    current <- file.path(root, "current")
+    stopifnot(link_folder(file.path(root, "v1"), current))
+    # One path is given in full and the others from the folder of the
+    # programs. The last libref is bound twice, the second time through the
+    # link, and its key has the number of that path as a member's key has.
+    writeLines(c(sprintf("libname deep '%s';", file.path(current, "sdtm")),
+      "libname near '../current/sdtm';", "libname plain '../plain';",
+      "data work.out; set deep.src near.src plain.src; run;",
+      "libname twice '../plain';", "libname twice '../current/sdtm';",
+      # A path can end in a slash, and the link can be its last part.
+      sprintf("libname whole '%s/';", current)),
+      file.path(root, "study", "program.sas"))
+    project <- sas_project(file.path(root, "study"))
+    first <- input_hash_manifest(project)
+    # Two librefs name one folder, and the member in it has one key.
+    expect_named(first, c("libname:deep folder", "libname:near folder", "libname:twice folder #2",
+                          "libname:whole folder", "libname:deep/src.rds", "libname:plain/src.rds"))
+    expect_identical(first[["libname:whole folder"]], folder_entry(file.path(root, "v1")))
+    expect_identical(first[["libname:deep folder"]], folder_entry(file.path(root, "v1", "sdtm")))
+    expect_identical(first[["libname:near folder"]], folder_entry(file.path(root, "v1", "sdtm")))
 
-  unlink(current)
-  stopifnot(file.symlink(file.path(root, "v2"), current))
-  second <- input_hash_manifest(project)
-  expect_identical(second[["libname:deep folder"]], folder_entry(file.path(root, "v2", "sdtm")))
-  expect_identical(second[["libname:near folder"]], folder_entry(file.path(root, "v2", "sdtm")))
-  # Read again, the study has the same file under the same name.
-  again <- input_hash_manifest(sas_project(file.path(root, "study")))
-  expect_identical(again[["libname:deep/src.rds"]], first[["libname:deep/src.rds"]])
-  expect_identical(again[["libname:deep folder"]], second[["libname:deep folder"]])
+    unlink_folder(current)
+    stopifnot(link_folder(file.path(root, "v2"), current))
+    second <- input_hash_manifest(project)
+    expect_identical(second[["libname:deep folder"]], folder_entry(file.path(root, "v2", "sdtm")))
+    expect_identical(second[["libname:near folder"]], folder_entry(file.path(root, "v2", "sdtm")))
+    # Read again, the study has the same file under the same name.
+    again <- input_hash_manifest(sas_project(file.path(root, "study")))
+    expect_identical(again[["libname:deep/src.rds"]], first[["libname:deep/src.rds"]])
+    expect_identical(again[["libname:deep folder"]], second[["libname:deep folder"]])
+  })
 })
 
 run_linked_folder <- function(study, before_review = NULL, model = NULL, resume = FALSE) {
@@ -1488,109 +1559,115 @@ run_linked_folder <- function(study, before_review = NULL, model = NULL, resume 
 
 test_that("a library folder link that is pointed elsewhere during the run blocks the run", {
   skip_if_not_installed("dplyr")
-  skip_if_no_links()
-  # With the link as it is, a test under the second libref finds the member
-  # the first libref tracks, or finds nothing that anything tracks.
-  there <- linked_folder_study(lookup_in = "second")
-  tr <- run_linked_folder(there)
-  expect_identical(tr$status, "migration_ready")
-  expect_identical(presence_flag(tr), 11)
-  apart <- linked_folder_study(lookup_in = "first")
-  tr <- run_linked_folder(apart)
-  expect_identical(tr$status, "needs_review")
-  expect_identical(unlist(first_bundle_record(tr)$untracked_inputs),
-                   file.path(apart$folders[["second"]], "lookup"))
-  expect_identical(presence_flag(tr), 1)
+  skip_if_no_folder_links()
+  each_way_of_telling_a_link(function() {
+    # With the link as it is, a test under the second libref finds the member
+    # the first libref tracks, or finds nothing that anything tracks.
+    there <- linked_folder_study(lookup_in = "second")
+    tr <- run_linked_folder(there)
+    expect_identical(tr$status, "migration_ready")
+    expect_identical(presence_flag(tr), 11)
+    apart <- linked_folder_study(lookup_in = "first")
+    tr <- run_linked_folder(apart)
+    expect_identical(tr$status, "needs_review")
+    expect_identical(unlist(first_bundle_record(tr)$untracked_inputs),
+                     file.path(apart$folders[["second"]], "lookup"))
+    expect_identical(presence_flag(tr), 1)
 
-  # The link is pointed at the second folder while the run is under way: with
-  # the member moving there, and with a copy of it in each folder. The names
-  # of the first libref keep their content either way.
-  cases <- list(member_moves = "first", only_the_link = c("first", "second"))
-  for (case in names(cases)) {
-    study <- linked_folder_study(lookup_in = cases[[case]])
-    done <- FALSE
-    change <- function() if (!done) {
-      done <<- TRUE
-      if (case == "member_moves") study$move("first", "second") else study$point("second")
+    # The link is pointed at the second folder while the run is under way: with
+    # the member moving there, and with a copy of it in each folder. The names
+    # of the first libref keep their content either way.
+    cases <- list(member_moves = "first", only_the_link = c("first", "second"))
+    for (case in names(cases)) {
+      study <- linked_folder_study(lookup_in = cases[[case]])
+      done <- FALSE
+      change <- function() if (!done) {
+        done <<- TRUE
+        if (case == "member_moves") study$move("first", "second") else study$point("second")
+      }
+      tr <- run_linked_folder(study, before_review = change)
+      record <- first_bundle_record(tr)
+      expect_identical(tr$status, "blocked", info = case)
+      expect_match(record$condition$message, "input files changed", fixed = TRUE, info = case)
+      members <- c("libname:raw/lookup.rds", "libname:seed/src.rds")
+      expect_identical(record$input_hashes_after[members], record$input_hashes_before[members],
+                       info = case)
+      expect_identical(record$input_hashes_before[["libname:raw folder"]],
+                       folder_entry(study$folders[["first"]]), info = case)
+      expect_identical(record$input_hashes_after[["libname:raw folder"]],
+                       folder_entry(study$folders[["second"]]), info = case)
     }
-    tr <- run_linked_folder(study, before_review = change)
-    record <- first_bundle_record(tr)
-    expect_identical(tr$status, "blocked", info = case)
-    expect_match(record$condition$message, "input files changed", fixed = TRUE, info = case)
-    members <- c("libname:raw/lookup.rds", "libname:seed/src.rds")
-    expect_identical(record$input_hashes_after[members], record$input_hashes_before[members],
-                     info = case)
-    expect_identical(record$input_hashes_before[["libname:raw folder"]],
-                     folder_entry(study$folders[["first"]]), info = case)
-    expect_identical(record$input_hashes_after[["libname:raw folder"]],
-                     folder_entry(study$folders[["second"]]), info = case)
-  }
+  })
 })
 
 test_that("a library folder link pointed at other data blocks the run though a library holds both folders", {
   skip_if_not_installed("dplyr")
-  skip_if_no_links()
-  # A configured library holds both folders in full, so every file is
-  # tracked and none of them changes. The library the source binds through
-  # the link has another member under the same name once the link moves.
-  root <- normalizePath(withr::local_tempdir(), winslash = "/")
-  versions <- file.path(root, "versions")
-  for (version in c("a", "b")) dir.create(file.path(versions, version), recursive = TRUE)
-  saveRDS(data.frame(x = 4:6), file.path(versions, "a", "src.rds"))
-  saveRDS(data.frame(x = 7:9), file.path(versions, "b", "src.rds"))
-  study <- list(input = file.path(root, "current"), program = file.path(root, "study", "program.sas"))
-  stopifnot(file.symlink(file.path(versions, "a"), study$input))
-  dir.create(dirname(study$program))
-  writeLines(c(sprintf("libname raw '%s';", study$input), "data work.out; set raw.src; run;"),
-             study$program)
-  done <- FALSE
-  repoint <- function() if (!done) {
-    done <<- TRUE
-    unlink(study$input)
-    stopifnot(file.symlink(file.path(versions, "b"), study$input))
-  }
-  tr <- suppressMessages(sas_translate(study$program,
-    config = list(outputs = list(datasets = "work.out"), libraries = list(shared = versions)),
-    out_dir = file.path(root, "run"),
-    llm = scripted_translator(study, "lib_write(lib_read('raw', 'src'), 'work', 'out')",
-                              reads = "raw.src", before_review = repoint)$llm,
-    execute = TRUE, max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
-  record <- first_bundle_record(tr)
-  expect_identical(tr$status, "blocked")
-  expect_match(record$condition$message, "input files changed", fixed = TRUE)
-  files <- c("shared/a/src.rds", "shared/b/src.rds")
-  expect_identical(record$input_hashes_after[files], record$input_hashes_before[files])
-  expect_identical(record$input_hashes_before[["libname:raw folder"]],
-                   folder_entry(file.path(versions, "a")))
-  expect_identical(record$input_hashes_after[["libname:raw folder"]],
-                   folder_entry(file.path(versions, "b")))
+  skip_if_no_folder_links()
+  each_way_of_telling_a_link(function() {
+    # A configured library holds both folders in full, so every file is
+    # tracked and none of them changes. The library the source binds through
+    # the link has another member under the same name once the link moves.
+    root <- normalizePath(withr::local_tempdir(), winslash = "/")
+    versions <- file.path(root, "versions")
+    for (version in c("a", "b")) dir.create(file.path(versions, version), recursive = TRUE)
+    saveRDS(data.frame(x = 4:6), file.path(versions, "a", "src.rds"))
+    saveRDS(data.frame(x = 7:9), file.path(versions, "b", "src.rds"))
+    study <- list(input = file.path(root, "current"), program = file.path(root, "study", "program.sas"))
+    stopifnot(link_folder(file.path(versions, "a"), study$input))
+    dir.create(dirname(study$program))
+    writeLines(c(sprintf("libname raw '%s';", study$input), "data work.out; set raw.src; run;"),
+               study$program)
+    done <- FALSE
+    repoint <- function() if (!done) {
+      done <<- TRUE
+      unlink_folder(study$input)
+      stopifnot(link_folder(file.path(versions, "b"), study$input))
+    }
+    tr <- suppressMessages(sas_translate(study$program,
+      config = list(outputs = list(datasets = "work.out"), libraries = list(shared = versions)),
+      out_dir = file.path(root, "run"),
+      llm = scripted_translator(study, "lib_write(lib_read('raw', 'src'), 'work', 'out')",
+                                reads = "raw.src", before_review = repoint)$llm,
+      execute = TRUE, max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
+    record <- first_bundle_record(tr)
+    expect_identical(tr$status, "blocked")
+    expect_match(record$condition$message, "input files changed", fixed = TRUE)
+    files <- c("shared/a/src.rds", "shared/b/src.rds")
+    expect_identical(record$input_hashes_after[files], record$input_hashes_before[files])
+    expect_identical(record$input_hashes_before[["libname:raw folder"]],
+                     folder_entry(file.path(versions, "a")))
+    expect_identical(record$input_hashes_after[["libname:raw folder"]],
+                     folder_entry(file.path(versions, "b")))
+  })
 })
 
 test_that("resume does not reuse saved work after a library folder link was pointed elsewhere", {
   skip_if_not_installed("dplyr")
-  skip_if_no_links()
-  study <- linked_folder_study(lookup_in = "second")
-  model <- scripted_translator(study, study$code, reads = "seed.src", libname = FALSE)
-  migrate <- function(resume) {
-    model$seen$asked <- character()
-    run_linked_folder(study, model = model, resume = resume)
-  }
-  first <- migrate(resume = FALSE)
-  expect_identical(first$status, "migration_ready")
-  expect_identical(presence_flag(first), 11)
+  skip_if_no_folder_links()
+  each_way_of_telling_a_link(function() {
+    study <- linked_folder_study(lookup_in = "second")
+    model <- scripted_translator(study, study$code, reads = "seed.src", libname = FALSE)
+    migrate <- function(resume) {
+      model$seen$asked <- character()
+      run_linked_folder(study, model = model, resume = resume)
+    }
+    first <- migrate(resume = FALSE)
+    expect_identical(first$status, "migration_ready")
+    expect_identical(presence_flag(first), 11)
 
-  unchanged <- migrate(resume = TRUE)
-  expect_null(unchanged$diagnostics$resume_invalidated)
-  expect_length(model$seen$asked, 0L)
+    unchanged <- migrate(resume = TRUE)
+    expect_null(unchanged$diagnostics$resume_invalidated)
+    expect_length(model$seen$asked, 0L)
 
-  # The member goes to the first folder and the link after it. Under the
-  # second libref it is no longer there.
-  study$move("second", "first")
-  changed <- migrate(resume = TRUE)
-  expect_false(is.null(changed$diagnostics$resume_invalidated))
-  expect_identical(model$seen$asked, c("program_translation_v1", "program_review_v1"))
-  expect_identical(changed$status, "needs_review")
-  expect_identical(presence_flag(changed), 1)
+    # The member goes to the first folder and the link after it. Under the
+    # second libref it is no longer there.
+    study$move("second", "first")
+    changed <- migrate(resume = TRUE)
+    expect_false(is.null(changed$diagnostics$resume_invalidated))
+    expect_identical(model$seen$asked, c("program_translation_v1", "program_review_v1"))
+    expect_identical(changed$status, "needs_review")
+    expect_identical(presence_flag(changed), 1)
+  })
 })
 
 # One folder bound by the source, and a configured library whose link points
@@ -1617,7 +1694,7 @@ staged_study <- function(sas, env = parent.frame()) {
 }
 
 test_that("a member that appears as the new target of a configured link is a change", {
-  skip_if_no_links()
+  skip_if_links_stay_unread()
   study <- staged_study(presence_tested$single_quoted)
   project <- sas_project(dirname(study$program), config = study$config)
   before <- input_hash_manifest(project)
@@ -1631,7 +1708,7 @@ test_that("a member that appears as the new target of a configured link is a cha
 
 test_that("a test under a name built at run time for a file a configured link points to is left for review", {
   skip_if_not_installed("dplyr")
-  skip_if_no_links()
+  skip_if_links_stay_unread()
   for (case in c("there_throughout", "appears")) {
     study <- staged_study(built_presence$sas)
     if (case == "there_throughout") study$place()
