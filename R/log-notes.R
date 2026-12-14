@@ -27,7 +27,8 @@ SAS_NAME_PATTERN <- "^[A-Za-z_][A-Za-z0-9_]{0,31}$"
 #'   entry per list of BY variables with `times`, the number of merges, and
 #'   `groups`, the most BY groups one of them paired in order, then one
 #'   `character_truncation` entry per operation, variable and length with the
-#'   counts added up. Components without a valid entry are left out.
+#'   counts added up and `times`, the number of statements run that the counts
+#'   cover. Components without a valid entry are left out.
 #' @noRd
 run_log_notes <- function(notes) {
   out <- list()
@@ -82,9 +83,11 @@ run_log_notes <- function(notes) {
       }
       width <- count(same[[1L]]$width)
       declared <- highest("declared")
+      times <- vapply(same, function(x) count(x$times), 0L)
       entry <- list(note = "character_truncation", operation = text(same[[1L]]$operation),
         variable = text(same[[1L]]$variable), width = width, longest = highest("longest"),
-        cut = total("cut"), values = total("values"), multibyte = total("multibyte"))
+        cut = total("cut"), values = total("values"), multibyte = total("multibyte"),
+        times = sum(ifelse(is.na(times) | times < 1L, 1L, times)))
       # A longer length declared by a dataset read later; absent otherwise.
       if (!is.na(declared) && declared > width) entry$declared <- declared
       entry
@@ -142,7 +145,12 @@ log_note_sentences <- function(notes) {
       longest <- counted(entry$longest)
       several <- counted(entry$multibyte) %||% 0L
       declared <- counted(entry$declared)
-      who <- if (identical(entry$operation, "assignment")) "An assignment" else entry$operation
+      # The counts cover every statement of the kind that cut the variable
+      # while the program ran; a statement that ran twice counts twice.
+      times <- counted(entry$times) %||% 1L
+      who <- if (identical(entry$operation, "assignment")) {
+        if (times > 1L) paste(times, "assignments") else "An assignment"
+      } else if (times > 1L) paste(times, entry$operation, "statements") else entry$operation
       return(paste0(cid, ": ", if (cut > 0L) {
         paste0(who, " cut ", cut, " of ", entry$values, " value", if (identical(counted(entry$values), 1L)) "" else "s",
           " of ", entry$variable, " to its length of ", bytes(entry$width), ".",
@@ -188,7 +196,9 @@ TRUNCATION_NOTES_INTRODUCTION <- paste(
   "A SAS character variable keeps the length it is first given.",
   "A longer value assigned to it, or read into it by SET or MERGE, is cut to that length and the step goes on.",
   "The generated programs do the same and count what they cut; no value is shown here.",
-  "The result is what SAS gives, so nothing is repaired:",
+  "They count a length in bytes of UTF-8 text, which for plain ASCII text is the count SAS uses.",
+  "For other characters the encoding of the SAS session decides, and a note says when a cut value held any.",
+  "A cut is not a translation error and nothing is repaired:",
   "check that the SAS program means the length it declares.")
 
 #' The paragraphs that introduce the notes a report holds

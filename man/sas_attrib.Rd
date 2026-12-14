@@ -4,7 +4,7 @@
 \alias{sas_attrib}
 \title{Give variables the length, type and label a DATA step declares}
 \usage{
-sas_attrib(df, lengths = NULL, labels = NULL, like = NULL)
+sas_attrib(df, lengths = NULL, labels = NULL, like = NULL, renamed = NULL)
 }
 \arguments{
 \item{df}{A data frame.}
@@ -16,8 +16,13 @@ SAS length: \code{"$20"} for a character variable, \code{"8"} for a numeric one.
 label. Each name is a column of \code{df} or a variable \code{lengths} declares.}
 
 \item{like}{\code{NULL}, or the data frame the step read: the columns of \code{df}
-it also has keep the length and label they have there. What \code{lengths}
-and \code{labels} declare comes first.}
+it also has keep the label and the declared character length they have
+there. A label in \code{labels} comes first.}
+
+\item{renamed}{\code{NULL}, or a named character vector, new name = old name,
+for the variables a \code{RENAME} renamed, such as \code{c(key = "code")}: the
+declared length follows the variable, and \code{like} describes it by its old
+name.}
 }
 \value{
 \code{df} with the declared lengths and labels applied. Names match
@@ -52,11 +57,15 @@ no value of this dataset, and a template dataset declares its lengths
 once, where the SAS source does.
 
 SAS keeps a variable's length and label when a step assigns to it; R makes
-a new column, which has neither. Pass the dataset the step read as \code{like},
-after the assignments and before a statement tests an assigned variable:
-each column that \code{like} also has takes its label from there, and a
-character value is cut to the length \code{like} declares for it. The length
-does not pass to a column of another name.
+a new column, which has neither or carries the label of the column it was
+computed from. Pass the dataset the step read as \code{like}, after an
+assignment and before a statement tests the assigned variable: each column
+that \code{like} also has takes its label from there, and a character value is
+cut to the length \code{like} declares for it. With \code{like}, a character length
+in \code{lengths} counts only for a variable that dataset lacks, as a \code{LENGTH}
+that follows \code{SET} changes nothing; a \code{LENGTH} that stands before \code{SET} is
+declared on the dataset before the step reads it. A length does not pass
+to a column of another name: after a \code{RENAME}, give the pair in \code{renamed}.
 
 A cut that loses characters is what SAS stores, so the length is never
 widened to keep a value whole. It is signalled as a message, and a run

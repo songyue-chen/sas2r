@@ -47,17 +47,22 @@
 - Keep the length and label of a variable when a DATA step assigns to it, as
   SAS does. `sas_attrib()` takes the dataset the step read as `like` and gives
   each assigned column the label it has there, cut to the character length
-  declared there. Translation by rule adds the call to every step that
-  assigns, before the first statement that tests an assigned variable, so a
-  value longer than its variable is cut before it is compared or written.
+  declared there; a length in `lengths` then counts only for a variable that
+  dataset lacks. Its `renamed` argument moves a declared length to the name a
+  `RENAME` gives the variable. Translation by rule adds the call after each
+  assignment and each `RENAME`, so a value longer than its variable is cut
+  before the next statement reads it, and it gives a new character variable
+  the length of the first quoted literal assigned to it. Before, such a step
+  kept the longer value, and a comparison or a later `MERGE` saw it whole.
 
 - Count the values cut to a declared character length. `sas_attrib()`,
   `sas_set()` and `sas_merge()` signal a message when a value loses
   characters, and the run report lists each case under the SAS log notes: the
-  statement, the variable, its length, the longest value in bytes, and how
-  many values were cut. No value is shown. A variable for which a dataset
-  read later declares a longer length is listed as well, as SAS warns of it.
-  The note does not change a run's status and starts no repair.
+  kind of statement, the variable, its length, the longest value in bytes,
+  how many values were cut out of how many, and how many statements the
+  counts cover. No value is shown. A variable for which a dataset read later
+  declares a longer length is listed as well, as SAS warns of it. The note
+  does not change a run's status and starts no repair.
 
 - Take the label and the SAS format of each variable in `sas_set()` from the
   first dataset that has one, also where a later dataset supplies a labelled

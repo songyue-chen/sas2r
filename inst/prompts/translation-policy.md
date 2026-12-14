@@ -59,13 +59,14 @@ its variables, and read it with sas_set() or sas_merge(): they cut the values of
 the datasets read after it to the declared character lengths, before any
 statement that tests them. Declare a character length also where it cuts no
 value of its own dataset, because a later SET or MERGE that reads that dataset
-first takes it; a LENGTH that stands before a SET or MERGE of several datasets
-is declared on the first of them before the read. An assignment keeps the
-length and label its variable has in the dataset the step read: pass that
-dataset as sas_attrib(like = ) after the step's assignments and before a
-statement that tests an assigned variable. A value cut to a declared length is
-what SAS stores; never widen a length or leave out the cut to keep a value
-whole. The run report counts what was cut.
+first takes it; a LENGTH that stands before SET or MERGE is declared on the
+first dataset before the read. An assignment keeps the length and label its
+variable has in the dataset the step read: pass that dataset as
+sas_attrib(like = ) after an assignment and before a statement that tests the
+assigned variable, and give a RENAME pair as renamed so the length follows the
+variable. A value cut to a declared length is what SAS stores; never widen a
+length or leave out the cut to keep a value whole. The run report counts what
+was cut.
 
 ## Readable report tables
 

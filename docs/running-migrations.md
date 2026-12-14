@@ -633,17 +633,31 @@ stopifnot(identical(as.vector(ae2$aesev), c("MILD", "SEVE")),
   identical(attr(ae2$aesev, "label"), "Severity"))
 ```
 
+With `like`, a character length in `lengths` counts only for a variable the
+dataset read lacks, because a `LENGTH` that follows `SET` changes nothing in
+SAS. A new character variable takes its length from the first statement that
+assigns to it: after `sev = 'MILD';`, a later `sev = 'SEVERE';` stores `SEVE`.
+A `RENAME` keeps the length when the pair is given, as in
+`sas_attrib(out, renamed = c(key = "code"))` after `rename code = key;`.
+Programs translated by rule get these calls after each assignment and each
+`RENAME`. In those programs a first value that is not one quoted literal of
+plain ASCII text fixes no length, and later values of that variable stay
+whole.
+
 A value that loses characters to a declared length is what SAS stores, so
 sas2r never widens the length. Each such cut is signalled as a message, and
-the run report lists it under the SAS log notes: the statement (an
+the run report lists it under the SAS log notes: the kind of statement (an
 assignment, `SET` or `MERGE`), the variable, its length, the longest value
-in bytes, and how many values were cut out of how many. No value is shown. A
-variable for which a dataset read later declares a longer length is listed
-too, as SAS warns of it. The note does not change the run's status and starts
-no repair: check that the SAS program means the length it declares. A value
-with characters outside ASCII is counted in bytes of UTF-8, which can differ
-from the count in a SAS session that uses another encoding, and the note says
-when such a value was cut.
+in bytes, and how many values were cut out of how many. The counts of one
+program are added up per kind of statement, variable and length; a statement
+that runs twice is counted twice, and the note says how many statements it
+covers. No value is shown. A variable for which a dataset read later declares
+a longer length is listed too, as SAS warns of it. The note does not change
+the run's status and starts no repair: check that the SAS program means the
+length it declares. A length counts bytes of UTF-8 text, which for plain
+ASCII text is the count SAS uses. For other characters the encoding of the
+SAS session decides, so the note says when a cut value held any: compare
+those values with the SAS output.
 
 ## Reference differences: translation error or different specification?
 

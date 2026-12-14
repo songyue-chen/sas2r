@@ -1211,10 +1211,12 @@ sas_set <- function(..., id = NULL) {
     if (length(held) && max(nchar(held, type = "bytes")) > width) return(NA_integer_)
     width
   }
-  # The cut, and its record, are sas_attrib()'s; the frame says who reads.
-  shorten <- function(x, width, var) {
-    one <- structure(list(if (is.factor(x)) as.character(x) else x), names = var,
-                     row.names = .set_row_names(length(x)), class = "data.frame", sas2r_operation = "SET")
+  # The cut, and its record, are sas_attrib()'s; the frame says who reads and
+  # the longest length a later dataset declares. One statement is one record:
+  # the values of every dataset read after the first are cut together.
+  shorten <- function(x, width, var, declared) {
+    one <- structure(list(x), names = var, row.names = .set_row_names(length(x)), class = "data.frame",
+                     sas2r_operation = "SET", sas2r_declared = declared)
     as.vector(sas_attrib(one, lengths = structure(paste0("$", width), names = var))[[1L]])
   }
   columns <- lapply(vars, function(var) {
@@ -1234,11 +1236,19 @@ sas_set <- function(..., id = NULL) {
     # dataset declares one, the values of the datasets read after it are cut
     # to it as they are read.
     width <- declared_length(present[[1L]], var)
+    first <- which(!vapply(pieces, is.null, logical(1)))[[1L]]
+    later <- which(seq_along(pieces) > first & vapply(pieces, function(x)
+      is.character(x) || is.factor(x), logical(1)))
+    if (!is.na(width) && length(later)) {
+      declared <- vapply(pieces[later], function(x) declared_length(x, var), integer(1))
+      cut <- shorten(unlist(lapply(pieces[later], as.character), use.names = FALSE), width, var,
+                     if (all(is.na(declared))) NA_integer_ else max(declared, na.rm = TRUE))
+      from <- rep.int(seq_along(later), lengths(pieces[later]))
+      for (k in seq_along(later)) pieces[[later[[k]]]] <- cut[from == k]
+    }
     for (i in seq_along(pieces)) {
       if (is.null(pieces[[i]]) || (untyped(pieces[[i]]) && length(typed))) {
         pieces[[i]] <- vctrs::vec_init(like, rows[[i]])
-      } else if (!is.na(width) && (is.character(pieces[[i]]) || is.factor(pieces[[i]]))) {
-        pieces[[i]] <- shorten(pieces[[i]], width, var)
       }
     }
     value <- tryCatch(do.call(vctrs::vec_c, unname(pieces)), error = function(e)
@@ -1267,7 +1277,7 @@ sas_set <- function(..., id = NULL) {
     class = intersect(class(inputs[[1L]]), c("sas2r_dataset", "tbl_df", "tbl", "data.frame")))
 }
 
-sas_attrib <- function(df, lengths = NULL, labels = NULL, like = NULL) {
+sas_attrib <- function(df, lengths = NULL, labels = NULL, like = NULL, renamed = NULL) {
   if (!is.data.frame(df)) stop("sas_attrib(): df must be a data frame", call. = FALSE)
   if (!is.null(like) && !is.data.frame(like)) {
     stop("sas_attrib(): like is the data frame the step read, whose variables keep their length and label",
@@ -1275,8 +1285,11 @@ sas_attrib <- function(df, lengths = NULL, labels = NULL, like = NULL) {
   }
   # sas_set() and sas_merge() cut through this function and say so on the
   # frame they pass, so the record names the statement that read the value.
+  # sas_set() also passes the longest length a later dataset declares.
   operation <- attr(df, "sas2r_operation", exact = TRUE)
+  later_length <- attr(df, "sas2r_declared", exact = TRUE)
   attr(df, "sas2r_operation") <- NULL
+  attr(df, "sas2r_declared") <- NULL
   if (!is.character(operation) || length(operation) != 1L) operation <- "assignment"
   named <- function(x) is.character(x) && !anyNA(x) && !is.null(names(x)) &&
     all(grepl("^[A-Za-z_][A-Za-z0-9_]*$", names(x)))
@@ -1288,7 +1301,11 @@ sas_attrib <- function(df, lengths = NULL, labels = NULL, like = NULL) {
     stop('sas_attrib(): labels is a named character vector such as c(aval = "Analysis Value")',
          call. = FALSE)
   }
-  for (given in list(lengths, labels)) {
+  if (!is.null(renamed) && !(named(renamed) && all(grepl("^[A-Za-z_][A-Za-z0-9_]*$", renamed)))) {
+    stop('sas_attrib(): renamed is a named character vector, new name = old name, such as c(key = "code")',
+         call. = FALSE)
+  }
+  for (given in list(lengths, labels, renamed)) {
     twice <- names(given)[duplicated(tolower(names(given)))]
     if (length(twice)) stop("sas_attrib(): name each variable once; ", twice[[1L]],
                             " is named twice", call. = FALSE)
@@ -1355,7 +1372,8 @@ sas_attrib <- function(df, lengths = NULL, labels = NULL, like = NULL) {
       at <- if (length(at)) at[[1L]] else length(notes) + 1L
       entry <- if (at <= length(notes)) notes[[at]] else list(note = "character_truncation",
         operation = operation, variable = variable, width = width, longest = 0L, cut = 0L, values = 0L,
-        multibyte = 0L, declared = NA_integer_)
+        multibyte = 0L, declared = NA_integer_, times = 0L)
+      entry$times <- entry$times + 1L
       entry$longest <- max(entry$longest, bytes)
       entry$cut <- entry$cut + sum(lost)
       entry$values <- entry$values + length(held)
@@ -1375,29 +1393,53 @@ sas_attrib <- function(df, lengths = NULL, labels = NULL, like = NULL) {
     }
     shorten(x, width)
   }
-  # A step that assigns to a variable its dataset already has keeps that
-  # variable's length and label, as SAS fixes both before the step runs. R
-  # makes a new column on assignment, so both are taken from the dataset the
-  # step read. A length or label given in this call wins.
-  if (!is.null(like)) {
-    for (at in seq_along(df)) {
-      name <- names(df)[[at]]
-      from <- which(tolower(names(like)) == tolower(name))
-      if (length(from) != 1L) next
-      label <- attr(like[[from]], "label", exact = TRUE)
-      if (!is.null(label) && is.null(attr(df[[at]], "label", exact = TRUE))) attr(df[[at]], "label") <- label
-      width <- declared_length(like[[from]], names(like)[[from]])
-      value <- df[[at]]
-      if (is.na(width) || tolower(name) %in% tolower(names(lengths)) ||
-          !(is.character(value) || is.factor(value))) next
-      had <- attributes(value)
-      value <- fit(as.character(value), width, name)
-      for (attribute in setdiff(names(had), c("names", "dim", "dimnames", "class", "levels"))) {
-        attr(value, attribute) <- had[[attribute]]
-      }
-      attr(value, "sas2r_length") <- structure(width, names = tolower(name))
-      df[[at]] <- value
+  # A RENAME gives a variable a new name and leaves what describes it. The
+  # column keeps its label through the rename in R; the declared length is
+  # recorded under the variable's name, so it is moved to the new one here.
+  # The pair is the caller's word that the column is that variable: a copy
+  # under another name still carries no length.
+  old_name <- function(name) {
+    at <- match(tolower(name), tolower(names(renamed)))
+    if (is.na(at)) name else renamed[[at]]
+  }
+  for (new in names(renamed)) {
+    at <- column(new)
+    if (is.na(at)) next
+    width <- attr(df[[at]], "sas2r_length", exact = TRUE)
+    if (is.integer(width) && length(width) == 1L && identical(names(width), tolower(renamed[[new]]))) {
+      attr(df[[at]], "sas2r_length") <- structure(as.integer(width), names = tolower(names(df)[[at]]))
     }
+  }
+  # A step that assigns to a variable its dataset already has keeps that
+  # variable's length and label, as SAS fixes both when it reads the dataset.
+  # R makes a new column on assignment, which has neither, or carries over
+  # the label of the column it was computed from. So both are taken from the
+  # dataset the step read: its label, or none where it has none, and its
+  # declared length. A label given in this call still wins, as a LABEL
+  # statement does. A character length given in this call does not: the
+  # dataset was read first, and a LENGTH that follows changes nothing in SAS.
+  described <- function(name) {
+    if (is.null(like)) return(NA_integer_)
+    from <- which(tolower(names(like)) == tolower(old_name(name)))
+    if (length(from) == 1L) from else NA_integer_
+  }
+  for (at in seq_along(df)) {
+    name <- names(df)[[at]]
+    from <- described(name)
+    if (is.na(from) || identical(df[[at]], like[[from]])) next
+    label <- attr(like[[from]], "label", exact = TRUE)
+    if (!tolower(name) %in% tolower(names(labels)) &&
+        !identical(attr(df[[at]], "label", exact = TRUE), label)) attr(df[[at]], "label") <- label
+    width <- declared_length(like[[from]], names(like)[[from]])
+    value <- df[[at]]
+    if (is.na(width) || !(is.character(value) || is.factor(value))) next
+    had <- attributes(value)
+    value <- fit(as.character(value), width, name)
+    for (attribute in setdiff(names(had), c("names", "dim", "dimnames", "class", "levels"))) {
+      attr(value, attribute) <- had[[attribute]]
+    }
+    attr(value, "sas2r_length") <- structure(as.integer(width), names = tolower(name))
+    df[[at]] <- value
   }
   absent <- names(labels)[is.na(vapply(names(labels), column, integer(1))) &
     !tolower(names(labels)) %in% tolower(names(lengths))]
@@ -1421,13 +1463,16 @@ sas_attrib <- function(df, lengths = NULL, labels = NULL, like = NULL) {
              if (declared_text) "character" else "numeric", " (", lengths[[name]], "), which SAS rejects",
              call. = FALSE)
       }
+      # The dataset the step read had the variable first and fixed its length.
+      if (declared_text && !is.na(described(names(df)[[at]]))) next
       # A numeric length changes no number. SAS has no logical type: a flag a
       # comparison left as TRUE and FALSE is the numbers 1 and 0.
       if (!declared_text && !is.logical(value)) next
       had <- attributes(value)
       value <- if (declared_text) {
         fit(as.character(value), as.integer(sub("^\\$", "", spec)), names(df)[[at]],
-            declared_length(value, names(df)[[at]]))
+            if (is.integer(later_length) && length(later_length) == 1L) later_length else
+              declared_length(value, names(df)[[at]]))
       } else as.numeric(value)
       for (attribute in setdiff(names(had), c("names", "dim", "dimnames", "class", "levels"))) {
         attr(value, attribute) <- had[[attribute]]

@@ -263,13 +263,15 @@ test_that("a merge that repeats a BY value in both datasets is reported with the
 })
 
 test_that("a value cut to its variable's length is reported with counts and no value", {
-  cut <- function(operation, variable, width, longest, cut, values, multibyte = 0L, declared = NA_integer_) {
+  cut <- function(operation, variable, width, longest, cut, values, multibyte = 0L, declared = NA_integer_,
+                  times = 1L) {
     list(note = "character_truncation", operation = operation, variable = variable, width = width,
-         longest = longest, cut = cut, values = values, multibyte = multibyte, declared = declared)
+         longest = longest, cut = cut, values = values, multibyte = multibyte, declared = declared, times = times)
   }
   kept <- run_log_notes(list(
     p01 = list(cut("MERGE", "code", 2L, 4L, 2L, 2L), cut("MERGE", "CODE", 2L, 6L, 1L, 3L, multibyte = 1L),
                cut("SET", "code", 2L, 2L, 0L, 5L, declared = 8L), cut("assignment", "code", 2L, 3L, 1L, 2L),
+               cut("assignment", "flag", 1L, 3L, 4L, 6L, times = 3L),
                # Nothing lost and no longer declaration: nothing to report.
                cut("SET", "other", 4L, 3L, 0L, 9L), cut("SET", "other", 4L, 3L, 0L, 9L, declared = 4L),
                # Not what the runtime writes.
@@ -282,23 +284,26 @@ test_that("a value cut to its variable's length is reported with counts and no v
   expect_identical(kept$p01, list(
     list(note = "merge_repeats", by = "usubjid", groups = 1L, times = 1L),
     list(note = "character_truncation", operation = "MERGE", variable = "code", width = 2L, longest = 6L,
-         cut = 3L, values = 5L, multibyte = 1L),
+         cut = 3L, values = 5L, multibyte = 1L, times = 2L),
     list(note = "character_truncation", operation = "SET", variable = "code", width = 2L, longest = 2L,
-         cut = 0L, values = 5L, multibyte = 0L, declared = 8L),
+         cut = 0L, values = 5L, multibyte = 0L, times = 1L, declared = 8L),
     list(note = "character_truncation", operation = "assignment", variable = "code", width = 2L, longest = 3L,
-         cut = 1L, values = 2L, multibyte = 0L)))
+         cut = 1L, values = 2L, multibyte = 0L, times = 1L),
+    list(note = "character_truncation", operation = "assignment", variable = "flag", width = 1L, longest = 3L,
+         cut = 4L, values = 6L, multibyte = 0L, times = 3L)))
   expect_identical(run_log_notes(kept), kept)
   json <- jsonlite::toJSON(kept, auto_unbox = TRUE)
   expect_identical(run_log_notes(jsonlite::fromJSON(json, simplifyVector = FALSE)), kept)
   expect_identical(run_log_notes(jsonlite::fromJSON(json)), kept)
 
   expect_identical(log_note_sentences(kept)[-1L], c(
-    paste0("p01: MERGE cut 3 of 5 values of code to its length of 2 bytes. The longest held 6 bytes. ",
+    paste0("p01: 2 MERGE statements cut 3 of 5 values of code to its length of 2 bytes. The longest held 6 bytes. ",
            "1 of the cut values held characters outside ASCII, which take more than one byte here ",
            "and may take one in the SAS session: compare those."),
     paste0("p01: SET read code at its length of 2 bytes and cut no value. ",
            "A dataset read later declares a length of 8, for which SAS writes a warning to its log."),
-    "p01: An assignment cut 1 of 2 values of code to its length of 2 bytes. The longest held 3 bytes."))
+    "p01: An assignment cut 1 of 2 values of code to its length of 2 bytes. The longest held 3 bytes.",
+    "p01: 3 assignments cut 4 of 6 values of flag to its length of 1 byte. The longest held 3 bytes."))
   expect_identical(log_note_sentences(list(p01 = list(cut("SET", "c", 1L, 9L, 1L, 1L)))),
     "p01: SET cut 1 of 1 value of c to its length of 1 byte. The longest held 9 bytes.")
 
@@ -312,7 +317,7 @@ test_that("a value cut to its variable's length is reported with counts and no v
   bundle <- suppressMessages(run_bundle_attempt(fx$state, sequence = 1L))
   expect_true(bundle$passed)
   expect_identical(bundle$log_notes, list(p01 = list(list(note = "character_truncation", operation = "SET",
-    variable = "usubjid", width = 1L, longest = 2L, cut = 3L, values = 3L, multibyte = 0L))))
+    variable = "usubjid", width = 1L, longest = 2L, cut = 3L, values = 3L, multibyte = 0L, times = 1L))))
 
   notes <- report_log_notes(fx$state, list(completed_attempts = list(bundle)))
   lines <- log_note_report_lines(notes)

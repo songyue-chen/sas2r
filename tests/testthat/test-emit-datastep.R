@@ -36,7 +36,7 @@ test_that("emitted code executes with SAS semantics", {
   out <- get("out", envir = e)
   # C dropped by where; B dropped by if_delete (bad is NA -> SAS lt includes missing)
   expect_identical(out$usubjid, c("A", "D"))
-  expect_identical(out$agegr, c("E", NA))   # age NA fails ge 65 in SAS too
+  expect_identical(as.vector(out$agegr), c("E", NA))   # age NA fails ge 65 in SAS too
   expect_identical(names(out), c("usubjid", "bmi", "agegr"))
 })
 
@@ -116,7 +116,7 @@ test_that("if_assign preserves existing input columns across non-matching rows",
   e$lib_read <- function(libref, member) tibble::tibble(age = c(70, 40))
   eval(parse(text = em$code), envir = e)
   out2 <- get("out", envir = e)
-  expect_identical(out2$agegr, c("E", NA))
+  expect_identical(as.vector(out2$agegr), c("E", NA))
 })
 
 test_that("data _null_ steps are blocked as null_step_deferred", {
@@ -226,77 +226,204 @@ test_that("special missing values in a WHERE list and an assignment follow SAS",
   expect_named(flagged, c("key", "obs", "is_a", "reason"))
 })
 
-test_that("a step that assigns gives the assigned variables what the dataset read declares", {
+test_that("each assignment is followed by the length and label of its variable", {
   step <- function(text) emit_data_step(parse_data_step({
     u <- sas_units(sas_statements(text))
     u[u$unit_type == "data_step", ]
   }))$code
   lines <- function(text) trimws(sub("\\s*#.*$", "", strsplit(step(text), "\n", fixed = TRUE)[[1L]]))
-  # After the last assignment, before the statements that pick the variables.
-  code <- lines("data out; set a; code = 'B';\nif id = 2 then n = 1;\nkeep id code n; run;")
+  # The statements run over the dataset read, which describes its variables.
+  code <- lines("data out; set a; c = 'B';\nif id = 2 then n = 1;\nhit = (c = 'AB');\nkeep id c n; run;")
   expect_identical(code[1:3], c('out <- lib_read("work", "a") |>', "sas2r_fold_names()", "out <- out |>"))
-  expect_identical(grep("sas_attrib(like = out)", code, fixed = TRUE), 6L)
-  expect_match(code[7L], "dplyr::select(", fixed = TRUE)
-  # Before the first statement that reads an assigned variable, so the test
-  # sees the value as SAS holds it; once more after the assignments that follow.
-  code <- lines("data out; set a; code = 'BCD';\nif code = 'BC' then hit = 1;\nx = 1; run;")
-  expect_identical(grep("sas_attrib(like = out)", code, fixed = TRUE), c(5L, 8L))
-  expect_match(code[6L], "hit = ", fixed = TRUE)
-  # A step that assigns nothing reads and writes as before.
+  # At once, whatever the variable is called and whatever reads it next: the
+  # length of the first quoted literal for a variable the dataset lacks, the
+  # dataset's own for one it has.
+  expect_identical(code[c(4, 5)], c('dplyr::mutate(c = "B") |>',
+    'sas_attrib(lengths = c(c = "$1"), like = out[names(out) %in% "c"]) |>'))
+  expect_identical(code[7L], 'sas_attrib(like = out[names(out) %in% "n"]) |>')
+  expect_match(code[8L], "dplyr::mutate(hit = ", fixed = TRUE)
+  expect_identical(code[9L], 'sas_attrib(like = out[names(out) %in% "hit"]) |>')
+  expect_match(code[10L], "dplyr::select(", fixed = TRUE)
+  # The first statement that assigns fixes the length, also under a condition
+  # and for every later assignment; a value that is no literal fixes none.
+  code <- lines("data out; set a; if id = 9 then sev = 'MILD';\nsev = 'SEVERE';\nx = sev;\nx = 'LONGER';\nrun;")
+  expect_identical(grep("sas_attrib", code, value = TRUE), c(
+    rep('sas_attrib(lengths = c(sev = "$4"), like = out[names(out) %in% "sev"]) |>', 2L),
+    'sas_attrib(like = out[names(out) %in% "x"]) |>', 'sas_attrib(like = out[names(out) %in% "x"])'))
+  measured <- function(value) {
+    found <- regmatches(step(sprintf("data out; set a; v = %s; run;", value)), regexpr('c\\(v = "\\$[0-9]+"\\)', step(
+      sprintf("data out; set a; v = %s; run;", value))))
+    if (length(found)) found else NA_character_
+  }
+  expect_identical(measured("'it''s'"), 'c(v = "$4")')
+  expect_identical(measured('"say ""hi"""'), 'c(v = "$8")')
+  expect_identical(measured("''"), 'c(v = "$1")')
+  expect_identical(measured("'AB  '"), 'c(v = "$4")')
+  # Not one character literal, or text whose byte count the encoding decides.
+  for (value in c("'a' || 'b'", "upcase('ab')", "12", "other", "'caf\u00e9'")) {
+    expect_identical(measured(value), NA_character_, info = value)
+  }
+  # RENAME moves the declared length with the variable.
+  code <- lines("data out; set a; keep id code; rename code = key id = subject; run;")
+  expect_identical(utils::tail(code, 3L)[1:2], c("dplyr::rename(key = code, subject = id) |>",
+    'sas_attrib(renamed = c(key = "code", subject = "id"))'))
+  # A step that neither assigns nor renames reads and writes as before.
   code <- step("data out; set a; where x > 1; keep x; run;")
   expect_false(grepl("sas_attrib", code, fixed = TRUE))
   expect_match(code, 'out <- lib_read("work", "a") |>\n  sas2r_fold_names() |>\n  dplyr::filter', fixed = TRUE)
 })
 
+# A project of one program over made-up rds datasets, translated by rule and
+# run: the saved WORK datasets, the notes of the run and the report text.
+rule_run <- function(datasets, program, members, envir = parent.frame()) {
+  withr::local_options(list(sas2r.progress = FALSE))
+  root <- normalizePath(withr::local_tempdir(.local_envir = envir))
+  raw <- file.path(root, "raw")
+  dir.create(raw)
+  for (name in names(datasets)) saveRDS(datasets[[name]], file.path(raw, paste0(name, ".rds")))
+  src <- file.path(root, "study.sas")
+  writeLines(program, src)
+  cfg <- list(libraries = list(raw = list(path = raw, engine = "rds")),
+    outputs = list(datasets = paste0("work.", members)))
+  tr <- suppressMessages(sas_translate(src, config = cfg, out_dir = file.path(root, "run"), llm = NULL,
+    execute = TRUE, max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
+  out <- file.path(tr$outputs_dir, "datasets", "work")
+  list(data = structure(lapply(members, function(m) readRDS(file.path(out, paste0(m, ".rds")))), names = members),
+       notes = jsonlite::read_json(tr$report_json_path)$log_notes$study,
+       text = paste(readLines(tr$report_path, warn = FALSE), collapse = "\n"))
+}
+truncation <- function(operation, variable, width, longest, cut, values, times = 1L) {
+  list(note = "character_truncation", operation = operation, variable = variable, width = width,
+       longest = longest, cut = cut, values = values, multibyte = 0L, times = times)
+}
+
 test_that("an assignment keeps the declared length and label through the steps that follow", {
   skip_if_not_installed("dplyr")
-  withr::local_options(list(sas2r.progress = FALSE))
-  migrate <- function(update) {
-    root <- normalizePath(withr::local_tempdir(.local_envir = parent.frame()))
-    raw <- file.path(root, "raw")
-    dir.create(raw)
-    first <- sas_attrib(data.frame(id = c(1, 2), code = c("A", "A")),
-      lengths = c(code = "$2"), labels = c(code = "First"))
-    saveRDS(first, file.path(raw, "first.rds"))
-    saveRDS(data.frame(id = c(1, 2), code = c("ABCD", "EFGH")), file.path(raw, "later.rds"))
-    src <- file.path(root, "study.sas")
-    writeLines(c("data work.mid; set raw.first;", update, "run;",
-      "data work.enddata; merge work.mid raw.later; by id; run;",
-      "data work.flagged; set work.enddata; isab=(code='AB'); run;"), src)
-    cfg <- list(libraries = list(raw = list(path = raw, engine = "rds")),
-      outputs = list(datasets = c("work.mid", "work.enddata", "work.flagged")))
-    tr <- suppressMessages(sas_translate(src, config = cfg, out_dir = file.path(root, "run"), llm = NULL,
-      execute = TRUE, max_program_repair_rounds = 0L, max_bundle_repair_rounds = 0L))
-    out <- file.path(tr$outputs_dir, "datasets", "work")
-    list(mid = readRDS(file.path(out, "mid.rds")), flagged = readRDS(file.path(out, "flagged.rds")),
-         report = jsonlite::read_json(tr$report_json_path), status = tr$status,
-         text = paste(readLines(tr$report_path, warn = FALSE), collapse = "\n"))
-  }
-  merge_note <- list(note = "character_truncation", operation = "MERGE", variable = "code",
-    width = 2L, longest = 4L, cut = 2L, values = 2L, multibyte = 0L)
+  first <- sas_attrib(data.frame(id = c(1, 2), code = c("A", "A")),
+    lengths = c(code = "$2"), labels = c(code = "First"))
+  later <- data.frame(id = c(1, 2), code = c("ABCD", "EFGH"))
   for (update in list(character(), "if id=2 then code='B';", "if id=2 then code='BCD';", "code='BCD';")) {
     info <- paste(update, collapse = " ")
-    run <- migrate(update)
+    run <- rule_run(list(first = first, later = later), c("data work.mid; set raw.first;", update, "run;",
+      "data work.enddata; merge work.mid raw.later; by id; run;",
+      "data work.flagged; set work.enddata; isab=(code='AB'); run;"), c("mid", "flagged"))
+    mid <- run$data$mid; flagged <- run$data$flagged
     # The intermediate dataset, as the next step reads it.
     expected <- if (!length(update)) c("A", "A") else if (grepl("^if", update)) {
       c("A", if (grepl("BCD", update)) "BC" else "B")
     } else c("BC", "BC")
-    expect_identical(as.vector(run$mid$code), expected, info = info)
-    expect_identical(attr(run$mid$code, "sas2r_length"), c(code = 2L), info = info)
-    expect_identical(attr(run$mid$code, "label"), "First", info = info)
+    expect_identical(as.vector(mid$code), expected, info = info)
+    expect_identical(attr(mid$code, "sas2r_length"), c(code = 2L), info = info)
+    expect_identical(attr(mid$code, "label"), "First", info = info)
     # The merge reads the second dataset at the first one's length.
-    expect_identical(as.vector(run$flagged$code), c("AB", "EF"), info = info)
-    expect_identical(run$flagged$isab, c(1, 0), info = info)
-    expect_identical(attr(run$flagged$code, "label"), "First", info = info)
+    expect_identical(as.vector(flagged$code), c("AB", "EF"), info = info)
+    expect_identical(flagged$isab, c(1, 0), info = info)
+    expect_identical(attr(flagged$code, "label"), "First", info = info)
     # Each loss is counted where it happened; no value is written down.
-    notes <- run$report$log_notes$study
     cut_at <- if (!length(update) || !grepl("BCD", update)) 0L else if (grepl("^if", update)) 1L else 2L
-    expect_identical(notes, c(if (cut_at) list(list(note = "character_truncation", operation = "assignment",
-      variable = "code", width = 2L, longest = 3L, cut = cut_at, values = 2L, multibyte = 0L)),
-      list(merge_note)), info = info)
+    expect_identical(run$notes, c(if (cut_at) list(truncation("assignment", "code", 2L, 3L, cut_at, 2L)),
+      list(truncation("MERGE", "code", 2L, 4L, 2L, 2L))), info = info)
     expect_match(run$text, "study: MERGE cut 2 of 2 values of code to its length of 2 bytes. The longest held 4 bytes.",
                  fixed = TRUE, info = info)
     expect_identical(grepl("An assignment cut", run$text, fixed = TRUE), cut_at > 0L, info = info)
     expect_false(grepl("ABCD|EFGH|BCD", gsub("code='BCD'", "", run$text, fixed = TRUE)), info = info)
   }
+})
+
+test_that("a value is cut before the next statement tests it, whatever its variable is called", {
+  skip_if_not_installed("dplyr")
+  # `c` and `list` are R functions as well as SAS variable names.
+  first <- sas_attrib(data.frame(id = c(1, 2), c = "A", list = "A", code = "A"),
+    lengths = c(c = "$2", list = "$2", code = "$2"))
+  run <- rule_run(list(first = first), c(
+    "data work.a; set raw.first; c='ABCD'; hit=(c='AB'); keep id c hit; run;",
+    "data work.b; set raw.first; list='ABCD'; hit=(list='AB'); keep id list hit; run;",
+    "data work.d; set raw.first; code='ABCD'; hit=(code='AB'); keep id code hit; run;"), c("a", "b", "d"))
+  for (case in list(c("a", "c"), c("b", "list"), c("d", "code"))) {
+    saved <- run$data[[case[[1L]]]]
+    expect_identical(as.vector(saved[[case[[2L]]]]), c("AB", "AB"), info = case[[2L]])
+    expect_identical(saved$hit, c(1, 1), info = case[[2L]])
+    expect_true(list(truncation("assignment", case[[2L]], 2L, 4L, 2L, 2L)) %in% run$notes, info = case[[2L]])
+  }
+})
+
+test_that("the first literal assigned to a new variable fixes its length", {
+  skip_if_not_installed("dplyr")
+  ids <- data.frame(id = c(1, 2))
+  has_code <- data.frame(id = c(1, 2), code = c("LONGER", "LONGER"))
+  run <- rule_run(list(ids = ids, has = has_code, more = data.frame(id = 3, code = "ABCDEF")), c(
+    "data work.a; set raw.ids; code='AB'; if id=2 then code='ABCD'; hit=(code='AB'); run;",
+    "data work.b; set raw.ids; if id=1 then code='A'; if id=2 then code='LONG'; hit=(code='L'); run;",
+    # The first branch selects no row and still fixes the length.
+    "data work.d; set raw.ids; if id=9 then code='AB'; if id=2 then code='ABCD'; hit=(code='AB'); run;",
+    # A variable the dataset read has keeps its own length, which R does not know.
+    "data work.e; set raw.has; code='AB'; if id=2 then code='ABCD'; hit=(code='AB'); run;",
+    # A first value that is no literal fixes no length R can know.
+    "data work.f; set raw.has; other=code; if id=2 then other='ABCDEFGH'; run;",
+    # The length goes on to the datasets a later step reads after this one.
+    "data work.g; merge work.a raw.more; by id; run;"), c("a", "b", "d", "e", "f", "g"))
+  expect_identical(as.vector(run$data$a$code), c("AB", "AB"))
+  expect_identical(run$data$a$hit, c(1, 1))
+  expect_identical(attr(run$data$a$code, "sas2r_length"), c(code = 2L))
+  expect_identical(as.vector(run$data$b$code), c("A", "L"))
+  expect_identical(run$data$b$hit, c(0, 1))
+  expect_identical(as.vector(run$data$d$code), c(NA, "AB"))
+  expect_identical(run$data$d$hit, c(0, 1))
+  expect_identical(as.vector(run$data$e$code), c("AB", "ABCD"))
+  expect_identical(run$data$e$hit, c(1, 0))
+  expect_null(attr(run$data$e$code, "sas2r_length"))
+  expect_identical(as.vector(run$data$f$other), c("LONGER", "ABCDEFGH"))
+  expect_identical(as.vector(run$data$g$code), c("AB", "AB", "AB"))
+  expect_identical(run$notes, list(truncation("assignment", "code", 2L, 4L, 2L, 3L, times = 2L),
+    truncation("assignment", "code", 1L, 4L, 1L, 2L), truncation("MERGE", "code", 2L, 6L, 1L, 1L)))
+})
+
+test_that("a renamed variable keeps its length for the SET and MERGE that follow", {
+  skip_if_not_installed("dplyr")
+  first <- sas_attrib(data.frame(id = c(1, 2), code = c("A", "A")),
+    lengths = c(code = "$2"), labels = c(code = "First"))
+  later <- data.frame(id = c(1, 2), key = c("ABCD", "EFGH"))
+  run <- rule_run(list(first = first, later = later), c(
+    "data work.renamed; set raw.first; keep id code; rename code=key; run;",
+    "data work.merged; merge work.renamed raw.later; by id; run;",
+    "data work.flagged; set work.merged; hit=(key='AB'); run;",
+    # A variable made in the step and renamed at its end.
+    "data work.made; set raw.first; flag='N'; rename flag=mark; run;",
+    "data work.marked; merge work.made raw.later(in=b); by id; run;"), c("renamed", "merged", "flagged", "made"))
+  expect_identical(attr(run$data$renamed$key, "sas2r_length"), c(key = 2L))
+  expect_identical(attr(run$data$renamed$key, "label"), "First")
+  expect_identical(as.vector(run$data$merged$key), c("AB", "EF"))
+  expect_identical(as.vector(run$data$flagged$key), c("AB", "EF"))
+  expect_identical(run$data$flagged$hit, c(1, 0))
+  expect_identical(attr(run$data$made$mark, "sas2r_length"), c(mark = 1L))
+  expect_identical(run$notes, list(truncation("MERGE", "key", 2L, 4L, 2L, 2L)))
+})
+
+test_that("a cut is counted when its assignment runs, and the label stays the variable's", {
+  skip_if_not_installed("dplyr")
+  first <- sas_attrib(data.frame(id = c(1, 2), code = "A", other = c("ABCD", "EFGH")),
+    lengths = c(code = "$2", other = "$4"), labels = c(code = "First", other = "Other"))
+  counted <- function(statements) rule_run(list(first = first),
+    c("data work.out; set raw.first;", statements, "run;"), "out")
+  # Overwritten by the next statement: both rows were cut first.
+  run <- counted("code='ABC'; code='X';")
+  expect_identical(as.vector(run$data$out$code), c("X", "X"))
+  expect_identical(run$notes, list(truncation("assignment", "code", 2L, 3L, 2L, 2L)))
+  # A row deleted afterwards was cut too.
+  run <- counted("code='ABCDE'; if id=1 then delete;")
+  expect_identical(as.vector(run$data$out$code), "AB")
+  expect_identical(run$notes, list(truncation("assignment", "code", 2L, 5L, 2L, 2L)))
+  # A branch no row takes assigns nothing.
+  run <- counted("if id=9 then code='ABCDE';")
+  expect_identical(as.vector(run$data$out$code), c("A", "A"))
+  expect_null(run$notes)
+  # Two assignments that cut are one line of the report, which says so.
+  run <- counted("code='ABC'; code='ABCDE';")
+  expect_identical(run$notes, list(truncation("assignment", "code", 2L, 5L, 4L, 4L, times = 2L)))
+  expect_match(run$text, "study: 2 assignments cut 4 of 4 values of code to its length of 2 bytes.", fixed = TRUE)
+  # `code = other;` brings the values of `other`, not its label.
+  run <- counted("code=other;")
+  expect_identical(as.vector(run$data$out$code), c("AB", "EF"))
+  expect_identical(attr(run$data$out$code, "label"), "First")
+  expect_identical(attr(run$data$out$other, "label"), "Other")
 })
