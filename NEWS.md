@@ -53,7 +53,10 @@
   limit. The repair of a run takes only material or high findings, so such a
   verdict left a program blocked there with nothing to repair. Findings
   graded lower stay on the record beside a clean verdict, and the run outcome
-  now lists them for a person to read.
+  now lists them for a person to read. A repair verdict whose material or
+  high findings all wait on a dependency, or cite no SAS or R evidence, is
+  listed in the run outcome with that reason, apart from the reviews a repair
+  takes.
 
 - Report a generated program that lacks the `sas2r_libname_assign()` call for
   a `LIBNAME` statement whose own path the run selected, or that replaces or

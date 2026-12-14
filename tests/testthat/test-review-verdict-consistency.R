@@ -310,3 +310,30 @@ test_that("findings left beside a clean verdict are listed for a person", {
     "p02: the SAS is wrong",
     "p04: note 1 | note 2 | note 3 | note 4 | note 5 | 2 more in the machine report"))
 })
+
+test_that("a repair verdict that waits on a dependency is listed apart from one a repair takes", {
+  finding <- function(text, ...) utils::modifyList(list(category = "translation_defect", severity = "high",
+    sas_evidence = text, r_evidence = "r"), list(...))
+  evidence <- function(verdict, findings) list(active_revision_id = "r1", revisions = list(list(
+    revision_id = "r1", events = list(list(type = "review_completed", verdict = verdict, findings = findings)))))
+  open <- finding("flag depends on the macro", unresolved_dependencies = list("%derive_flag", "adsl"))
+  # The answer check passes it: the finding is graded high. The repair queue
+  # leaves it: the dependency is open.
+  expect_length(review_verdict_problems("repair_required", list(open)), 0L)
+  expect_length(source_grounded_review_findings(list(findings = list(open))), 0L)
+  held <- held_repair_verdicts(list(
+    p01 = evidence("repair_required", list(open, finding("also open", unresolved_dependencies = "adsl"))),
+    # One finding the repair can take is enough to start it.
+    p02 = evidence("repair_required", list(open, finding("wrong value"))),
+    p03 = evidence("repair_required", list(finding("no R cited", r_evidence = ""))),
+    p04 = evidence("reviewed_no_material_finding", list(finding("noted", severity = "low"))),
+    p05 = list(revisions = list())))
+  expect_identical(held, c(
+    "p01: waits on %derive_flag, adsl",
+    "p03: no finding graded material or high cites both the SAS source and the R code"))
+  report <- list(status = "needs_review", component_evidence = list(
+    p01 = c(evidence("repair_required", list(open)), list(review_status = "repair_required"))))
+  details <- migration_run_outcome(list(), report,
+    list(completed_attempts = list(), incomplete_attempt_ids = character()))$details
+  expect_true("Repair verdicts no automated repair takes: p01: waits on %derive_flag, adsl" %in% details)
+})

@@ -11,6 +11,7 @@ migration_run_outcome <- function(state, report, attempts) {
   blocking <- Filter(function(x) length(x$findings), findings)
   advisory <- Filter(function(x) length(x$advisory), findings)
   judgment <- human_judgment_findings(report$component_evidence %||% list())
+  held <- held_repair_verdicts(report$component_evidence %||% list())
   readiness <- report$diagnostics$readiness
   failures <- report$diagnostics$component_failures %||% list()
   bundles <- Filter(function(x) identical(x$kind, "bundle"), attempts$completed_attempts)
@@ -44,6 +45,7 @@ migration_run_outcome <- function(state, report, attempts) {
     },
     if (length(pending)) paste0("Separate outstanding static reviews (not proof these paths executed): ",
       paste(pending, collapse = ", ")),
+    if (length(held)) paste0("Repair verdicts no automated repair takes: ", paste(held, collapse = "; ")),
     if (!is.null(report$diagnostics$pipeline)) pipeline_coverage_lines(report$diagnostics$pipeline),
     if (length(report$diagnostics$execution_deferred)) paste("Execution unavailable:",
       paste(report$diagnostics$execution_deferred, collapse = "; ")),
@@ -124,14 +126,8 @@ migration_outcome_lines <- function(outcome) {
 human_judgment_findings <- function(evidence) {
   clip <- function(x, n = 240L) if (nchar(x) > n) paste0(substr(x, 1L, n - 3L), "...") else x
   unlist(lapply(names(evidence), function(cid) {
-    revisions <- evidence[[cid]]$revisions %||% list()
-    active <- evidence[[cid]]$active_revision_id
-    ids <- vapply(revisions, function(r) r$revision_id %||% "", "")
-    if (!is.null(active) && active %in% ids) revisions <- revisions[ids == active]
-    events <- unlist(lapply(revisions, function(r) r$events %||% list()), recursive = FALSE)
-    reviews <- Filter(function(e) identical(e$type, "review_completed"), events %||% list())
-    if (!length(reviews)) return(NULL)
-    last <- utils::tail(reviews, 1L)[[1L]]
+    last <- last_completed_review(evidence[[cid]])
+    if (is.null(last)) return(NULL)
     clean <- identical(last$verdict, "reviewed_no_material_finding")
     findings <- Filter(function(f) clean || (f$repair_disposition %||% "") %in%
       c("source_syntax_claim_only", "context_available") || identical(f$category, "source_syntax_claim"),
@@ -141,5 +137,35 @@ human_judgment_findings <- function(evidence) {
     paste0(cid, ": ", paste(c(vapply(shown, function(f) clip(as.character(
       f$sas_evidence %||% f$r_evidence %||% "(no evidence text)")[1L]), ""),
       if (length(findings) > 5L) paste(length(findings) - 5L, "more in the machine report")), collapse = " | "))
+  }), use.names = FALSE)
+}
+
+# The last completed review of a component's active revision, or NULL.
+last_completed_review <- function(component) {
+  revisions <- component$revisions %||% list()
+  active <- component$active_revision_id
+  ids <- vapply(revisions, function(r) r$revision_id %||% "", "")
+  if (!is.null(active) && active %in% ids) revisions <- revisions[ids == active]
+  events <- unlist(lapply(revisions, function(r) r$events %||% list()), recursive = FALSE)
+  reviews <- Filter(function(e) identical(e$type, "review_completed"), events %||% list())
+  if (length(reviews)) utils::tail(reviews, 1L)[[1L]]
+}
+
+# A repair verdict the run's repair does not take. That repair starts on a
+# finding graded material or high that cites both the SAS and the R it is
+# about and names no dependency still open (source_grounded_review_findings()).
+# A component whose repair verdict rests on other findings only is not waiting
+# for a repair of its own code: it waits for the context a finding names, or
+# for a person. Each is listed with that reason, so it is not read as one
+# more review a repair is under way for.
+held_repair_verdicts <- function(evidence) {
+  unlist(lapply(names(evidence), function(cid) {
+    last <- last_completed_review(evidence[[cid]])
+    if (!identical(last$verdict, "repair_required") || length(source_grounded_review_findings(last))) return(NULL)
+    graded <- Filter(function(f) (f$severity %||% "") %in% c("material", "high"), last$findings %||% list())
+    needs <- trimws(as.character(unlist(lapply(graded, function(f) f$unresolved_dependencies))))
+    needs <- unique(needs[nzchar(needs)])
+    paste0(cid, ": ", if (length(needs)) paste("waits on", paste(needs, collapse = ", ")) else
+      "no finding graded material or high cites both the SAS source and the R code")
   }), use.names = FALSE)
 }
