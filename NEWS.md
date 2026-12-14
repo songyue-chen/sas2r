@@ -52,8 +52,10 @@
   `RENAME` gives the variable. Translation by rule adds the call after each
   assignment and each `RENAME`, so a value longer than its variable is cut
   before the next statement reads it, and it gives a new character variable
-  the length of the first quoted literal assigned to it. Before, such a step
-  kept the longer value, and a comparison or a later `MERGE` saw it whole.
+  the length of the first quoted literal assigned to it. A new variable first
+  assigned another variable, as in `key = code;`, takes that variable's
+  declared length through the `copied` argument. Before, such a step kept
+  the longer value, and a comparison or a later `MERGE` saw it whole.
 
 - Count the values cut to a declared character length. `sas_attrib()`,
   `sas_set()` and `sas_merge()` signal a message when a value loses

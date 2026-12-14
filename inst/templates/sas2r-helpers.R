@@ -1277,7 +1277,7 @@ sas_set <- function(..., id = NULL) {
     class = intersect(class(inputs[[1L]]), c("sas2r_dataset", "tbl_df", "tbl", "data.frame")))
 }
 
-sas_attrib <- function(df, lengths = NULL, labels = NULL, like = NULL, renamed = NULL) {
+sas_attrib <- function(df, lengths = NULL, labels = NULL, like = NULL, renamed = NULL, copied = NULL) {
   if (!is.data.frame(df)) stop("sas_attrib(): df must be a data frame", call. = FALSE)
   if (!is.null(like) && !is.data.frame(like)) {
     stop("sas_attrib(): like is the data frame the step read, whose variables keep their length and label",
@@ -1305,7 +1305,11 @@ sas_attrib <- function(df, lengths = NULL, labels = NULL, like = NULL, renamed =
     stop('sas_attrib(): renamed is a named character vector, new name = old name, such as c(key = "code")',
          call. = FALSE)
   }
-  for (given in list(lengths, labels, renamed)) {
+  if (!is.null(copied) && !(named(copied) && all(grepl("^[A-Za-z_][A-Za-z0-9_]*$", copied)))) {
+    stop('sas_attrib(): copied is a named character vector, new variable = the variable first assigned ',
+         'to it, such as c(key = "code")', call. = FALSE)
+  }
+  for (given in list(lengths, labels, renamed, copied)) {
     twice <- names(given)[duplicated(tolower(names(given)))]
     if (length(twice)) stop("sas_attrib(): name each variable once; ", twice[[1L]],
                             " is named twice", call. = FALSE)
@@ -1433,6 +1437,33 @@ sas_attrib <- function(df, lengths = NULL, labels = NULL, like = NULL, renamed =
     width <- declared_length(like[[from]], names(like)[[from]])
     value <- df[[at]]
     if (is.na(width) || !(is.character(value) || is.factor(value))) next
+    had <- attributes(value)
+    value <- fit(as.character(value), width, name)
+    for (attribute in setdiff(names(had), c("names", "dim", "dimnames", "class", "levels"))) {
+      attr(value, attribute) <- had[[attribute]]
+    }
+    attr(value, "sas2r_length") <- structure(as.integer(width), names = tolower(name))
+    df[[at]] <- value
+  }
+  # A variable the step makes takes the length of the value first assigned
+  # to it: for `key = code;` the length of `code`. R copies the column whole,
+  # so the length arrives recorded under the other name, where it does not
+  # count, and an assignment that follows builds a column with no record at
+  # all. The pair is the caller's word that the SAS statement is that first
+  # assignment: nothing is read from the values. A variable the dataset read
+  # already has keeps its own length, and so does one `lengths` declares or
+  # one that still carries a length under its own name.
+  for (new in names(copied)) {
+    at <- column(new)
+    from <- column(copied[[new]])
+    if (is.na(at) || is.na(from) || at == from) next
+    name <- names(df)[[at]]
+    value <- df[[at]]
+    if (!is.na(described(name)) || tolower(name) %in% tolower(names(lengths)) ||
+        !(is.character(value) || is.factor(value))) next
+    width <- declared_length(value, name)
+    if (is.na(width)) width <- declared_length(df[[from]], names(df)[[from]])
+    if (is.na(width)) next
     had <- attributes(value)
     value <- fit(as.character(value), width, name)
     for (attribute in setdiff(names(had), c("names", "dim", "dimnames", "class", "levels"))) {

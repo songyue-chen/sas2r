@@ -496,6 +496,75 @@ test_that("sas_attrib gives an assigned variable the length and label the datase
   }
 })
 
+test_that("sas_attrib gives a variable first assigned another variable that variable's length", {
+  for (attrib in runtime_copies("sas_attrib")) {
+    first <- attrib(data.frame(id = c(1, 2), code = c("A", "A"), wide = c("WXYZ", "WXYZ")),
+      lengths = c(code = "$2", wide = "$4"))
+    # `key = code;` copies the column in R, and the length stays recorded
+    # under the name it was declared for, where it does not count.
+    step <- first
+    step$key <- step$code
+    expect_identical(attr(step$key, "sas2r_length"), c(code = 2L))
+    out <- attrib(step, copied = c(key = "code"), like = first)
+    expect_identical(attr(out$key, "sas2r_length"), c(key = 2L))
+    expect_identical(as.vector(out$key), c("A", "A"))
+    expect_identical(out[names(first)], first)
+    for (read in runtime_copies("sas_set")) {
+      expect_identical(as.vector(suppressMessages(read(out["key"], data.frame(key = "LONGER")))$key), c("A", "A", "LO"))
+      expect_identical(as.vector(read(step["key"], data.frame(key = "LONGER"))$key), c("A", "A", "LONGER"))
+    }
+    # A later assignment builds a column with no record: the pair gives the
+    # length again, and the value is cut and counted under the new variable.
+    step$key <- c("A", "LONG")
+    expect_message(out <- attrib(step, copied = c(key = "code"), like = first),
+      "assignment cut 1 of 2 values of key to its length of 2 bytes", class = "sas2r_character_truncation")
+    expect_identical(as.vector(out$key), c("A", "LO"))
+    expect_identical(attr(out$key, "sas2r_length"), c(key = 2L))
+    # It is the caller's word: without the pair, or with no dataset read to
+    # compare with, the answer follows what was said.
+    expect_identical(as.vector(attrib(step, like = first)$key), c("A", "LONG"))
+    expect_identical(as.vector(suppressMessages(attrib(step, copied = c(key = "code")))$key), c("A", "LO"))
+    upper <- step
+    names(upper)[names(upper) == "key"] <- "KEY"
+    out <- suppressMessages(attrib(upper, copied = c(Key = "CODE"), like = first))
+    expect_identical(as.vector(out$KEY), c("A", "LO"))
+    expect_identical(attr(out$KEY, "sas2r_length"), c(key = 2L))
+    # A variable the dataset read has keeps its own length, and so does one
+    # declared in the same call or still carrying a length under its name.
+    step$wide <- c("A", "ABCDEF")
+    out <- suppressMessages(attrib(step, copied = c(wide = "code"), like = first))
+    expect_identical(as.vector(out$wide), c("A", "ABCD"))
+    expect_identical(attr(out$wide, "sas2r_length"), c(wide = 4L))
+    out <- suppressMessages(attrib(step, lengths = c(key = "$3"), copied = c(key = "code"), like = first))
+    expect_identical(as.vector(out$key), c("A", "LON"))
+    expect_identical(attr(out$key, "sas2r_length"), c(key = 3L))
+    own <- attrib(step, lengths = c(key = "$5"))
+    expect_identical(attr(own$key, "sas2r_length"), c(key = 5L))
+    expect_identical(suppressMessages(attrib(own, copied = c(key = "code"), like = first))$key, own$key)
+    # A dataset with no rows passes the length on all the same.
+    none <- attrib(data.frame(id = numeric(), code = character()), lengths = c(code = "$2"))
+    made <- none
+    made$key <- made$code
+    expect_identical(attr(attrib(made, copied = c(key = "code"), like = none)$key, "sas2r_length"), c(key = 2L))
+    # No length is read from values: a variable of unknown length gives none.
+    plain <- data.frame(code = c("A", "A"), key = c("A", "LONG"))
+    expect_identical(attrib(plain, copied = c(key = "code")), plain)
+    outgrown <- step
+    outgrown$code[] <- "ABCDEF"
+    attr(outgrown$code, "sas2r_length") <- c(code = 2L)
+    expect_identical(as.vector(attrib(outgrown, copied = c(key = "code"))$key), c("A", "LONG"))
+    # Nothing to do for a number, a variable named for itself or an absent one.
+    expect_identical(as.vector(attrib(step, copied = c(key = "id"))$key), c("A", "LONG"))
+    expect_identical(attrib(first, copied = c(id = "code")), first)
+    expect_identical(attrib(first, copied = c(code = "CODE")), first)
+    expect_identical(attrib(first, copied = c(absent = "code")), first)
+    expect_identical(attrib(first, copied = c(code = "absent")), first)
+    expect_error(attrib(first, copied = "code"), "copied")
+    expect_error(attrib(first, copied = c(key = "not a name")), "copied")
+    expect_error(attrib(first, copied = c(key = "code", KEY = "wide")), "named twice")
+  }
+})
+
 test_that("sas_set takes the label and format of each variable in input order", {
   for (set in runtime_copies("sas_set")) {
     later <- data.frame(x = haven::labelled(7, label = "SECOND"))

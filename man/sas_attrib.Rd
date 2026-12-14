@@ -4,7 +4,14 @@
 \alias{sas_attrib}
 \title{Give variables the length, type and label a DATA step declares}
 \usage{
-sas_attrib(df, lengths = NULL, labels = NULL, like = NULL, renamed = NULL)
+sas_attrib(
+  df,
+  lengths = NULL,
+  labels = NULL,
+  like = NULL,
+  renamed = NULL,
+  copied = NULL
+)
 }
 \arguments{
 \item{df}{A data frame.}
@@ -23,6 +30,11 @@ there. A label in \code{labels} comes first.}
 for the variables a \code{RENAME} renamed, such as \code{c(key = "code")}: the
 declared length follows the variable, and \code{like} describes it by its old
 name.}
+
+\item{copied}{\code{NULL}, or a named character vector, new variable = the
+variable first assigned to it, as \code{c(key = "code")} for \code{key = code;}:
+a variable the dataset in \code{like} lacks takes that variable's declared
+length. Give it after each assignment to the new variable.}
 }
 \value{
 \code{df} with the declared lengths and labels applied. Names match
@@ -65,7 +77,9 @@ cut to the length \code{like} declares for it. With \code{like}, a character len
 in \code{lengths} counts only for a variable that dataset lacks, as a \code{LENGTH}
 that follows \code{SET} changes nothing; a \code{LENGTH} that stands before \code{SET} is
 declared on the dataset before the step reads it. A length does not pass
-to a column of another name: after a \code{RENAME}, give the pair in \code{renamed}.
+to a column of another name: after a \code{RENAME}, give the pair in \code{renamed},
+and for a variable the step makes from another, as in \code{key = code;}, in
+\code{copied}.
 
 A cut that loses characters is what SAS stores, so the length is never
 widened to keep a value whole. It is signalled as a message, and a run

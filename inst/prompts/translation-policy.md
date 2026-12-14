@@ -64,9 +64,10 @@ first dataset before the read. An assignment keeps the length and label its
 variable has in the dataset the step read: pass that dataset as
 sas_attrib(like = ) after an assignment and before a statement that tests the
 assigned variable, and give a RENAME pair as renamed so the length follows the
-variable. A value cut to a declared length is what SAS stores; never widen a
-length or leave out the cut to keep a value whole. The run report counts what
-was cut.
+variable. A new variable first assigned another variable (key = code;) has that
+variable's length: give the pair as copied after each assignment to it. A value
+cut to a declared length is what SAS stores; never widen a length or leave out
+the cut to keep a value whole. The run report counts what was cut.
 
 ## Readable report tables
 

@@ -245,11 +245,21 @@ test_that("each assignment is followed by the length and label of its variable",
   expect_identical(code[9L], 'sas_attrib(like = out[names(out) %in% "hit"]) |>')
   expect_match(code[10L], "dplyr::select(", fixed = TRUE)
   # The first statement that assigns fixes the length, also under a condition
-  # and for every later assignment; a value that is no literal fixes none.
-  code <- lines("data out; set a; if id = 9 then sev = 'MILD';\nsev = 'SEVERE';\nx = sev;\nx = 'LONGER';\nrun;")
+  # and for every later assignment: a literal by its own length, another
+  # variable by the length that variable has when the step runs.
+  code <- lines("data out; set a; if id = 9 then sev = 'MILD';\nsev = 'SEVERE';\nx = Sev;\nx = 'LONGER';\nrun;")
   expect_identical(grep("sas_attrib", code, value = TRUE), c(
     rep('sas_attrib(lengths = c(sev = "$4"), like = out[names(out) %in% "sev"]) |>', 2L),
-    'sas_attrib(like = out[names(out) %in% "x"]) |>', 'sas_attrib(like = out[names(out) %in% "x"])'))
+    'sas_attrib(copied = c(x = "sev"), like = out[names(out) %in% "x"]) |>',
+    'sas_attrib(copied = c(x = "sev"), like = out[names(out) %in% "x"])'))
+  # Only a first value that is one variable and no more names it; a variable
+  # assigned to itself, or first assigned anything else, names none.
+  code <- lines("data out; set a; if id = 1 then y = base;\nz = 'N';\nz = base;\nv = V;\nw = base || 'X';\nw = base;\nrun;")
+  expect_identical(grep("sas_attrib", code, value = TRUE), c(
+    'sas_attrib(copied = c(y = "base"), like = out[names(out) %in% "y"]) |>',
+    rep('sas_attrib(lengths = c(z = "$1"), like = out[names(out) %in% "z"]) |>', 2L),
+    'sas_attrib(like = out[names(out) %in% "v"]) |>',
+    'sas_attrib(like = out[names(out) %in% "w"]) |>', 'sas_attrib(like = out[names(out) %in% "w"])'))
   measured <- function(value) {
     found <- regmatches(step(sprintf("data out; set a; v = %s; run;", value)), regexpr('c\\(v = "\\$[0-9]+"\\)', step(
       sprintf("data out; set a; v = %s; run;", value))))
@@ -358,7 +368,7 @@ test_that("the first literal assigned to a new variable fixes its length", {
     "data work.d; set raw.ids; if id=9 then code='AB'; if id=2 then code='ABCD'; hit=(code='AB'); run;",
     # A variable the dataset read has keeps its own length, which R does not know.
     "data work.e; set raw.has; code='AB'; if id=2 then code='ABCD'; hit=(code='AB'); run;",
-    # A first value that is no literal fixes no length R can know.
+    # A first value whose length R does not know fixes none.
     "data work.f; set raw.has; other=code; if id=2 then other='ABCDEFGH'; run;",
     # The length goes on to the datasets a later step reads after this one.
     "data work.g; merge work.a raw.more; by id; run;"), c("a", "b", "d", "e", "f", "g"))
@@ -376,6 +386,62 @@ test_that("the first literal assigned to a new variable fixes its length", {
   expect_identical(as.vector(run$data$g$code), c("AB", "AB", "AB"))
   expect_identical(run$notes, list(truncation("assignment", "code", 2L, 4L, 2L, 3L, times = 2L),
     truncation("assignment", "code", 1L, 4L, 1L, 2L), truncation("MERGE", "code", 2L, 6L, 1L, 1L)))
+})
+
+test_that("a new variable first assigned another variable takes that variable's length", {
+  skip_if_not_installed("dplyr")
+  ids <- data.frame(id = c(1, 2))
+  declared <- sas_attrib(data.frame(id = c(1, 2), code = c("A", "A"), wide = c("WXYZ", "WXYZ")),
+    lengths = c(code = "$2", wide = "$4"), labels = c(wide = "Wide"))
+  later <- data.frame(id = c(1, 2), key = c("ABCD", "EFGH"))
+  members <- c("direct", "copied", "short", "merged", "flagged", "wider", "chain", "never", "moved", "unknown", "num")
+  run <- rule_run(list(ids = ids, declared = declared, later = later), c(
+    # The same step with the first value given as a literal and as a variable.
+    "data work.direct; set raw.ids; result='AB'; if id=2 then result='ABCD'; hit=(result='AB'); run;",
+    "data work.copied; set raw.ids; base='AB'; result=base; if id=2 then result='ABCD'; hit=(result='AB'); run;",
+    # A declared variable whose values are shorter than its length, copied,
+    # written to WORK and read first by a MERGE.
+    "data work.short; set raw.declared; key=code; keep id key; run;",
+    "data work.merged; merge work.short raw.later; by id; run;",
+    "data work.flagged; set work.merged; hit=(key='AB'); run;",
+    # A variable the dataset read has keeps its own, longer length.
+    "data work.wider; set raw.declared; wide=code; if id=2 then wide='ABCDEF'; run;",
+    # From one new variable to the next, in another letter case.
+    "data work.chain; set raw.declared; a=code; b=A; if id=2 then b='LONGER'; run;",
+    # A first assignment no row takes still fixes the length.
+    "data work.never; set raw.declared; if id=9 then part=code; part='LONG'; run;",
+    # The length goes with the variable through a RENAME.
+    "data work.moved; set raw.declared; key=code; if id=2 then key='XYZ'; rename key=k2; keep id key; run;",
+    # A variable whose length R does not know gives none, and a number has none.
+    "data work.unknown; set raw.later; y=key; if id=2 then y='LONGERTEXT'; run;",
+    "data work.num; set raw.declared; m=id; m=m+1; run;"), members)
+  for (member in c("direct", "copied")) {
+    expect_identical(as.vector(run$data[[member]]$result), c("AB", "AB"), info = member)
+    expect_identical(run$data[[member]]$hit, c(1, 1), info = member)
+    expect_identical(attr(run$data[[member]]$result, "sas2r_length"), c(result = 2L), info = member)
+  }
+  expect_identical(as.vector(run$data$short$key), c("A", "A"))
+  expect_identical(attr(run$data$short$key, "sas2r_length"), c(key = 2L))
+  expect_identical(as.vector(run$data$merged$key), c("AB", "EF"))
+  expect_identical(run$data$flagged$hit, c(1, 0))
+  expect_identical(as.vector(run$data$wider$wide), c("A", "ABCD"))
+  expect_identical(attr(run$data$wider$wide, "sas2r_length"), c(wide = 4L))
+  expect_identical(attr(run$data$wider$wide, "label"), "Wide")
+  expect_identical(attr(run$data$chain$a, "sas2r_length"), c(a = 2L))
+  expect_identical(as.vector(run$data$chain$b), c("A", "LO"))
+  expect_identical(attr(run$data$chain$b, "sas2r_length"), c(b = 2L))
+  expect_identical(as.vector(run$data$never$part), c("LO", "LO"))
+  expect_identical(names(run$data$moved), c("id", "k2"))
+  expect_identical(as.vector(run$data$moved$k2), c("A", "XY"))
+  expect_identical(attr(run$data$moved$k2, "sas2r_length"), c(k2 = 2L))
+  expect_identical(as.vector(run$data$unknown$y), c("ABCD", "LONGERTEXT"))
+  expect_null(attr(run$data$unknown$y, "sas2r_length"))
+  expect_identical(run$data$num$m, c(2, 3))
+  # Each cut is counted where it happened, under the variable that was cut.
+  expect_identical(run$notes, list(truncation("assignment", "result", 2L, 4L, 2L, 4L, times = 2L),
+    truncation("MERGE", "key", 2L, 4L, 2L, 2L), truncation("assignment", "wide", 4L, 6L, 1L, 2L),
+    truncation("assignment", "b", 2L, 6L, 1L, 2L), truncation("assignment", "part", 2L, 4L, 2L, 2L),
+    truncation("assignment", "key", 2L, 3L, 1L, 2L)))
 })
 
 test_that("a renamed variable keeps its length for the SET and MERGE that follow", {

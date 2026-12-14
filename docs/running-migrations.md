@@ -637,12 +637,16 @@ With `like`, a character length in `lengths` counts only for a variable the
 dataset read lacks, because a `LENGTH` that follows `SET` changes nothing in
 SAS. A new character variable takes its length from the first statement that
 assigns to it: after `sev = 'MILD';`, a later `sev = 'SEVERE';` stores `SEVE`.
-A `RENAME` keeps the length when the pair is given, as in
+Where that first value is another variable, as in `key = code;`, the new
+variable has that variable's length: give the pair after each assignment to
+it, as in `sas_attrib(out, copied = c(key = "code"), like = read)`. A `RENAME`
+keeps the length when the pair is given, as in
 `sas_attrib(out, renamed = c(key = "code"))` after `rename code = key;`.
 Programs translated by rule get these calls after each assignment and each
-`RENAME`. In those programs a first value that is not one quoted literal of
-plain ASCII text fixes no length, and later values of that variable stay
-whole.
+`RENAME`. In those programs a first value fixes a length only where it is one
+quoted literal of plain ASCII text, or one variable whose length is declared
+when the step runs. After any other first value, later values of that
+variable stay whole.
 
 A value that loses characters to a declared length is what SAS stores, so
 sas2r never widens the length. Each such cut is signalled as a message, and

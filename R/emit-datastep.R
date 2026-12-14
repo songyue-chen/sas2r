@@ -34,10 +34,11 @@ emit_data_step <- function(ir, src_file = "") {
   # it. An assignment changes neither. R makes a new column on assignment, so
   # a step that assigns runs its statements as a second pipeline over the
   # dataset read, and each assignment is followed at once by sas_attrib():
-  # `like` holds the assigned variable as the dataset read has it, and
-  # `lengths` the length a first quoted literal gives a variable the dataset
-  # lacks. The value is cut, and the cut counted, before the next statement
-  # can read, overwrite or delete it.
+  # `like` holds the assigned variable as the dataset read has it. For a
+  # variable the dataset lacks, `lengths` holds the length a first quoted
+  # literal gives it, and `copied` names the variable first assigned to it,
+  # whose length it takes. The value is cut, and the cut counted, before the
+  # next statement can read, overwrite or delete it.
   assigning <- Filter(function(s) s$kind %in% c("assign", "if_assign"), ir$steps)
   assigns <- length(assigning) > 0L
   # The length in bytes of a statement's value where it is one quoted
@@ -53,14 +54,25 @@ emit_data_step <- function(ir, src_file = "") {
         grepl("[^\\x20-\\x7e]", inner, perl = TRUE)) return(NA_integer_)
     max(1L, nchar(gsub(doubled, quote, inner, fixed = TRUE), type = "bytes"))
   }
-  first_length <- list()
+  # The variable a statement's value is, where it is one variable and no
+  # more, else NA. Only this form is read: the length of any other expression
+  # is not worked out here.
+  copied_variable <- function(expr, var) {
+    text <- tolower(trimws(expr))
+    if (grepl("^[a-z_][a-z0-9_]*$", text) && !identical(text, var)) text else NA_character_
+  }
+  first <- list()
   for (s in assigning) {
-    if (is.null(first_length[[s$var]])) first_length[[s$var]] <- literal_length(s$expr)
+    if (is.null(first[[s$var]])) {
+      first[[s$var]] <- list(length = literal_length(s$expr), copied = copied_variable(s$expr, s$var))
+    }
   }
   conform <- function(var) {
-    width <- first_length[[var]]
+    width <- first[[var]]$length
+    source <- first[[var]]$copied
     sprintf("    sas_attrib(%slike = %s[names(%s) %%in%% \"%s\"])",
-      if (!is.na(width)) sprintf("lengths = c(%s = \"$%d\"), ", var, width) else "",
+      if (!is.na(width)) sprintf("lengths = c(%s = \"$%d\"), ", var, width)
+      else if (!is.na(source)) sprintf("copied = c(%s = \"%s\"), ", var, source) else "",
       outp[["member"]], outp[["member"]], var)
   }
   pieces <- if (assigns) sprintf("%s <- %s", outp[["member"]], outp[["member"]]) else read
