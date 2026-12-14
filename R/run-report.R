@@ -204,7 +204,7 @@ write_run_navigation <- function(state, report) {
     '<p>Acceptance for rerun is separate from output validation. Remaining blockers and the stopping reason appear in the run outcome and component checks.</p>',
     '<h2>Warnings and diagnostics</h2>', run_advisory_groups(report$outcome$details),
     if (length(log_note_sentences(report$log_notes))) c('<h2>SAS log notes</h2>',
-      paste0('<p>', run_html_escape(LOG_NOTES_INTRODUCTION), '</p>'),
+      paste0('<p>', run_html_escape(log_note_introductions(report$log_notes)), '</p>'),
       '<ul>', paste0('<li>', run_html_escape(log_note_sentences(report$log_notes)), '</li>'), '</ul>'),
     '<h2 id="components">Programs and called macros</h2>',
     if (length(rows)) c('<div style="overflow-x:auto"><table><thead><tr><th>Component / source</th><th>Dependencies</th><th>Checks</th><th>Review</th><th>Execution</th><th>Output assessment</th><th>Next action</th></tr></thead><tbody>', rows, '</tbody></table></div>') else '<p>No component code was generated.</p>',

@@ -217,3 +217,47 @@ test_that("the rule reaches every role with the helper's own description", {
   expect_match(reference, "NOTE: Variable X is uninitialized.", fixed = TRUE)
   expect_true("sas_uninitialized" %in% SAS2R_HELPER_NAMES)
 })
+
+test_that("a merge that repeats a BY value in both datasets is reported with the note SAS logs", {
+  note <- function(by, groups = 1L) list(note = "merge_repeats", by = by, groups = groups)
+  kept <- run_log_notes(list(
+    p01 = list(note("usubjid visitnum", 2L), note("USUBJID VISITNUM", 5L), note("usubjid"),
+               note("not/a name"), note(""), list(note = "merge_repeats"),
+               list(note = "uninitialized_variable", variable = "randdtc", type = "numeric", rows = 3L)),
+    p02 = list(note("a;b"))))
+  expect_identical(names(kept), "p01")
+  expect_identical(kept$p01, list(
+    list(note = "uninitialized_variable", variable = "randdtc", type = "numeric", rows = 3L, times = 1L),
+    list(note = "merge_repeats", by = "usubjid visitnum", groups = 5L, times = 2L),
+    list(note = "merge_repeats", by = "usubjid", groups = 1L, times = 1L)))
+  expect_identical(run_log_notes(kept), kept)
+  json <- jsonlite::toJSON(kept, auto_unbox = TRUE)
+  expect_identical(run_log_notes(jsonlite::fromJSON(json, simplifyVector = FALSE)), kept)
+
+  fx <- note_fixture(
+    list(p01 = c("data adam.pairs;", "  merge raw.dm raw.dm;", "  by usubjid;", "run;")),
+    list(p01 = c("dm <- lib_read('raw', 'dm')", "twice <- rbind(dm, dm)",
+                 "lib_write(sas_merge(twice, twice, by = 'usubjid'), 'adam', 'pairs')")))
+  bundle <- suppressMessages(run_bundle_attempt(fx$state, sequence = 1L))
+  expect_true(bundle$passed)
+  expect_identical(bundle$log_notes, list(p01 = list(
+    list(note = "merge_repeats", by = "usubjid", groups = 3L, times = 1L))))
+
+  notes <- report_log_notes(fx$state, list(completed_attempts = list(bundle)))
+  expect_null(notes$p01[[1L]]$named_in_source)
+  lines <- log_note_report_lines(notes)
+  expect_true(paste0("- p01: MERGE statement has more than one data set with repeats of BY values (BY usubjid). ",
+    "The program paired the rows in order, as SAS does, in 3 BY groups.") %in% lines)
+  expect_true(MERGE_NOTES_INTRODUCTION %in% lines)
+  expect_false(LOG_NOTES_INTRODUCTION %in% lines)
+
+  write_migration_report(fx$state)
+  report <- jsonlite::read_json(fx$state$paths$report_json)
+  expect_true(any(grepl("SAS log notes: MERGE with repeats of BY values in more than one data set (p01); see SAS log notes",
+                        unlist(report$outcome$details), fixed = TRUE)))
+  for (path in c(fx$state$paths$report_md, fx$state$paths$start_here)) {
+    text <- paste(readLines(path, warn = FALSE), collapse = "\n")
+    expect_match(text, "MERGE statement has more than one data set with repeats of BY values (BY usubjid)",
+                 fixed = TRUE, info = path)
+  }
+})

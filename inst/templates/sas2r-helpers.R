@@ -235,7 +235,10 @@ sas_length <- function(x) {
 }
 
 sas_if_else <- function(cond, yes, no) {
-  n <- max(length(cond), length(yes), length(no))
+  # A zero-length operand is a column of a dataset with no rows. The constants
+  # beside it are recycled to no rows, as R arithmetic recycles them.
+  n <- if (min(length(cond), length(yes), length(no)) == 0L) 0L else
+    max(length(cond), length(yes), length(no))
   cond <- rep_len(cond, n)
   idx <- !is.na(cond) & cond
   if (length(no) == 1L && is.logical(no) && is.na(no)) {
@@ -943,7 +946,16 @@ sas_sort <- function(df, by, descending = character(), nodupkey = FALSE, ...) {
     for (key in cols) repeated <- repeated & key[ord[-1L]] == key[ord[-n]]
     ord <- ord[c(TRUE, !repeated)]
   }
-  df[ord, , drop = FALSE]
+  out <- df[ord, , drop = FALSE]
+  # PROC SORT moves observations and leaves the variables as they are. Taking
+  # rows from a plain vector drops its label and format; put back what the
+  # column had.
+  for (i in seq_along(out)) {
+    had <- attributes(df[[i]])
+    lost <- setdiff(names(had), c(names(attributes(out[[i]])), "names", "dim", "dimnames"))
+    for (name in lost) attr(out[[i]], name) <- had[[name]]
+  }
+  out
 }
 
 sas_merge <- function(a, b, by,
@@ -1027,54 +1039,196 @@ sas_merge <- function(a, b, by,
     }
   }
   # Keys are compared through sas2r_by_key(); the returned values stay as given.
-  # One group id per row serves both the duplicate checks and the join.
+  # One group id per row serves the pairing of both inputs.
   ids <- vctrs::vec_group_id(sas2r_by_key(rbind(a[by], b[by]), by))
   ids_a <- ids[seq_len(nrow(a))]
   ids_b <- ids[nrow(a) + seq_len(nrow(b))]
-  dup_a <- anyDuplicated(ids_a) > 0L
-  dup_b <- anyDuplicated(ids_b) > 0L
-  if (dup_a && dup_b)
-    stop("sas_merge: many-to-many merge on keys (", paste(by, collapse = ", "),
-         ") -- SAS row-walking semantics cannot be reproduced by a join. ",
-         "This unit requires the PDV-faithful path.", call. = FALSE)
-  overlap <- setdiff(intersect(names(a), names(b)), by)
-  if ((dup_a || dup_b) && length(overlap)) {
-    stop("sas_merge: duplicate keys with shared non-key columns (",
-         paste(overlap, collapse = ", "),
-         ") require SAS observation-by-observation MERGE semantics; defer this unit",
-         call. = FALSE)
+  # SAS reads a BY group observation by observation: on each pass the next
+  # row of a, then the next row of b, while that dataset still has rows in the
+  # group. A dataset with no more rows keeps the values of its last one. So
+  # the group has as many rows as its longer side, row k holds row k of each
+  # side (the last row once a side has run out), and a variable both supply
+  # holds the value read last: b's while b still has a row, then a's.
+  n_groups <- if (length(ids)) max(ids) else 0L
+  n_a <- tabulate(ids_a, n_groups)
+  n_b <- tabulate(ids_b, n_groups)
+  rows_a <- split(seq_along(ids_a), factor(ids_a, levels = seq_len(n_groups)))
+  rows_b <- split(seq_along(ids_b), factor(ids_b, levels = seq_len(n_groups)))
+  n_out <- pmax(n_a, n_b)
+  group <- rep.int(seq_len(n_groups), n_out)
+  pass <- sequence(n_out)
+  row_of <- function(rows, n) {
+    at <- rep(NA_integer_, length(group))
+    has <- n[group] > 0L
+    if (!any(has)) return(at)
+    first <- cumsum(c(0L, n))[group[has]]
+    at[has] <- unlist(rows, use.names = FALSE)[first + pmin(pass[has], n[group[has]])]
+    at
+  }
+  from_a <- row_of(rows_a, n_a)
+  from_b <- row_of(rows_b, n_b)
+  read_b <- pass <= n_b[group]
+  repeats <- sum(n_a > 1L & n_b > 1L)
+  if (repeats > 0L) {
+    # SAS writes this note to its log and goes on. A run reads the notes of
+    # each program from the registry environment; see sas_uninitialized().
+    env <- tryCatch(sas2r_registry_env(), error = function(e) NULL)
+    if (!is.null(env)) {
+      notes <- get0(".sas2r_log_notes", envir = env, inherits = FALSE)
+      if (!is.list(notes)) notes <- list()
+      notes[[length(notes) + 1L]] <- list(note = "merge_repeats",
+        by = paste(by, collapse = " "), groups = repeats)
+      assign(".sas2r_log_notes", notes, envir = env)
+    }
+    message(structure(class = c("sas2r_merge_repeats", "message", "condition"),
+      list(message = "NOTE: MERGE statement has more than one data set with repeats of BY values.\n",
+           call = NULL, by = by, groups = repeats)))
+  }
+  # Each attribute of a variable comes from the first dataset that has it.
+  # Taking rows from a plain vector drops them, so they are put back last.
+  with_attributes <- function(value, ...) {
+    for (from in list(...)) {
+      had <- attributes(from)
+      lost <- setdiff(names(had), c(names(attributes(value)), "names", "dim", "dimnames"))
+      for (name in lost) attr(value, name) <- had[[name]]
+    }
+    value
   }
   a_cols <- names(a); b_cols <- names(b)
-  a$.in_a <- rep(TRUE, nrow(a)); b$.in_b <- rep(TRUE, nrow(b))
-  key_id <- ".sas2r_merge_key"
-  while (key_id %in% c(names(a), names(b))) key_id <- paste0(key_id, "_")
-  a[[key_id]] <- ids_a
-  b[[key_id]] <- ids_b
-  m <- merge(a, b, by = key_id, all = TRUE, suffixes = c(".sas2r_a", ""))
-  for (v in by) {
-    missing_right <- is.na(m$.in_b)
-    m[[v]][missing_right] <- m[[paste0(v, ".sas2r_a")]][missing_right]
-    m[[paste0(v, ".sas2r_a")]] <- NULL
-  }
-  m[[key_id]] <- NULL
-  a[[key_id]] <- NULL; b[[key_id]] <- NULL
-  # SAS overlap rule: the later dataset's value wins where both contribute
-  for (v in setdiff(intersect(names(a), names(b)), c(by, ".in_a", ".in_b"))) {
-    left <- m[[paste0(v, ".sas2r_a")]]
-    miss <- is.na(m$.in_b)
-    if (any(miss)) m[[v]][miss] <- left[miss]
-    m[[paste0(v, ".sas2r_a")]] <- NULL
-  }
-  ina <- !is.na(m$.in_a); inb <- !is.na(m$.in_b)
+  # SAS output shape: columns follow the contributing datasets in statement
+  # order.
+  out_cols <- c(a_cols, setdiff(b_cols, a_cols))
+  m <- lapply(out_cols, function(v) {
+    if (!v %in% b_cols) return(a[[v]][from_a])
+    if (!v %in% a_cols) return(b[[v]][from_b])
+    value <- b[[v]][from_b]
+    value[!read_b] <- a[[v]][from_a][!read_b]
+    value
+  })
+  ina <- n_a[group] > 0L; inb <- n_b[group] > 0L
   rows <- switch(keep, both = ina & inb, left = ina, right = inb,
                  left_only = ina & !inb, right_only = inb & !ina, full = ina | inb)
+  m <- structure(m, names = out_cols, row.names = .set_row_names(length(group)),
+                 class = "data.frame")
   m <- m[rows, , drop = FALSE]
-  m$.in_a <- NULL; m$.in_b <- NULL
-  # SAS output shape, not base::merge's: columns follow the contributing
-  # datasets in statement order, and rows follow the BY ordering under SAS
-  # collation (missing lowest, stable), which sas_sort already implements.
-  m <- m[, c(a_cols, setdiff(b_cols, a_cols)), drop = FALSE]
+  for (v in out_cols) m[[v]] <- with_attributes(m[[v]], a[[v]], b[[v]])
+  # Rows follow the BY ordering under SAS collation (missing lowest, stable),
+  # which sas_sort already implements; the rows of a group stay in the order
+  # they were read.
   sas_sort(m, by = by)
+}
+
+sas_set <- function(..., id = NULL) {
+  inputs <- list(...)
+  if (!length(inputs) || !all(vapply(inputs, is.data.frame, logical(1)))) {
+    stop("sas_set(): give one data frame for each dataset of the SET statement, in statement order",
+         call. = FALSE)
+  }
+  spelled <- unlist(lapply(inputs, names), use.names = FALSE)
+  vars <- spelled[!duplicated(tolower(spelled))]
+  if (!is.null(id) && (!is.character(id) || length(id) != 1L || is.na(id) ||
+      !grepl("^[A-Za-z_][A-Za-z0-9_]*$", id) || tolower(id) %in% tolower(vars))) {
+    stop("sas_set(): id is one variable name that no dataset carries", call. = FALSE)
+  }
+  rows <- vapply(inputs, nrow, integer(1))
+  # A column that is missing in every row carries no SAS type in R.
+  untyped <- function(x) is.logical(x) && all(is.na(x))
+  columns <- lapply(vars, function(var) {
+    pieces <- lapply(inputs, function(df) {
+      at <- match(tolower(var), tolower(names(df)))
+      if (is.na(at)) NULL else df[[at]]
+    })
+    present <- Filter(Negate(is.null), pieces)
+    typed <- Filter(Negate(untyped), present)
+    is_text <- vapply(typed, function(x) is.character(x) || is.factor(x), logical(1))
+    if (any(is_text) && !all(is_text)) {
+      stop("sas_set(): variable ", var, " is character in one dataset and numeric in another, ",
+           "which SAS rejects", call. = FALSE)
+    }
+    like <- if (length(typed)) typed[[1L]] else present[[1L]]
+    for (i in seq_along(pieces)) {
+      if (is.null(pieces[[i]]) || (untyped(pieces[[i]]) && length(typed))) {
+        pieces[[i]] <- vctrs::vec_init(like, rows[[i]])
+      }
+    }
+    value <- tryCatch(do.call(vctrs::vec_c, unname(pieces)), error = function(e)
+      stop("sas_set(): variable ", var, " cannot be read from every dataset: ",
+           conditionMessage(e), call. = FALSE))
+    # Each attribute from the first dataset that has it. What makes a vector a
+    # factor, a date or a labelled value is left to the combination above.
+    for (piece in present) {
+      had <- attributes(piece)
+      for (name in setdiff(names(had), c(names(attributes(value)), "names", "dim", "dimnames",
+          "class", "levels", "labels", "tzone", "units", "na_values", "na_range"))) {
+        attr(value, name) <- had[[name]]
+      }
+    }
+    value
+  })
+  if (!is.null(id)) {
+    columns[[length(columns) + 1L]] <- rep.int(seq_along(inputs), rows)
+    vars <- c(vars, id)
+  }
+  structure(columns, names = vars, row.names = .set_row_names(sum(rows)),
+    class = intersect(class(inputs[[1L]]), c("sas2r_dataset", "tbl_df", "tbl", "data.frame")))
+}
+
+sas_attrib <- function(df, lengths = NULL, labels = NULL) {
+  if (!is.data.frame(df)) stop("sas_attrib(): df must be a data frame", call. = FALSE)
+  named <- function(x) is.character(x) && !anyNA(x) && !is.null(names(x)) &&
+    all(grepl("^[A-Za-z_][A-Za-z0-9_]*$", names(x)))
+  if (!is.null(lengths) && !(named(lengths) && all(grepl("^(\\$[1-9][0-9]*|[2-8])\\.?$", lengths)))) {
+    stop('sas_attrib(): lengths is a named character vector such as c(usubjid = "$20", aval = "8")',
+         call. = FALSE)
+  }
+  if (!is.null(labels) && !named(labels)) {
+    stop('sas_attrib(): labels is a named character vector such as c(aval = "Analysis Value")',
+         call. = FALSE)
+  }
+  for (given in list(lengths, labels)) {
+    twice <- names(given)[duplicated(tolower(names(given)))]
+    if (length(twice)) stop("sas_attrib(): name each variable once; ", twice[[1L]],
+                            " is named twice", call. = FALSE)
+  }
+  column <- function(name) match(tolower(name), tolower(names(df)))
+  absent <- names(labels)[is.na(column(names(labels))) &
+    !tolower(names(labels)) %in% tolower(names(lengths))]
+  if (length(absent)) {
+    stop("sas_attrib(): a label needs its variable; the data frame has no ",
+         paste(absent, collapse = ", "), " and lengths does not declare it", call. = FALSE)
+  }
+  for (name in names(lengths)) {
+    spec <- sub("\\.$", "", lengths[[name]])
+    declared_text <- startsWith(spec, "$")
+    at <- column(name)
+    if (is.na(at)) {
+      df[[name]] <- rep(if (declared_text) NA_character_ else NA_real_, nrow(df))
+      next
+    }
+    value <- df[[at]]
+    is_text <- is.character(value) || is.factor(value)
+    if (is_text != declared_text && !(is.logical(value) && all(is.na(value)))) {
+      stop("sas_attrib(): variable ", name, " is ",
+           if (is_text) "character" else "numeric", " in the data and declared ",
+           if (declared_text) "character" else "numeric", " (", lengths[[name]], "), which SAS rejects",
+           call. = FALSE)
+    }
+    if (!declared_text) {
+      if (is.logical(value)) df[[at]] <- rep(NA_real_, nrow(df))
+      next
+    }
+    had <- attributes(value)
+    shortened <- substr(as.character(value), 1L, as.integer(sub("^\\$", "", spec)))
+    for (attribute in setdiff(names(had), c("names", "dim", "dimnames", "class", "levels"))) {
+      attr(shortened, attribute) <- had[[attribute]]
+    }
+    df[[at]] <- shortened
+  }
+  for (name in names(labels)) {
+    at <- column(name)
+    attr(df[[at]], "label") <- if (grepl("^ *$", labels[[name]])) NULL else labels[[name]]
+  }
+  df
 }
 
 # Runtime helpers: formats. Part of the runtime every translated program

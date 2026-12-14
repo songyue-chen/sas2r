@@ -60,7 +60,9 @@ two operators the package defines but does not export: \code{a \%notin\% b}
 character comparison ignores trailing blanks) and \code{a \%+\% b} (\code{||}
 concatenation where a missing operand contributes nothing rather than
 \code{"NA"}; SAS pads fixed-width operands, this does not).}
-\item{Sorting and merging}{\code{\link[=sas_sort]{sas_sort()}}, \code{\link[=sas_merge]{sas_merge()}}.}
+\item{Sorting and combining datasets}{\code{\link[=sas_sort]{sas_sort()}}, \code{\link[=sas_merge]{sas_merge()}},
+\code{\link[=sas_set]{sas_set()}} for \code{SET} with several datasets, and \code{\link[=sas_attrib]{sas_attrib()}} for the
+lengths and labels a step declares.}
 \item{Formats}{\code{\link[=apply_format]{apply_format()}}, \code{\link[=sas_put]{sas_put()}}.}
 \item{Reports}{\code{\link[=sas_output_path]{sas_output_path()}} for destinations and \code{\link[=sas_print_table]{sas_print_table()}}
 for plain PDF listings with aligned columns and repeated page headers.}

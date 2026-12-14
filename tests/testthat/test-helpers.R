@@ -95,9 +95,12 @@ test_that("sas_merge: match-merge, right overwrites overlap, loud on m:m", {
   full <- h$sas_merge(a, b, by = "k", keep = "full")
   expect_identical(nrow(full), 3L)
 
+  # Both sides repeat the key: SAS pairs the rows in order and logs a note.
   mm_a <- data.frame(k = c(1, 1), x = 1:2)
   mm_b <- data.frame(k = c(1, 1), y = 3:4)
-  expect_error(h$sas_merge(mm_a, mm_b, by = "k"), "many-to-many")
+  expect_message(mm <- h$sas_merge(mm_a, mm_b, by = "k"), "repeats of BY values")
+  expect_identical(mm$x, 1:2)
+  expect_identical(mm$y, 3:4)
 })
 
 test_that("string and math helpers reproduce SAS semantics", {
@@ -356,8 +359,10 @@ test_that("sas_merge keeps special missing values apart", {
 test_that("sas_merge refuses what SAS refuses and handles empty inputs", {
   expect_error(sas_merge(data.frame(k = 1), data.frame(k = "1"), by = "k"),
                "sas_merge: by variable k is numeric in one dataset and character in the other", fixed = TRUE)
-  expect_error(sas_merge(data.frame(k = c("A", "A "), x = 1:2), data.frame(k = c("A", "A"), y = 1:2), by = "k"),
-               "many-to-many")
+  # "A" and "A " are one BY value, so both sides repeat it.
+  expect_message(out <- sas_merge(data.frame(k = c("A", "A "), x = 1:2), data.frame(k = c("A", "A"), y = 1:2), by = "k"),
+                 "repeats of BY values")
+  expect_identical(out$x, 1:2); expect_identical(out$y, 1:2)
   b <- data.frame(k = c("A", "B"), y = c(10, 20))
   out <- sas_merge(data.frame(k = character(), x = integer()), b, by = "k", keep = "full")
   expect_identical(nrow(out), 2L); expect_true(all(is.na(out$x)))

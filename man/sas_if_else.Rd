@@ -12,15 +12,21 @@ sas_if_else(cond, yes, no)
 \item{yes, no}{Values for true and false conditions; recycled.}
 }
 \value{
-A vector of the common length.
+A vector of the common length; of length zero when \code{cond}, \code{yes}
+or \code{no} has length zero.
 }
 \description{
 A missing condition is false in SAS. The result keeps the class (\code{Date},
 labelled) of the branch that carries it, which \code{ifelse()} would strip.
+A step with no rows gives no values: when the condition or a branch has
+length zero the result has length zero, so the assignment works on a
+dataset with no observations.
 }
 \examples{
 sas_if_else(c(TRUE, NA, FALSE), "yes", "no")
 sas_if_else(c(TRUE, FALSE), as.Date("2026-01-01"), NA)
+empty <- data.frame(age = numeric(0))
+empty$flag <- sas_if_else(empty$age >= 65, "Y", "N")
 }
 \seealso{
 Other runtime helpers:

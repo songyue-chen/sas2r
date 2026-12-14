@@ -27,7 +27,9 @@ pipe and never call `library()`.
 | PROC SORT, BY-group FIRST./LAST., RETAIN within a group | `sas_sort()` first, then `dplyr::group_by` with `dplyr::row_number()`, `dplyr::n()`, `dplyr::lag()`, `cumsum()` | `dplyr::arrange` puts NA last; SAS sorts missing first. NODUPKEY is `sas_sort(..., nodupkey = TRUE)`: `dplyr::distinct` does not compare BY values as SAS does (trailing blanks, blank against missing, special missing values). |
 | Division | `x / dplyr::na_if(y, 0)` | SAS sets the result of a division by zero to missing; R gives `Inf` or `NaN`, which later comparisons and statistics treat as numbers. A nonzero constant divisor needs no guard. |
 | KEEP, DROP | `dplyr::select` | KEEP names variables and does not move them: `dplyr::select(dplyr::everything() & c(b, a))` keeps the order the data set has. |
-| MERGE ... BY | `sas_merge()` | A many-to-many MERGE has no join equivalent; keep the helper's refusal visible. |
+| MERGE ... BY | `sas_merge()` | No dplyr join reads a BY group row by row. Where a key repeats, `sas_merge()` pairs the rows in order as SAS does; a join would multiply them. |
+| SET with several datasets | `sas_set()` | `dplyr::bind_rows()` drops labels and formats and treats `USUBJID` and `usubjid` as two columns. `SET a b; BY id;` is `sas_sort(sas_set(a, b), by = "id")`. |
+| LENGTH, ATTRIB, LABEL | `sas_attrib()` | An R string has no length, so nothing cuts it unless the code does: after `length flag $1;`, `flag = "Yes"` stores `Y`. Apply it when the step's values are final. |
 | PROC SQL joins and GROUP BY | `dplyr::inner_join`, `dplyr::left_join`, `dplyr::full_join`, `dplyr::summarise` | `COUNT(DISTINCT x)` excludes missing: `dplyr::n_distinct(x, na.rm = TRUE)`. Check how the source treats missing join keys before choosing `na_matches`. |
 | PROC MEANS, SUMMARY, FREQ | `dplyr::summarise`, `dplyr::count` | Keep `sas_mean()` and `sas_sum()` where SAS missing handling differs from `na.rm`; percentile definitions follow the statistical-defaults skill. |
 | PROC TRANSPOSE | `tidyr::pivot_longer`, `tidyr::pivot_wider` | Preserve the ID and BY order and the `_NAME_` column when the source uses it. |

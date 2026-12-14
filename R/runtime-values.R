@@ -327,17 +327,26 @@ sas_length <- function(x) {
 #'
 #' A missing condition is false in SAS. The result keeps the class (`Date`,
 #' labelled) of the branch that carries it, which `ifelse()` would strip.
+#' A step with no rows gives no values: when the condition or a branch has
+#' length zero the result has length zero, so the assignment works on a
+#' dataset with no observations.
 #'
 #' @param cond A logical vector.
 #' @param yes,no Values for true and false conditions; recycled.
-#' @return A vector of the common length.
+#' @return A vector of the common length; of length zero when `cond`, `yes`
+#'   or `no` has length zero.
 #' @family runtime helpers
 #' @examples
 #' sas_if_else(c(TRUE, NA, FALSE), "yes", "no")
 #' sas_if_else(c(TRUE, FALSE), as.Date("2026-01-01"), NA)
+#' empty <- data.frame(age = numeric(0))
+#' empty$flag <- sas_if_else(empty$age >= 65, "Y", "N")
 #' @export
 sas_if_else <- function(cond, yes, no) {
-  n <- max(length(cond), length(yes), length(no))
+  # A zero-length operand is a column of a dataset with no rows. The constants
+  # beside it are recycled to no rows, as R arithmetic recycles them.
+  n <- if (min(length(cond), length(yes), length(no)) == 0L) 0L else
+    max(length(cond), length(yes), length(no))
   cond <- rep_len(cond, n)
   idx <- !is.na(cond) & cond
   if (length(no) == 1L && is.logical(no) && is.na(no)) {

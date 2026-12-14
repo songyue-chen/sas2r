@@ -154,7 +154,7 @@ test_that("actual subprocess diagnostics reach the fixer without data previews",
   expect_match(prompt, '"output_previews":', fixed = TRUE)
   expect_false(grepl('"output_previews": \\[\\{', prompt))
   expect_match(prompt, "sas_merge(a, b, by", fixed = TRUE)
-  expect_match(prompt, "Many-to-many keys", fixed = TRUE)
+  expect_match(prompt, "observation by observation", fixed = TRUE)
 })
 
 test_that("an invalid equality operator reaches the fixer with its documented replacement", {

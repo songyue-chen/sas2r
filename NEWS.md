@@ -1,5 +1,31 @@
 # sas2r 0.6.5
 
+- Read a BY group in `sas_merge()` observation by observation, as `MERGE`
+  does. Where a BY value repeats in one dataset and both datasets carry a
+  column, the single row's value of that column is on the first row of the
+  group only. Where a BY value repeats in both datasets, the rows are paired
+  in order, the SAS note "MERGE statement has more than one data set with
+  repeats of BY values" is signalled as a message, and the run report lists
+  the merge under the SAS log notes. Before, `sas_merge()` stopped with an
+  error in both cases, so a program with such a merge could not run.
+
+- Keep the label and the SAS format of each column in `sas_sort()` and
+  `sas_merge()`. Before, both returned the columns without them, so a label
+  a program had set was lost at the next sort or merge.
+
+- Add `sas_set()` and `sas_attrib()` to the runtime. `sas_set(a, b)` reads the
+  datasets of one `SET` statement one after the other: variables in the order
+  SAS meets them, names matched in any letter case, and the label and format
+  of each variable from the first dataset that has one. `sas_attrib()`
+  applies the lengths and labels that `LENGTH`, `ATTRIB` and `LABEL` declare:
+  a character length cuts longer values, a declared variable the data lacks
+  is created missing, and a variable declared with the other type stops the
+  program, as it does in SAS.
+
+- Give no values from `sas_if_else()` where an operand has no rows. Before, a
+  constant beside a column with no rows gave one value, and assigning that to
+  a dataset with no rows stopped the program.
+
 - Do not accept a review whose verdict contradicts the rest of its answer. A
   reviewer answer that says no material finding was found is sent back, with
   the contradiction named and within the existing retry limit, when it lists

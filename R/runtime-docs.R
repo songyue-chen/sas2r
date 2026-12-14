@@ -51,7 +51,9 @@
 #'     character comparison ignores trailing blanks) and `a %+% b` (`||`
 #'     concatenation where a missing operand contributes nothing rather than
 #'     `"NA"`; SAS pads fixed-width operands, this does not).}
-#'   \item{Sorting and merging}{[sas_sort()], [sas_merge()].}
+#'   \item{Sorting and combining datasets}{[sas_sort()], [sas_merge()],
+#'     [sas_set()] for `SET` with several datasets, and [sas_attrib()] for the
+#'     lengths and labels a step declares.}
 #'   \item{Formats}{[apply_format()], [sas_put()].}
 #'   \item{Reports}{[sas_output_path()] for destinations and [sas_print_table()]
 #'     for plain PDF listings with aligned columns and repeated page headers.}
