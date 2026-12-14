@@ -57,8 +57,15 @@ SAS takes a variable's length from the first dataset SET or MERGE reads that has
 it. Build an empty template dataset with sas_attrib() where the source declares
 its variables, and read it with sas_set() or sas_merge(): they cut the values of
 the datasets read after it to the declared character lengths, before any
-statement that tests them. Elsewhere a declared length that cuts no value and
-adds no variable needs no call.
+statement that tests them. Declare a character length also where it cuts no
+value of its own dataset, because a later SET or MERGE that reads that dataset
+first takes it; a LENGTH that stands before a SET or MERGE of several datasets
+is declared on the first of them before the read. An assignment keeps the
+length and label its variable has in the dataset the step read: pass that
+dataset as sas_attrib(like = ) after the step's assignments and before a
+statement that tests an assigned variable. A value cut to a declared length is
+what SAS stores; never widen a length or leave out the cut to keep a value
+whole. The run report counts what was cut.
 
 ## Readable report tables
 

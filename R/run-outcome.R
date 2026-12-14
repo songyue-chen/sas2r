@@ -37,11 +37,18 @@ migration_run_outcome <- function(state, report, attempts) {
       named <- unique(unlist(lapply(log_notes_of(report$log_notes, "uninitialized_variable"),
         function(entries) vapply(entries, `[[`, "", "variable"))))
       merged <- names(log_notes_of(report$log_notes, "merge_repeats"))
+      cut <- names(Filter(function(entries) any(vapply(entries, function(entry) isTRUE(entry$cut > 0L), logical(1))),
+        log_notes_of(report$log_notes, "character_truncation")))
+      lengths_differ <- setdiff(names(log_notes_of(report$log_notes, "character_truncation")), cut)
       paste0("SAS log notes: ", paste(c(
         if (length(named)) paste0(length(named), " uninitialized variable", if (length(named) == 1L) "" else "s",
           " read as missing (", paste(named, collapse = ", "), ")"),
         if (length(merged)) paste0("MERGE with repeats of BY values in more than one data set (",
-          paste(merged, collapse = ", "), ")")), collapse = "; "), "; see SAS log notes in the report.")
+          paste(merged, collapse = ", "), ")"),
+        if (length(cut)) paste0("character values cut to the length of their variable (",
+          paste(cut, collapse = ", "), ")"),
+        if (length(lengths_differ)) paste0("a variable declared with more than one length (",
+          paste(lengths_differ, collapse = ", "), ")")), collapse = "; "), "; see SAS log notes in the report.")
     },
     if (length(pending)) paste0("Separate outstanding static reviews (not proof these paths executed): ",
       paste(pending, collapse = ", ")),

@@ -353,7 +353,7 @@ test_that("sas_set refuses two columns of one dataset that SAS reads as one vari
 })
 
 test_that("a declared length travels from an empty template to the SET or MERGE that reads it first", {
-  in_each_runtime(function() {
+  suppressMessages(in_each_runtime(function() {
     .sas2r_registry <- list()
     root <- tempfile("work"); dir.create(root)
     sas2r_libname_assign("work", root, engine = "rds", write = "rds")
@@ -381,11 +381,11 @@ test_that("a declared length travels from an empty template to the SET or MERGE 
     expect_identical(as.vector(again$code), c("AB", "XY", "LO"))
     wider <- sas_attrib(read, lengths = c(code = "$8"))
     expect_identical(as.vector(sas_set(wider, data.frame(code = "LONGER"))$code), c("AB", "XY", "LONGER"))
-  })
+  }))
 })
 
 test_that("a declared length is used only from the first dataset and only while the column is as declared", {
-  in_each_runtime(function() {
+  suppressMessages(in_each_runtime(function() {
     declared <- sas_attrib(data.frame(code = "AB"), lengths = c(code = "$2"))
     plain <- data.frame(code = "ABCD")
     # R knows no length for the first dataset's column: nothing is cut, and
@@ -415,5 +415,130 @@ test_that("a declared length is used only from the first dataset and only while 
     # A variable only the later dataset has keeps what that dataset declares.
     out <- sas_merge(data.frame(id = 1), cbind(id = 1, declared), by = "id")
     expect_identical(attr(out$code, "sas2r_length"), c(code = 2L))
+  }))
+})
+
+test_that("sas_attrib gives an assigned variable the length and label the dataset read declares", {
+  for (attrib in runtime_copies("sas_attrib")) {
+    first <- attrib(data.frame(id = c(1, 2), code = c("A", "A"), n = c(1, 2)),
+      lengths = c(code = "$2"), labels = c(code = "First", n = "Count"))
+    # An assignment in R makes a new column, which has neither.
+    step <- first
+    step$code <- c("A", "BCD"); step$n <- c(5, 6); step$other <- "LONGER"
+    expect_null(attributes(step$code))
+    out <- suppressMessages(attrib(step, like = first))
+    expect_identical(as.vector(out$code), c("A", "BC"))
+    expect_identical(attr(out$code, "sas2r_length"), c(code = 2L))
+    expect_identical(attr(out$code, "label"), "First")
+    expect_identical(attr(out$n, "label"), "Count")
+    expect_identical(as.vector(out$n), c(5, 6))
+    # A variable the dataset read did not have is a new one: nothing applies.
+    expect_identical(out$other, c("LONGER", "LONGER"))
+    # A value that fits keeps the length, so a later SET or MERGE still has it.
+    step$code <- c("A", "B")
+    expect_identical(attr(attrib(step, like = first)$code, "sas2r_length"), c(code = 2L))
+    # A label the step set itself stays, and a declaration in the same call wins.
+    attr(step$code, "label") <- "Mine"
+    expect_identical(attr(attrib(step, like = first)$code, "label"), "Mine")
+    step$code <- c("A", "BCD")
+    wider <- attrib(step, lengths = c(code = "$3"), labels = c(n = "N"), like = first)
+    expect_identical(as.vector(wider$code), c("A", "BCD"))
+    expect_identical(attr(wider$n, "label"), "N")
+    # Names match in any letter case, under the step's own spelling.
+    upper <- suppressMessages(attrib(data.frame(CODE = "WXYZ"), like = first))
+    expect_identical(as.vector(upper$CODE), "WX")
+    expect_identical(attr(upper$CODE, "sas2r_length"), c(code = 2L))
+    # A length that no longer describes the column it sits on is not passed on.
+    stale <- first; stale$code[] <- "ABCDEF"; attr(stale$code, "sas2r_length") <- c(code = 2L)
+    expect_identical(as.vector(attrib(data.frame(code = "WXYZ"), like = stale)$code), "WXYZ")
+    copied <- data.frame(other = first$code)
+    expect_identical(as.vector(attrib(data.frame(other = "WXYZ"), like = copied)$other), "WXYZ")
+    # A column that is no longer character has no length to take.
+    typed <- attrib(data.frame(code = 12), like = first)$code
+    expect_identical(as.vector(typed), 12)
+    expect_null(attr(typed, "sas2r_length"))
+    expect_identical(attrib(first, like = first), first)
+    expect_error(attrib(step, like = "first"), "like")
+  }
+})
+
+test_that("sas_set takes the label and format of each variable in input order", {
+  for (set in runtime_copies("sas_set")) {
+    later <- data.frame(x = haven::labelled(7, label = "SECOND"))
+    attr(later$x, "format.sas") <- "BEST8"
+    shell <- sas_attrib(data.frame(), lengths = c(x = "8"), labels = c(x = "FIRST"))
+    out <- set(shell, later)
+    expect_identical(attr(out$x, "label"), "FIRST")
+    expect_identical(attr(out$x, "format.sas"), "BEST8")
+    expect_identical(as.vector(unclass(out$x)), 7)
+    filled <- data.frame(x = 1); attr(filled$x, "label") <- "FIRST"
+    out <- set(filled, later)
+    expect_identical(attr(out$x, "label"), "FIRST")
+    expect_s3_class(out$x, "haven_labelled")
+    # Without a label on the first dataset, the next one that has one gives it.
+    expect_identical(attr(set(data.frame(x = 1), later)$x, "label"), "SECOND")
+  }
+})
+
+test_that("a value cut to a declared length is recorded as counts, never as values", {
+  in_each_runtime(function() {
+    .sas2r_registry <- list()
+    recorded <- function() {
+      notes <- Filter(function(n) identical(n$note, "character_truncation"), get0(".sas2r_log_notes", ifnotfound = list()))
+      .sas2r_log_notes <<- NULL
+      notes
+    }
+    shell <- sas_attrib(data.frame(), lengths = c(id = "$4", code = "$2"))
+    expect_length(recorded(), 0L)
+    # Values that fit, missing values and trailing blanks lose nothing.
+    quiet <- data.frame(id = c("S1", "S2", "S3", "S4"), code = c("AB", NA, "", "A   "))
+    expect_silent(sas_set(shell, quiet))
+    expect_silent(sas_merge(shell, quiet, by = "id"))
+    expect_silent(sas_attrib(quiet, lengths = c(code = "$2")))
+    expect_length(recorded(), 0L)
+    # SET: two of three values lose characters.
+    data <- data.frame(id = c("S1", "S2", "S3"), code = c("ABCD", "XY", "EFGHIJ"))
+    expect_message(sas_set(shell, data), class = "sas2r_character_truncation")
+    expect_identical(recorded(), list(list(note = "character_truncation", operation = "SET",
+      variable = "code", width = 2L, longest = 6L, cut = 2L, values = 3L, multibyte = 0L, declared = NA_integer_)))
+    # MERGE, and the same statement met twice is one record.
+    for (i in 1:2) expect_message(sas_merge(shell, data, by = "id"), class = "sas2r_character_truncation")
+    expect_identical(recorded(), list(list(note = "character_truncation", operation = "MERGE",
+      variable = "code", width = 2L, longest = 6L, cut = 4L, values = 6L, multibyte = 0L, declared = NA_integer_)))
+    # An assignment: a declared length, or the length of the dataset read.
+    expect_message(sas_attrib(data, lengths = c(code = "$2")), class = "sas2r_character_truncation")
+    expect_identical(recorded()[[1L]][c("operation", "variable", "cut", "values")],
+      list(operation = "assignment", variable = "code", cut = 2L, values = 3L))
+    first <- sas_attrib(data.frame(code = c("A", "A")), lengths = c(code = "$2"))
+    expect_message(sas_attrib(data.frame(code = c("A", "BCD")), like = first), class = "sas2r_character_truncation")
+    expect_identical(recorded(), list(list(note = "character_truncation", operation = "assignment",
+      variable = "code", width = 2L, longest = 3L, cut = 1L, values = 2L, multibyte = 0L, declared = NA_integer_)))
+    # A later dataset's longer declaration is recorded by MERGE as by SET.
+    wide <- sas_attrib(data.frame(id = c("S1", "S2"), code = c("ABCD", "EF")), lengths = c(code = "$8"))
+    narrow <- sas_attrib(data.frame(id = c("S1", "S2"), code = c("A", "A")), lengths = c(code = "$2"))
+    expect_message(sas_merge(narrow, wide, by = "id"), class = "sas2r_character_truncation")
+    expect_identical(recorded()[[1L]][c("operation", "cut", "values", "declared")],
+      list(operation = "MERGE", cut = 1L, values = 2L, declared = 8L))
+    # A branch no row took assigned nothing, so nothing was cut.
+    expect_silent(sas_attrib(data.frame(code = sas_if_else(c(FALSE, FALSE), "BCD", first$code)), like = first))
+    expect_length(recorded(), 0L)
+    # Bytes, not characters: the accented letter fills the two bytes.
+    expect_message(out <- sas_set(shell, data.frame(code = c("éAB", "é"))), class = "sas2r_character_truncation")
+    expect_identical(as.vector(out$code), c("é", "é"))
+    expect_identical(recorded()[[1L]][c("cut", "values", "longest", "multibyte")],
+      list(cut = 1L, values = 2L, longest = 4L, multibyte = 1L))
+    # A later dataset that declares a longer length, as SAS warns of, whether
+    # or not a value is lost; a shorter or equal one is nothing to report.
+    longer <- sas_attrib(data.frame(code = "AB"), lengths = c(code = "$8"))
+    expect_silent(sas_set(shell, longer))
+    expect_identical(recorded(), list(list(note = "character_truncation", operation = "SET",
+      variable = "code", width = 2L, longest = 2L, cut = 0L, values = 1L, multibyte = 0L, declared = 8L)))
+    expect_silent(sas_set(sas_attrib(data.frame(code = "AB"), lengths = c(code = "$8")), shell))
+    expect_silent(sas_attrib(longer, lengths = c(code = "$2")))
+    expect_length(recorded(), 0L)
   })
+  # Outside a run there is no registry: the value is cut and the message given.
+  expect_message(out <- sas_attrib(data.frame(code = "ABCD"), lengths = c(code = "$2")),
+    "1 of 1 value of code", class = "sas2r_character_truncation")
+  expect_identical(as.vector(out$code), "AB")
 })

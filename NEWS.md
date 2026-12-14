@@ -44,6 +44,25 @@
   length. A dataset without declared lengths cuts nothing. The length is
   ignored once R code renames the column or gives it a longer value.
 
+- Keep the length and label of a variable when a DATA step assigns to it, as
+  SAS does. `sas_attrib()` takes the dataset the step read as `like` and gives
+  each assigned column the label it has there, cut to the character length
+  declared there. Translation by rule adds the call to every step that
+  assigns, before the first statement that tests an assigned variable, so a
+  value longer than its variable is cut before it is compared or written.
+
+- Count the values cut to a declared character length. `sas_attrib()`,
+  `sas_set()` and `sas_merge()` signal a message when a value loses
+  characters, and the run report lists each case under the SAS log notes: the
+  statement, the variable, its length, the longest value in bytes, and how
+  many values were cut. No value is shown. A variable for which a dataset
+  read later declares a longer length is listed as well, as SAS warns of it.
+  The note does not change a run's status and starts no repair.
+
+- Take the label and the SAS format of each variable in `sas_set()` from the
+  first dataset that has one, also where a later dataset supplies a labelled
+  column.
+
 - Give no values from `sas_if_else()` where an operand has no rows. Before, a
   constant beside a column with no rows gave one value, and assigning that to
   a dataset with no rows stopped the program.

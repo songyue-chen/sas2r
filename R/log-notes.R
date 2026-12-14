@@ -6,10 +6,12 @@
 # which records each case where the program runs. A MERGE in which more than
 # one dataset repeats a BY value does not stop either: SAS pairs the rows in
 # order and logs "MERGE statement has more than one data set with repeats of
-# BY values", and sas_merge() (R/runtime-sort-merge.R) records that. This file
-# carries those records into the run report and holds the one check on how
-# sas_uninitialized() is called. Nothing here reads a dataset or changes a
-# run's status.
+# BY values", and sas_merge() (R/runtime-sort-merge.R) records that. A
+# character value longer than its variable's length is cut, mostly without a
+# word in the log; sas_attrib(), sas_set() and sas_merge() count what they
+# cut. This file carries those records into the run report and holds the one
+# check on how sas_uninitialized() is called. Nothing here reads a dataset or
+# changes a run's status.
 
 SAS_NAME_PATTERN <- "^[A-Za-z_][A-Za-z0-9_]{0,31}$"
 
@@ -18,13 +20,14 @@ SAS_NAME_PATTERN <- "^[A-Za-z_][A-Za-z0-9_]{0,31}$"
 #' The records come from the process that ran generated code, so only plain
 #' SAS names, a known type and counts are kept.
 #'
-#' @param notes A list, component id to the entries sas_uninitialized() and
-#'   sas_merge() wrote.
+#' @param notes A list, component id to the entries sas_uninitialized(),
+#'   sas_merge(), sas_set() and sas_attrib() wrote.
 #' @return The same shape: one `uninitialized_variable` entry per variable
 #'   with `times`, the number of places that read it, then one `merge_repeats`
 #'   entry per list of BY variables with `times`, the number of merges, and
-#'   `groups`, the most BY groups one of them paired in order. Components
-#'   without a valid entry are left out.
+#'   `groups`, the most BY groups one of them paired in order, then one
+#'   `character_truncation` entry per operation, variable and length with the
+#'   counts added up. Components without a valid entry are left out.
 #' @noRd
 run_log_notes <- function(notes) {
   out <- list()
@@ -65,7 +68,29 @@ run_log_notes <- function(notes) {
         groups = if (all(is.na(groups))) NA_integer_ else max(groups, na.rm = TRUE),
         times = sum(ifelse(is.na(times), 1L, times)))
     })
-    if (length(variables) || length(repeats)) out[[cid]] <- c(variables, repeats)
+    cuts <- Filter(function(x) identical(text(x$note), "character_truncation") &&
+      text(x$operation) %in% TRUNCATION_OPERATIONS && grepl(SAS_NAME_PATTERN, text(x$variable)) &&
+      isTRUE(count(x$width) >= 1L) && isTRUE(count(x$values) >= 0L) && isTRUE(count(x$cut) >= 0L) &&
+      isTRUE(count(x$cut) <= count(x$values)), recorded)
+    key <- vapply(cuts, function(x) paste(text(x$operation), tolower(text(x$variable)), count(x$width)), "")
+    truncated <- lapply(unique(key), function(name) {
+      same <- cuts[key == name]
+      total <- function(field) sum(vapply(same, function(x) count(x[[field]]), 0L), na.rm = TRUE)
+      highest <- function(field) {
+        seen <- vapply(same, function(x) count(x[[field]]), 0L)
+        if (all(is.na(seen))) NA_integer_ else max(seen, na.rm = TRUE)
+      }
+      width <- count(same[[1L]]$width)
+      declared <- highest("declared")
+      entry <- list(note = "character_truncation", operation = text(same[[1L]]$operation),
+        variable = text(same[[1L]]$variable), width = width, longest = highest("longest"),
+        cut = total("cut"), values = total("values"), multibyte = total("multibyte"))
+      # A longer length declared by a dataset read later; absent otherwise.
+      if (!is.na(declared) && declared > width) entry$declared <- declared
+      entry
+    })
+    truncated <- Filter(function(entry) entry$cut > 0L || !is.null(entry$declared), truncated)
+    if (length(variables) || length(repeats) || length(truncated)) out[[cid]] <- c(variables, repeats, truncated)
   }
   out
 }
@@ -111,6 +136,24 @@ log_note_sentences <- function(notes) {
     if (length(value) == 1L && !is.na(value)) value
   }
   unlist(lapply(names(notes), function(cid) vapply(notes[[cid]], function(entry) {
+    if (identical(entry$note, "character_truncation")) {
+      bytes <- function(n) sprintf("%d byte%s", n, if (n == 1L) "" else "s")
+      cut <- counted(entry$cut) %||% 0L
+      longest <- counted(entry$longest)
+      several <- counted(entry$multibyte) %||% 0L
+      declared <- counted(entry$declared)
+      who <- if (identical(entry$operation, "assignment")) "An assignment" else entry$operation
+      return(paste0(cid, ": ", if (cut > 0L) {
+        paste0(who, " cut ", cut, " of ", entry$values, " value", if (identical(counted(entry$values), 1L)) "" else "s",
+          " of ", entry$variable, " to its length of ", bytes(entry$width), ".",
+          if (!is.null(longest)) paste0(" The longest held ", bytes(longest), "."))
+      } else {
+        paste0(who, " read ", entry$variable, " at its length of ", bytes(entry$width), " and cut no value.")
+      }, if (several > 0L) paste0(" ", several, " of the cut values held characters outside ASCII, which take more",
+        " than one byte here and may take one in the SAS session: compare those."),
+      if (!is.null(declared)) paste0(" A dataset read later declares a length of ", declared,
+        ", for which SAS writes a warning to its log.")))
+    }
     if (identical(entry$note, "merge_repeats")) {
       groups <- counted(entry$groups)
       return(paste0(cid, ": MERGE statement has more than one data set with repeats of BY values (BY ",
@@ -139,11 +182,21 @@ MERGE_NOTES_INTRODUCTION <- paste(
   "The result is seldom what a many-to-many join would give:",
   "check that the SAS program means it.")
 
+TRUNCATION_OPERATIONS <- c("assignment", "SET", "MERGE")
+
+TRUNCATION_NOTES_INTRODUCTION <- paste(
+  "A SAS character variable keeps the length it is first given.",
+  "A longer value assigned to it, or read into it by SET or MERGE, is cut to that length and the step goes on.",
+  "The generated programs do the same and count what they cut; no value is shown here.",
+  "The result is what SAS gives, so nothing is repaired:",
+  "check that the SAS program means the length it declares.")
+
 #' The paragraphs that introduce the notes a report holds
 #' @noRd
 log_note_introductions <- function(notes) {
   c(if (length(log_notes_of(notes, "uninitialized_variable"))) LOG_NOTES_INTRODUCTION,
-    if (length(log_notes_of(notes, "merge_repeats"))) MERGE_NOTES_INTRODUCTION)
+    if (length(log_notes_of(notes, "merge_repeats"))) MERGE_NOTES_INTRODUCTION,
+    if (length(log_notes_of(notes, "character_truncation"))) TRUNCATION_NOTES_INTRODUCTION)
 }
 
 log_note_report_lines <- function(notes) {

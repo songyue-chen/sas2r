@@ -261,3 +261,80 @@ test_that("a merge that repeats a BY value in both datasets is reported with the
                  fixed = TRUE, info = path)
   }
 })
+
+test_that("a value cut to its variable's length is reported with counts and no value", {
+  cut <- function(operation, variable, width, longest, cut, values, multibyte = 0L, declared = NA_integer_) {
+    list(note = "character_truncation", operation = operation, variable = variable, width = width,
+         longest = longest, cut = cut, values = values, multibyte = multibyte, declared = declared)
+  }
+  kept <- run_log_notes(list(
+    p01 = list(cut("MERGE", "code", 2L, 4L, 2L, 2L), cut("MERGE", "CODE", 2L, 6L, 1L, 3L, multibyte = 1L),
+               cut("SET", "code", 2L, 2L, 0L, 5L, declared = 8L), cut("assignment", "code", 2L, 3L, 1L, 2L),
+               # Nothing lost and no longer declaration: nothing to report.
+               cut("SET", "other", 4L, 3L, 0L, 9L), cut("SET", "other", 4L, 3L, 0L, 9L, declared = 4L),
+               # Not what the runtime writes.
+               cut("PROC", "code", 2L, 4L, 1L, 1L), cut("SET", "not a name", 2L, 4L, 1L, 1L),
+               cut("SET", "code", 0L, 4L, 1L, 1L), cut("SET", "code", 2L, 4L, 5L, 1L),
+               list(note = "character_truncation", operation = "SET", variable = "code"),
+               list(note = "merge_repeats", by = "usubjid", groups = 1L)),
+    p02 = list(cut("SET", "x;y", 2L, 4L, 1L, 1L))))
+  expect_identical(names(kept), "p01")
+  expect_identical(kept$p01, list(
+    list(note = "merge_repeats", by = "usubjid", groups = 1L, times = 1L),
+    list(note = "character_truncation", operation = "MERGE", variable = "code", width = 2L, longest = 6L,
+         cut = 3L, values = 5L, multibyte = 1L),
+    list(note = "character_truncation", operation = "SET", variable = "code", width = 2L, longest = 2L,
+         cut = 0L, values = 5L, multibyte = 0L, declared = 8L),
+    list(note = "character_truncation", operation = "assignment", variable = "code", width = 2L, longest = 3L,
+         cut = 1L, values = 2L, multibyte = 0L)))
+  expect_identical(run_log_notes(kept), kept)
+  json <- jsonlite::toJSON(kept, auto_unbox = TRUE)
+  expect_identical(run_log_notes(jsonlite::fromJSON(json, simplifyVector = FALSE)), kept)
+  expect_identical(run_log_notes(jsonlite::fromJSON(json)), kept)
+
+  expect_identical(log_note_sentences(kept)[-1L], c(
+    paste0("p01: MERGE cut 3 of 5 values of code to its length of 2 bytes. The longest held 6 bytes. ",
+           "1 of the cut values held characters outside ASCII, which take more than one byte here ",
+           "and may take one in the SAS session: compare those."),
+    paste0("p01: SET read code at its length of 2 bytes and cut no value. ",
+           "A dataset read later declares a length of 8, for which SAS writes a warning to its log."),
+    "p01: An assignment cut 1 of 2 values of code to its length of 2 bytes. The longest held 3 bytes."))
+  expect_identical(log_note_sentences(list(p01 = list(cut("SET", "c", 1L, 9L, 1L, 1L)))),
+    "p01: SET cut 1 of 1 value of c to its length of 1 byte. The longest held 9 bytes.")
+
+  # From the program that ran to the report a person opens.
+  fx <- note_fixture(
+    list(p01 = c("data adam.ids;", "  length usubjid $1 arm $4;", "  set raw.dm;", "run;"),
+         p02 = c("data adam.plain;", "  set raw.dm;", "run;")),
+    list(p01 = c("shell <- sas_attrib(data.frame(), lengths = c(usubjid = '$1', arm = '$4'))",
+                 "lib_write(sas_set(shell, lib_read('raw', 'dm')), 'adam', 'ids')"),
+         p02 = "lib_write(lib_read('raw', 'dm'), 'adam', 'plain')"))
+  bundle <- suppressMessages(run_bundle_attempt(fx$state, sequence = 1L))
+  expect_true(bundle$passed)
+  expect_identical(bundle$log_notes, list(p01 = list(list(note = "character_truncation", operation = "SET",
+    variable = "usubjid", width = 1L, longest = 2L, cut = 3L, values = 3L, multibyte = 0L))))
+
+  notes <- report_log_notes(fx$state, list(completed_attempts = list(bundle)))
+  lines <- log_note_report_lines(notes)
+  sentence <- "p01: SET cut 3 of 3 values of usubjid to its length of 1 byte. The longest held 2 bytes."
+  expect_true(paste0("- ", sentence) %in% lines)
+  expect_true(TRUNCATION_NOTES_INTRODUCTION %in% lines)
+  expect_false(MERGE_NOTES_INTRODUCTION %in% lines)
+
+  write_migration_report(fx$state)
+  report <- jsonlite::read_json(fx$state$paths$report_json)
+  expect_true(any(grepl("SAS log notes: character values cut to the length of their variable (p01); see SAS log notes",
+                        unlist(report$outcome$details), fixed = TRUE)))
+  for (path in c(fx$state$paths$report_md, fx$state$paths$start_here)) {
+    text <- paste(readLines(path, warn = FALSE), collapse = "\n")
+    expect_match(text, sentence, fixed = TRUE, info = path)
+  }
+  # The note changes nothing the run decides: the same run without it ends alike.
+  outcome <- function(notes) migration_run_outcome(fx$state, list(status = "migration_ready", log_notes = notes),
+    list(completed_attempts = list(), incomplete_attempt_ids = character()))
+  with_note <- outcome(notes); without <- outcome(list())
+  expect_identical(with_note$title, "Run migration-ready")
+  expect_identical(with_note[setdiff(names(with_note), "details")], without[setdiff(names(without), "details")])
+  expect_identical(setdiff(unlist(with_note$details), unlist(without$details)),
+    "SAS log notes: character values cut to the length of their variable (p01); see SAS log notes in the report.")
+})

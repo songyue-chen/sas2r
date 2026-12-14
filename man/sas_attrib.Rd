@@ -4,7 +4,7 @@
 \alias{sas_attrib}
 \title{Give variables the length, type and label a DATA step declares}
 \usage{
-sas_attrib(df, lengths = NULL, labels = NULL)
+sas_attrib(df, lengths = NULL, labels = NULL, like = NULL)
 }
 \arguments{
 \item{df}{A data frame.}
@@ -14,6 +14,10 @@ SAS length: \code{"$20"} for a character variable, \code{"8"} for a numeric one.
 
 \item{labels}{\code{NULL}, or a named character vector giving each variable its
 label. Each name is a column of \code{df} or a variable \code{lengths} declares.}
+
+\item{like}{\code{NULL}, or the data frame the step read: the columns of \code{df}
+it also has keep the length and label they have there. What \code{lengths}
+and \code{labels} declare comes first.}
 }
 \value{
 \code{df} with the declared lengths and labels applied. Names match
@@ -33,20 +37,30 @@ character, or the reverse, stops the step, as it does in SAS. SAS formats
 are declared in \code{\link[=lib_write]{lib_write()}}, not here.
 }
 \details{
-Call it when the step's values are final. Declare a length only where the
-SAS source fixes it: a \code{LENGTH} or \code{ATTRIB} that stands before the variable
+Call it when the step's values are final. Declare a length where the SAS
+source fixes it: a \code{LENGTH} or \code{ATTRIB} that stands before the variable
 is first read or assigned, or the length SAS takes from the first
 assignment to a new character variable (for a quoted literal, the
 literal's length). A \code{LENGTH} for a variable that \code{SET} or \code{MERGE} has
-already read changes nothing in SAS: write none. Where the step reads the
-variable again after assigning it, cut the value at that assignment too.
+already read changes nothing in SAS: write none.
 
 A declared character length stays with the column, also through
 \code{\link[=lib_write]{lib_write()}} and \code{\link[=lib_read]{lib_read()}} of a library stored as rds, as WORK is:
 \code{\link[=sas_set]{sas_set()}} and \code{\link[=sas_merge]{sas_merge()}} cut what the later datasets supply to the
-length the first dataset declares. So a template dataset declares its
-lengths once, where the SAS source does. The length no longer counts once
-R code renames the column or gives it a longer value.
+length the first dataset declares. So declare a length also where it cuts
+no value of this dataset, and a template dataset declares its lengths
+once, where the SAS source does.
+
+SAS keeps a variable's length and label when a step assigns to it; R makes
+a new column, which has neither. Pass the dataset the step read as \code{like},
+after the assignments and before a statement tests an assigned variable:
+each column that \code{like} also has takes its label from there, and a
+character value is cut to the length \code{like} declares for it. The length
+does not pass to a column of another name.
+
+A cut that loses characters is what SAS stores, so the length is never
+widened to keep a value whole. It is signalled as a message, and a run
+counts it in its report without showing a value.
 }
 \examples{
 adsl <- data.frame(usubjid = c("01", "02"), arm = c("Placebo", "Active drug"))
@@ -54,6 +68,10 @@ out <- sas_attrib(adsl, lengths = c(arm = "$6", agegr1 = "$5"),
   labels = c(arm = "Planned Arm"))
 out
 attr(out$arm, "label")
+# SAS: data next; set out; if usubjid = "02" then arm = "Placebo"; run;
+step <- out
+step$arm <- sas_if_else(step$usubjid == "02", "Placebo", step$arm)
+sas_attrib(step, like = out)$arm
 }
 \seealso{
 \code{\link[=sas_set]{sas_set()}}, \code{\link[=sas_uninitialized]{sas_uninitialized()}}, \link{sas2r_runtime}
