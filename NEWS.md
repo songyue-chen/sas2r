@@ -33,6 +33,14 @@
   graded lower stay on the record beside a clean verdict, and the run outcome
   now lists them for a person to read.
 
+- Report a generated program that lacks the `sas2r_libname_assign()` call for
+  a `LIBNAME` statement whose own path the run selected, or that replaces the
+  compiled format catalog `.sas2r_formats`, as a failed mechanical check. The
+  program is sent back with the call to add. Before, a reviewer had to notice
+  either case. Nothing is asked of the R of a startup file: it is never run,
+  and the translation rules now say so and tell the reviewer to raise no
+  finding about a `LIBNAME` call or a format it lacks.
+
 - Do not accept a review whose verdict contradicts the rest of its answer. A
   reviewer answer that says no material finding was found is sent back, with
   the contradiction named and within the existing retry limit, when it lists

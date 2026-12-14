@@ -217,3 +217,29 @@ test_that("non-canonical lib_read/lib_write calls are lint errors that teach the
     expect_false(any(res$kind == "helper_misuse"), info = code)
   }
 })
+
+test_that("code that replaces the compiled format catalog is a lint error", {
+  replaced <- function(code) {
+    lint <- lint_r_code(code)
+    lint$detail[lint$level == "error" & lint$kind == "format_catalog_replaced"]
+  }
+  for (code in c(
+    '.sas2r_formats <- list(yn = list(type = "numeric"))',
+    '.sas2r_formats = list()',
+    'f <- function() .sas2r_formats <<- list()',
+    'assign(".sas2r_formats", list())',
+    'if (TRUE) { .sas2r_formats <- list(yn = 1) }')) {
+    expect_length(replaced(code), 1L)
+    expect_match(replaced(code), "autoexec.R", fixed = TRUE)
+  }
+  # Adding one format built while the program runs keeps every compiled one.
+  for (code in c(
+    '.sas2r_formats[["built"]] <- list(type = "numeric")',
+    '.sas2r_formats$built <- list(type = "numeric")',
+    '.sas2r_formats <- c(.sas2r_formats, list(built = 1))',
+    '.sas2r_formats <- utils::modifyList(get0(".sas2r_formats"), list(built = 1))',
+    'x <- sas_put(1, "yn.")',
+    'formats <- .sas2r_formats')) {
+    expect_length(replaced(code), 0L)
+  }
+})

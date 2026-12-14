@@ -207,6 +207,21 @@ lint_r_code <- function(code,
     if (plain %in% c("<-", "=") && length(e) == 3L && is.name(e[[2L]]) &&
         as.character(e[[2L]]) %in% SAS2R_PROTECTED_HELPERS)
       add("error", "protected_runtime_helper", paste("Cannot redefine", as.character(e[[2L]])))
+    # autoexec.R loads one catalog compiled from every PROC FORMAT of the
+    # project. A new value under that name hides all of it from the code that
+    # follows; adding to it (an element, or a value built from the catalog)
+    # does not.
+    catalog_value <- if (plain %in% c("<-", "=", "<<-") && length(e) == 3L &&
+        identical(e[[2L]], as.name(".sas2r_formats"))) e[[3L]] else if (plain == "assign") {
+      call <- tryCatch(match.call(base::assign, e), error = function(err) NULL)
+      if (identical(call$x, ".sas2r_formats")) call$value
+    }
+    if (!is.null(catalog_value) && !grepl(".sas2r_formats",
+        paste(deparse(catalog_value), collapse = " "), fixed = TRUE))
+      add("error", "format_catalog_replaced", paste(
+        "Do not assign .sas2r_formats: autoexec.R loads that catalog, compiled from every",
+        "PROC FORMAT in the project, and a new value hides it from the code that follows.",
+        "Remove the assignment and use sas_put(x, \"name.\") for a compiled format."))
     direct_io <- plain %in% c("readRDS", "readLines", "read.csv", "read.csv2",
       "read.table", "read.delim", "read.delim2", "scan", "load", "file",
       "file.exists", "list.files", "dir") || startsWith(fname, "haven::read_")
