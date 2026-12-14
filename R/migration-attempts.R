@@ -363,6 +363,50 @@ source_named_input_files <- function(project, effective, outside, folder) {
     path = normalizePath(paths[held], winslash = "/", mustWork = FALSE), stringsAsFactors = FALSE))
 }
 
+# Where the folder of a library leads that the source binds through a link.
+# A LIBNAME statement names a path, and every member of the library stands in
+# the folder that path leads to. Where a part of the path is a link, the link
+# can be pointed at another folder while every name the manifest holds for
+# the library keeps its content. The names then stand in another folder, and
+# a program that reaches the folder they left, or the one they came to, in
+# another way finds a member gone or a member new. So the manifest holds the
+# folder such a path leads to, and pointing the link elsewhere is a change,
+# also where the other folder has the same files. A path with no link in it
+# leads where the source says and has no entry. The key numbers the paths of
+# a libref as the key of a member does.
+INPUT_FOLDER_LEADS_TO <- "leads to"
+source_library_folder_links <- function(bindings, project_root) {
+  libref <- tolower(bindings$libref)
+  named <- paste(libref, bindings$source_path_expression, sep = "\r")
+  paths <- unique(named[!is.na(libref) & !is.na(bindings$source_path_expression)])
+  if (!length(paths)) return(list())
+  position <- stats::ave(seq_along(paths), sub("\r.*$", "", paths), FUN = seq_along)
+  written <- sub("^[^\r]*\r", "", paths)
+  # A relative path starts at the project root, as it does where the library
+  # is bound. A path that holds a macro variable or a macro call names no
+  # folder before SAS expands it, and neither does a relative path without a
+  # root. A slash at the end is dropped: with it, a last part that is a link
+  # reads as the folder it leads to.
+  rooted <- is.character(project_root) && length(project_root) == 1L && !is.na(project_root)
+  full <- ifelse(is_abs_path(written), written,
+                 if (rooted) file.path(project_root, written) else NA_character_)
+  full <- sub("(?<=[^/\\\\])[/\\\\]+$", "", full, perl = TRUE)
+  through_link <- vapply(full, function(path) {
+    if (is.na(path)) return(FALSE)
+    parts <- path
+    while (!identical(dirname(parts[[1L]]), parts[[1L]])) parts <- c(dirname(parts[[1L]]), parts)
+    # The target of a path that is not there is missing, not empty.
+    target <- Sys.readlink(parts)
+    any(!is.na(target) & nzchar(target))
+  }, logical(1), USE.NAMES = FALSE) & !grepl("[&%]", written)
+  if (!any(through_link)) return(list())
+  keys <- paste0("libname:", sub("\r.*$", "", paths), " folder",
+                 ifelse(position > 1L, paste0(" #", position), ""))[through_link]
+  leads <- paste(INPUT_FOLDER_LEADS_TO,
+                 normalizePath(full[through_link], winslash = "/", mustWork = FALSE))
+  stats::setNames(as.list(leads), keys)[order(keys, method = "radix")]
+}
+
 # Where a file stands: the folder as it resolves, and the file's own name. A
 # link is a name in its folder whatever it points to, so the name is kept as
 # it is and only the folder is resolved.
@@ -517,6 +561,10 @@ input_manifest_scan <- function(project, metadata_only = FALSE) {
   # whose own name the listing above does not hold: the statement can name a
   # folder far larger than the study.
   members <- source_bound_input_files(p, eff, lib_roots, hashed)
+  # The folder each of these libraries leads to, where the source reaches it
+  # through a link.
+  if (!is.null(eff)) manifest <- c(manifest,
+    source_library_folder_links(eff$bindings, p$libref_registry$project_root))
   # Generated files are left out of the manifest, so an outside input inside
   # the generated output root would be left out with them. That is refused,
   # as it is for a configured library.

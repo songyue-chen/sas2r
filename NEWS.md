@@ -44,7 +44,10 @@
   A member is tracked under its own name also where a link in a configured
   library points to its file or to its folder: such a link keeps its name
   and its content while the member moves or appears and the link is pointed
-  after it, so the link alone would not show the change.
+  after it, so the link alone would not show the change. Where the path in
+  a `LIBNAME` statement passes through a symbolic link, the folder the path
+  leads to is tracked as well: pointing the link at another folder blocks
+  the run, also where the other folder holds the same files.
   An input file that the source names inside the output directory is
   refused with a request for a separate output directory, as a configured
   library there already was.
