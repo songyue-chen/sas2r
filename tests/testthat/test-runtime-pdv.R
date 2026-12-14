@@ -17,7 +17,7 @@ test_that("sas_if_else gives no values for a step with no rows", {
     expect_length(dates, 0L)
     empty <- data.frame(age = numeric(0))
     empty$flag <- if_else(empty$age >= 65, "Y", "N")
-    expect_identical(empty$flag, character(0))
+    expect_identical(as.vector(empty$flag), character(0))
     # Rows are unchanged where there are some.
     expect_identical(if_else(c(TRUE, NA, FALSE), "yes", "no"), c("yes", "no", "no"))
     expect_identical(if_else(TRUE, c(1, 2), 0), c(1, 2))
@@ -149,14 +149,14 @@ test_that("sas_attrib gives the declared length, type and label of a DATA step v
     expect_identical(attrib(adsl), adsl)
     empty <- attrib(adsl[0, , drop = FALSE], lengths = c(flag = "$1", n = "8"))
     expect_identical(nrow(empty), 0L)
-    expect_identical(empty$flag, character(0))
+    expect_identical(as.vector(empty$flag), character(0))
     expect_identical(empty$n, numeric(0))
     # The class a frame read by lib_read() carries is kept.
     read <- structure(adsl, class = c("sas2r_dataset", "data.frame"))
     expect_s3_class(attrib(read, lengths = c(arm = "$2")), "sas2r_dataset")
     tbl <- attrib(tibble::as_tibble(adsl), lengths = c(arm = "$2", new = "$1"))
     expect_s3_class(tbl, "tbl_df")
-    expect_identical(tbl$arm, c("Pl", "Ac", " "))
+    expect_identical(as.vector(tbl$arm), c("Pl", "Ac", " "))
 
     # A factor is a character variable; its label stays.
     level <- data.frame(f = factor(c("high", "low")))
@@ -256,4 +256,164 @@ test_that("sas_set reads its datasets one after the other, as SET with several d
     expect_error(set(first, second, id = "AVAL"), "id", fixed = TRUE)
     expect_error(set(first, second, id = c("a", "b")), "id", fixed = TRUE)
   }
+})
+
+# Runs `body` once with the package's runtime and once with the copy a bundle
+# carries. `body` is a function that names the helpers directly; it gets its
+# own registry, so lib_write() and lib_read() work inside it.
+in_each_runtime <- function(body) {
+  bundle <- new.env(parent = globalenv())
+  sys.source(system.file("templates", "sas2r-helpers.R", package = "sas2r"), bundle)
+  for (runtime in list(asNamespace("sas2r"), bundle)) {
+    run <- body
+    environment(run) <- new.env(parent = runtime)
+    run()
+  }
+}
+
+test_that("sas_attrib keeps a logical flag declared numeric as 1 and 0", {
+  for (attrib in runtime_copies("sas_attrib")) {
+    flags <- data.frame(flag = c(TRUE, FALSE, NA))
+    attr(flags$flag, "label") <- "Flag"
+    out <- attrib(flags, lengths = c(flag = "8"))
+    expect_identical(as.vector(out$flag), c(1, 0, NA))
+    expect_identical(attr(out$flag, "label"), "Flag")
+    # A column with no value yet carries no type: it becomes missing numbers.
+    empty <- data.frame(flag = c(NA, NA))
+    attr(empty$flag, "label") <- "Flag"
+    out <- attrib(empty, lengths = c(flag = "8"))
+    expect_identical(as.vector(out$flag), c(NA_real_, NA_real_))
+    expect_identical(attr(out$flag, "label"), "Flag")
+    expect_identical(attrib(data.frame(flag = logical(0)), lengths = c(flag = "8"))$flag, numeric(0))
+    # A flag is a number in SAS, so a character declaration is the SAS error.
+    expect_error(attrib(flags, lengths = c(flag = "$1")), "numeric in the data and declared character")
+    # A name that two columns answer to is not one variable.
+    expect_error(attrib(data.frame(A = "x", a = "y"), lengths = c(a = "$1")), "more than one column")
+    expect_error(attrib(data.frame(A = "x", a = "y"), labels = c(A = "Letter")), "more than one column")
+  }
+})
+
+test_that("sas_attrib counts a character length in bytes of UTF-8 text in any locale", {
+  for (attrib in runtime_copies("sas_attrib")) {
+    cut <- function(text, length) attrib(data.frame(s = text), lengths = c(s = length))$s
+    for (locale in c("C", Sys.getlocale("LC_CTYPE"))) withr::with_locale(c(LC_CTYPE = locale), {
+      # The two bytes of the accented letter fill $2; $3 has room for one more.
+      expect_identical(as.vector(cut("éAB", "$2")), "é")
+      expect_identical(as.vector(cut("éAB", "$3")), "éA")
+      # A character that does not fit whole is left out, not split.
+      expect_identical(as.vector(cut("AéB", "$2")), "A")
+      expect_identical(as.vector(cut(c("ABCD", NA, "", "中文"), "$3")), c("ABC", NA, "", "中"))
+      expect_identical(Encoding(as.vector(cut("éAB", "$2"))), "UTF-8")
+    })
+  }
+})
+
+test_that("sas_merge gives a variable of both datasets one type, one label and one format", {
+  for (merge in runtime_copies("sas_merge")) {
+    # SAS refuses a variable that is character in one dataset and numeric in
+    # the other, whether or not a BY value repeats.
+    expect_error(merge(data.frame(id = c(1, 1), x = c(10, 20)), data.frame(id = 1, x = "a"), by = "id"),
+                 "x is character in one dataset and numeric in the other")
+    expect_error(merge(data.frame(id = c(1, 2), x = c(10, 20)), data.frame(id = 1, x = "a"), by = "id"),
+                 "x is character in one dataset and numeric in the other")
+    # A date and a plain number count days from different starts.
+    dated <- data.frame(id = c(1, 1), x = as.Date(c("1960-01-01", "1960-01-02")))
+    expect_error(merge(dated, data.frame(id = 1, x = 100), by = "id"), "x .*Date.*numeric")
+    expect_error(merge(data.frame(id = 1, x = 100), dated, by = "id"), "x .*numeric.*Date")
+    both <- merge(dated, data.frame(id = 1, x = as.Date("2020-01-01")), by = "id")
+    expect_identical(both$x, as.Date(c("2020-01-01", "1960-01-02")))
+    # Numbers of two R types are one SAS type; a column with no value has none.
+    mixed <- merge(data.frame(id = c(1L, 1L), x = c(1L, 2L)), data.frame(id = 1, x = 0.5), by = "id")
+    expect_identical(mixed$x, c(0.5, 2))
+    blank <- merge(data.frame(id = c(1, 2), x = NA), data.frame(id = 2, x = "b"), by = "id")
+    expect_identical(blank$x, c(NA, "b"))
+    blank <- merge(data.frame(id = c(1, 2), x = c("a", "b")), data.frame(id = 2, x = NA), by = "id")
+    expect_identical(blank$x, c("a", NA))
+    # The label and the format come from the first dataset that has one.
+    first <- data.frame(id = 1, x = 1); second <- data.frame(id = 1, x = 2, y = 3)
+    attr(first$x, "label") <- "FIRST"
+    attr(second$x, "label") <- "SECOND"; attr(second$x, "format.sas") <- "BEST8"
+    attr(second$y, "label") <- "Only here"
+    out <- merge(first, second, by = "id")
+    expect_identical(attr(out$x, "label"), "FIRST")
+    expect_identical(attr(out$x, "format.sas"), "BEST8")
+    expect_identical(attr(out$y, "label"), "Only here")
+    first$x <- haven::labelled(1, label = "FIRST"); second$x <- haven::labelled(2, label = "SECOND")
+    out <- merge(first, second, by = "id")
+    expect_identical(attr(out$x, "label"), "FIRST")
+    expect_identical(as.vector(unclass(out$x)), 2)
+  }
+})
+
+test_that("sas_set refuses two columns of one dataset that SAS reads as one variable", {
+  for (set in runtime_copies("sas_set")) {
+    expect_error(set(data.frame(A = 1, a = 2), data.frame(a = 3)), "dataset 1 .*A, a")
+    expect_error(set(data.frame(a = 3), data.frame(Code = "x", CODE = "y")), "dataset 2 .*Code, CODE")
+  }
+})
+
+test_that("a declared length travels from an empty template to the SET or MERGE that reads it first", {
+  in_each_runtime(function() {
+    .sas2r_registry <- list()
+    root <- tempfile("work"); dir.create(root)
+    sas2r_libname_assign("work", root, engine = "rds", write = "rds")
+    shell <- sas_attrib(data.frame(), lengths = c(usubjid = "$4", code = "$2", n = "8"),
+                        labels = c(code = "Code"))
+    expect_identical(attr(shell$code, "sas2r_length"), c(code = 2L))
+    expect_null(attr(shell$n, "sas2r_length"))
+    lib_write(shell, "work", "shell")
+    data <- data.frame(USUBJID = c("S001", "S002"), CODE = c("ABCD", "XY"), n = c(1, 2))
+    # SET: the first dataset fixes the length, so the value is cut as it is
+    # read and a flag derived from it sees the cut value.
+    read <- sas_set(lib_read("work", "shell"), data)
+    expect_identical(as.vector(read$code), c("AB", "XY"))
+    expect_identical(read$code == "AB", c(TRUE, FALSE))
+    expect_identical(attr(read$code, "label"), "Code")
+    expect_identical(attr(read$code, "sas2r_length"), c(code = 2L))
+    # MERGE: the same, with the BY variable taken at its declared length too.
+    merged <- sas_merge(lib_read("work", "shell"), data, by = "usubjid")
+    expect_identical(as.vector(merged$code), c("AB", "XY"))
+    expect_identical(merged$code == "AB", c(TRUE, FALSE))
+    expect_identical(attr(merged$code, "sas2r_length"), c(code = 2L))
+    expect_identical(as.vector(merged$usubjid), c("S001", "S002"))
+    # The length goes on to the next reader, and a later declaration replaces it.
+    again <- sas_set(read, data.frame(code = "LONGER"))
+    expect_identical(as.vector(again$code), c("AB", "XY", "LO"))
+    wider <- sas_attrib(read, lengths = c(code = "$8"))
+    expect_identical(as.vector(sas_set(wider, data.frame(code = "LONGER"))$code), c("AB", "XY", "LONGER"))
+  })
+})
+
+test_that("a declared length is used only from the first dataset and only while the column is as declared", {
+  in_each_runtime(function() {
+    declared <- sas_attrib(data.frame(code = "AB"), lengths = c(code = "$2"))
+    plain <- data.frame(code = "ABCD")
+    # R knows no length for the first dataset's column: nothing is cut, and
+    # the result claims no length.
+    out <- sas_set(plain, declared)
+    expect_identical(as.vector(out$code), c("ABCD", "AB"))
+    expect_null(attr(out$code, "sas2r_length"))
+    out <- sas_merge(cbind(id = 1, plain), cbind(id = 2, declared), by = "id")
+    expect_identical(as.vector(out$code), c("ABCD", "AB"))
+    expect_null(attr(out$code, "sas2r_length"))
+    # Values that no longer fit show that R code changed the column after the
+    # declaration: the length is not applied to anything.
+    grown <- declared
+    grown$code[] <- "ABCDEF"
+    attr(grown$code, "sas2r_length") <- c(code = 2L)
+    out <- sas_set(grown, plain)
+    expect_identical(as.vector(out$code), c("ABCDEF", "ABCD"))
+    expect_null(attr(out$code, "sas2r_length"))
+    # A length declared for another name came with a copied column.
+    copied <- data.frame(other = declared$code)
+    out <- sas_set(copied, data.frame(other = "ABCD"))
+    expect_identical(as.vector(out$other), c("AB", "ABCD"))
+    expect_null(attr(out$other, "sas2r_length"))
+    out <- sas_merge(cbind(id = 1, copied), data.frame(id = 1, other = "ABCD"), by = "id")
+    expect_identical(as.vector(out$other), "ABCD")
+    expect_null(attr(out$other, "sas2r_length"))
+    # A variable only the later dataset has keeps what that dataset declares.
+    out <- sas_merge(data.frame(id = 1), cbind(id = 1, declared), by = "id")
+    expect_identical(attr(out$code, "sas2r_length"), c(code = 2L))
+  })
 })

@@ -21,9 +21,11 @@ columns in any letter case.
 }
 \description{
 \code{sas_attrib()} applies what \code{LENGTH}, \code{ATTRIB} and \code{LABEL} declare. A
-character length (\code{"$20"}) cuts longer values to that many characters, as
-SAS cuts a value on assignment; nothing is padded. A numeric length (\code{"8"})
-leaves the numbers as they are. A declared variable the data frame lacks is
+character length (\code{"$20"}) cuts longer values to that many bytes of UTF-8
+text, as SAS cuts a value on assignment and counts a length in bytes; a
+character that does not fit whole is left out, and nothing is padded. A
+numeric length (\code{"8"}) leaves numbers as they are and makes a logical flag
+1 and 0. A declared variable the data frame lacks is
 created missing, of the declared type, after the existing columns. A label
 becomes the column's \code{label} attribute, which \code{\link[=lib_write]{lib_write()}} saves; a blank
 label removes it. A variable that is numeric in the data and declared
@@ -38,6 +40,13 @@ assignment to a new character variable (for a quoted literal, the
 literal's length). A \code{LENGTH} for a variable that \code{SET} or \code{MERGE} has
 already read changes nothing in SAS: write none. Where the step reads the
 variable again after assigning it, cut the value at that assignment too.
+
+A declared character length stays with the column, also through
+\code{\link[=lib_write]{lib_write()}} and \code{\link[=lib_read]{lib_read()}} of a library stored as rds, as WORK is:
+\code{\link[=sas_set]{sas_set()}} and \code{\link[=sas_merge]{sas_merge()}} cut what the later datasets supply to the
+length the first dataset declares. So a template dataset declares its
+lengths once, where the SAS source does. The length no longer counts once
+R code renames the column or gives it a longer value.
 }
 \examples{
 adsl <- data.frame(usubjid = c("01", "02"), arm = c("Placebo", "Active drug"))

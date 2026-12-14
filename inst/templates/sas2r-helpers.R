@@ -1027,6 +1027,32 @@ sas_merge <- function(a, b, by,
     }
   }
   by <- names(a)[idx_a]
+  # What describes a variable (its label, its format) comes from the first
+  # dataset that has it; what makes a vector a date, a factor or a labelled
+  # value is left to the values themselves.
+  variables <- union(names(a), names(b))
+  described <- structure(names = variables, lapply(variables, function(v) {
+    of <- function(x) {
+      had <- attributes(x)
+      had[setdiff(names(had), c("names", "dim", "dimnames", "class", "levels", "labels", "tzone",
+                                "units", "na_values", "na_range", "sas2r_length"))]
+    }
+    first <- of(a[[v]]); second <- of(b[[v]])
+    c(first, second[setdiff(names(second), names(first))])
+  }))
+  # The length sas_attrib() declared for a column, or NA; see sas_set(). The
+  # first dataset that has a variable fixes its length.
+  declared_length <- function(x, name) {
+    width <- attr(x, "sas2r_length", exact = TRUE)
+    if (!is.character(x) || !is.integer(width) || length(width) != 1L || is.na(width) ||
+        !identical(names(width), tolower(name))) return(NA_integer_)
+    held <- enc2utf8(x[!is.na(x)])
+    if (length(held) && max(nchar(held, type = "bytes")) > width) return(NA_integer_)
+    width
+  }
+  widths <- structure(names = variables, lapply(variables, function(v) {
+    declared_length(if (v %in% names(a)) a[[v]] else b[[v]], v)
+  }))
   # SAS has no factors. Where both inputs supply a column, a factor on either
   # side is combined as character: assigning between a factor and a character
   # vector, or between factors with different levels, writes level codes or NA.
@@ -1037,6 +1063,36 @@ sas_merge <- function(a, b, by,
       if (fa) a[[v]] <- as.character(a[[v]])
       if (fb) b[[v]] <- as.character(b[[v]])
     }
+  }
+  # A variable both datasets supply is one variable with one type. SAS stops
+  # on character beside numeric; R would turn the numbers into text. Two R
+  # types of one SAS type (whole and fractional numbers, a column with no
+  # value yet) are brought to a common one. Where R has no common type, a date
+  # beside a plain number for one, combining them would relabel the values of
+  # one side, so the step stops.
+  untyped <- function(x) is.logical(x) && all(is.na(x))
+  for (v in intersect(names(a), names(b))) {
+    xa <- a[[v]]; xb <- b[[v]]
+    if (untyped(xa) && !untyped(xb)) xa <- vctrs::vec_init(xb, length(xa))
+    if (untyped(xb) && !untyped(xa)) xb <- vctrs::vec_init(xa, length(xb))
+    if (is_chr(xa) != is_chr(xb)) {
+      stop("sas_merge: variable ", v, " is character in one dataset and numeric in the other, ",
+           "which SAS rejects", call. = FALSE)
+    }
+    if (!identical(class(xa), class(xb)) || typeof(xa) != typeof(xb)) {
+      common <- tryCatch(vctrs::vec_ptype2(xa, xb), error = function(e) NULL)
+      if (is.null(common)) {
+        stop("sas_merge: variable ", v, " cannot hold the values of both datasets: it is ",
+             class(xa)[[1L]], " in the first and ", class(xb)[[1L]], " in the second. ",
+             "Give it one type in both before the merge", call. = FALSE)
+      }
+      xa <- vctrs::vec_cast(xa, common); xb <- vctrs::vec_cast(xb, common)
+    }
+    if (!is.na(widths[[v]]) && is.character(xb)) {
+      xb <- as.vector(sas_attrib(data.frame(v = xb, stringsAsFactors = FALSE),
+                                 lengths = c(v = paste0("$", widths[[v]])))$v)
+    }
+    a[[v]] <- xa; b[[v]] <- xb
   }
   # Keys are compared through sas2r_by_key(); the returned values stay as given.
   # One group id per row serves the pairing of both inputs.
@@ -1084,16 +1140,6 @@ sas_merge <- function(a, b, by,
       list(message = "NOTE: MERGE statement has more than one data set with repeats of BY values.\n",
            call = NULL, by = by, groups = repeats)))
   }
-  # Each attribute of a variable comes from the first dataset that has it.
-  # Taking rows from a plain vector drops them, so they are put back last.
-  with_attributes <- function(value, ...) {
-    for (from in list(...)) {
-      had <- attributes(from)
-      lost <- setdiff(names(had), c(names(attributes(value)), "names", "dim", "dimnames"))
-      for (name in lost) attr(value, name) <- had[[name]]
-    }
-    value
-  }
   a_cols <- names(a); b_cols <- names(b)
   # SAS output shape: columns follow the contributing datasets in statement
   # order.
@@ -1111,7 +1157,13 @@ sas_merge <- function(a, b, by,
   m <- structure(m, names = out_cols, row.names = .set_row_names(length(group)),
                  class = "data.frame")
   m <- m[rows, , drop = FALSE]
-  for (v in out_cols) m[[v]] <- with_attributes(m[[v]], a[[v]], b[[v]])
+  # Taking rows from a plain vector drops its attributes, and the value of a
+  # shared variable starts from the second dataset: put back what describes
+  # each variable, the first dataset first.
+  for (v in out_cols) {
+    for (name in names(described[[v]])) attr(m[[v]], name) <- described[[v]][[name]]
+    attr(m[[v]], "sas2r_length") <- if (!is.na(widths[[v]])) structure(widths[[v]], names = tolower(v))
+  }
   # Rows follow the BY ordering under SAS collation (missing lowest, stable),
   # which sas_sort already implements; the rows of a group stay in the order
   # they were read.
@@ -1124,6 +1176,16 @@ sas_set <- function(..., id = NULL) {
     stop("sas_set(): give one data frame for each dataset of the SET statement, in statement order",
          call. = FALSE)
   }
+  # SAS names ignore letter case: two columns of one dataset that differ only
+  # by case are one variable there, and R cannot say which is meant.
+  for (i in seq_along(inputs)) {
+    lower <- tolower(names(inputs[[i]]))
+    twice <- names(inputs[[i]])[lower %in% lower[duplicated(lower)]]
+    if (length(twice)) {
+      stop("sas_set(): dataset ", i, " has columns that SAS reads as one variable: ",
+           paste(twice, collapse = ", "), call. = FALSE)
+    }
+  }
   spelled <- unlist(lapply(inputs, names), use.names = FALSE)
   vars <- spelled[!duplicated(tolower(spelled))]
   if (!is.null(id) && (!is.character(id) || length(id) != 1L || is.na(id) ||
@@ -1133,6 +1195,24 @@ sas_set <- function(..., id = NULL) {
   rows <- vapply(inputs, nrow, integer(1))
   # A column that is missing in every row carries no SAS type in R.
   untyped <- function(x) is.logical(x) && all(is.na(x))
+  # The length sas_attrib() declared for a column, or NA. SAS takes a
+  # variable's length from the first dataset that has it, and R knows a length
+  # only where the source declared one. The record counts only while R has
+  # left the column as declared: under the declared name, with every value
+  # within the length. Longer values mean later R code rewrote the column, and
+  # another name that a function copied the attribute to a new variable.
+  declared_length <- function(x, name) {
+    width <- attr(x, "sas2r_length", exact = TRUE)
+    if (!is.character(x) || !is.integer(width) || length(width) != 1L || is.na(width) ||
+        !identical(names(width), tolower(name))) return(NA_integer_)
+    held <- enc2utf8(x[!is.na(x)])
+    if (length(held) && max(nchar(held, type = "bytes")) > width) return(NA_integer_)
+    width
+  }
+  shorten <- function(x, width) {
+    as.vector(sas_attrib(data.frame(v = as.character(x), stringsAsFactors = FALSE),
+                         lengths = c(v = paste0("$", width)))$v)
+  }
   columns <- lapply(vars, function(var) {
     pieces <- lapply(inputs, function(df) {
       at <- match(tolower(var), tolower(names(df)))
@@ -1146,9 +1226,15 @@ sas_set <- function(..., id = NULL) {
            "which SAS rejects", call. = FALSE)
     }
     like <- if (length(typed)) typed[[1L]] else present[[1L]]
+    # The first dataset that has the variable fixes its length: where that
+    # dataset declares one, the values of the datasets read after it are cut
+    # to it as they are read.
+    width <- declared_length(present[[1L]], var)
     for (i in seq_along(pieces)) {
       if (is.null(pieces[[i]]) || (untyped(pieces[[i]]) && length(typed))) {
         pieces[[i]] <- vctrs::vec_init(like, rows[[i]])
+      } else if (!is.na(width) && (is.character(pieces[[i]]) || is.factor(pieces[[i]]))) {
+        pieces[[i]] <- shorten(pieces[[i]], width)
       }
     }
     value <- tryCatch(do.call(vctrs::vec_c, unname(pieces)), error = function(e)
@@ -1159,10 +1245,11 @@ sas_set <- function(..., id = NULL) {
     for (piece in present) {
       had <- attributes(piece)
       for (name in setdiff(names(had), c(names(attributes(value)), "names", "dim", "dimnames",
-          "class", "levels", "labels", "tzone", "units", "na_values", "na_range"))) {
+          "class", "levels", "labels", "tzone", "units", "na_values", "na_range", "sas2r_length"))) {
         attr(value, name) <- had[[name]]
       }
     }
+    attr(value, "sas2r_length") <- if (!is.na(width)) structure(width, names = tolower(var))
     value
   })
   if (!is.null(id)) {
@@ -1190,8 +1277,35 @@ sas_attrib <- function(df, lengths = NULL, labels = NULL) {
     if (length(twice)) stop("sas_attrib(): name each variable once; ", twice[[1L]],
                             " is named twice", call. = FALSE)
   }
-  column <- function(name) match(tolower(name), tolower(names(df)))
-  absent <- names(labels)[is.na(column(names(labels))) &
+  # SAS names ignore letter case, so a name two columns answer to is no one
+  # variable: refuse it.
+  column <- function(name) {
+    at <- which(tolower(names(df)) == tolower(name))
+    if (length(at) > 1L) {
+      stop("sas_attrib(): variable ", name, " matches more than one column of the data frame: ",
+           paste(names(df)[at], collapse = ", "), call. = FALSE)
+    }
+    if (length(at)) at else NA_integer_
+  }
+  # SAS counts a character length in bytes. Text is measured as UTF-8 whatever
+  # the locale of the session, and a character that does not fit whole is
+  # left out: R cannot hold part of one.
+  shorten <- function(x, width) {
+    x <- enc2utf8(x)
+    long <- which(!is.na(x) & nchar(x, type = "bytes") > width)
+    if (!length(long)) return(x)
+    values <- unique(x[long])
+    cut <- vapply(values, function(value) {
+      if (!grepl("[^\\x01-\\x7f]", value, perl = TRUE, useBytes = TRUE)) return(substr(value, 1L, width))
+      points <- tryCatch(utf8ToInt(value), error = function(e) NA_integer_)
+      if (anyNA(points)) return(rawToChar(charToRaw(value)[seq_len(width)]))
+      bytes <- 1L + (points > 127L) + (points > 2047L) + (points > 65535L)
+      intToUtf8(points[cumsum(bytes) <= width])
+    }, character(1), USE.NAMES = FALSE)
+    x[long] <- cut[match(x[long], values)]
+    x
+  }
+  absent <- names(labels)[is.na(vapply(names(labels), column, integer(1))) &
     !tolower(names(labels)) %in% tolower(names(lengths))]
   if (length(absent)) {
     stop("sas_attrib(): a label needs its variable; the data frame has no ",
@@ -1203,26 +1317,33 @@ sas_attrib <- function(df, lengths = NULL, labels = NULL) {
     at <- column(name)
     if (is.na(at)) {
       df[[name]] <- rep(if (declared_text) NA_character_ else NA_real_, nrow(df))
-      next
+      at <- length(df)
+    } else {
+      value <- df[[at]]
+      is_text <- is.character(value) || is.factor(value)
+      if (is_text != declared_text && !(is.logical(value) && all(is.na(value)))) {
+        stop("sas_attrib(): variable ", name, " is ",
+             if (is_text) "character" else "numeric", " in the data and declared ",
+             if (declared_text) "character" else "numeric", " (", lengths[[name]], "), which SAS rejects",
+             call. = FALSE)
+      }
+      # A numeric length changes no number. SAS has no logical type: a flag a
+      # comparison left as TRUE and FALSE is the numbers 1 and 0.
+      if (!declared_text && !is.logical(value)) next
+      had <- attributes(value)
+      value <- if (declared_text) shorten(as.character(value), as.integer(sub("^\\$", "", spec))) else
+        as.numeric(value)
+      for (attribute in setdiff(names(had), c("names", "dim", "dimnames", "class", "levels"))) {
+        attr(value, attribute) <- had[[attribute]]
+      }
+      df[[at]] <- value
     }
-    value <- df[[at]]
-    is_text <- is.character(value) || is.factor(value)
-    if (is_text != declared_text && !(is.logical(value) && all(is.na(value)))) {
-      stop("sas_attrib(): variable ", name, " is ",
-           if (is_text) "character" else "numeric", " in the data and declared ",
-           if (declared_text) "character" else "numeric", " (", lengths[[name]], "), which SAS rejects",
-           call. = FALSE)
+    # The declared length stays with the column, under the variable's name, for
+    # the SET or MERGE that reads this dataset first; see sas_set().
+    if (declared_text) {
+      attr(df[[at]], "sas2r_length") <- structure(as.integer(sub("^\\$", "", spec)),
+                                                  names = tolower(names(df)[[at]]))
     }
-    if (!declared_text) {
-      if (is.logical(value)) df[[at]] <- rep(NA_real_, nrow(df))
-      next
-    }
-    had <- attributes(value)
-    shortened <- substr(as.character(value), 1L, as.integer(sub("^\\$", "", spec)))
-    for (attribute in setdiff(names(had), c("names", "dim", "dimnames", "class", "levels"))) {
-      attr(shortened, attribute) <- had[[attribute]]
-    }
-    df[[at]] <- shortened
   }
   for (name in names(labels)) {
     at <- column(name)

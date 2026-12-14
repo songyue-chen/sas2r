@@ -9,9 +9,18 @@
   the merge under the SAS log notes. Before, `sas_merge()` stopped with an
   error in both cases, so a program with such a merge could not run.
 
+- Stop `sas_merge()` on a variable that is character in one dataset and
+  numeric in the other, as SAS does, and on one that R cannot give a single
+  type, such as a date beside a plain number. Before, where no BY value
+  repeated, the numbers were turned into text or the two kinds of value were
+  mixed in one column without an error. Whole and fractional numbers are
+  combined as numbers, and a column with no value yet takes the type of the
+  other dataset's column.
+
 - Keep the label and the SAS format of each column in `sas_sort()` and
-  `sas_merge()`. Before, both returned the columns without them, so a label
-  a program had set was lost at the next sort or merge.
+  `sas_merge()`, in `sas_merge()` from the first dataset that has one. Before,
+  both returned the columns without them, so a label a program had set was
+  lost at the next sort or merge.
 
 - Add `sas_set()` and `sas_attrib()` to the runtime. `sas_set(a, b)` reads the
   datasets of one `SET` statement one after the other: variables in the order
@@ -20,7 +29,20 @@
   applies the lengths and labels that `LENGTH`, `ATTRIB` and `LABEL` declare:
   a character length cuts longer values, a declared variable the data lacks
   is created missing, and a variable declared with the other type stops the
-  program, as it does in SAS.
+  program, as it does in SAS. A character length counts bytes of UTF-8 text,
+  as SAS counts bytes, with the same result in every locale. A logical flag
+  declared numeric becomes 1 and 0. `sas_set()` stops on a dataset with two
+  columns that differ only by letter case.
+
+- Apply the lengths of the first dataset in `sas_set()` and `sas_merge()`.
+  SAS takes a variable's length from the first dataset that has it, which is
+  how a program that reads an empty template dataset first fixes the length of
+  every variable. A character length declared through `sas_attrib()` now
+  stays with the column, also when the dataset is written with `lib_write()`
+  to a library stored as rds and read back with `lib_read()`, and `sas_set()`
+  and `sas_merge()` cut the values of the datasets read after it to that
+  length. A dataset without declared lengths cuts nothing. The length is
+  ignored once R code renames the column or gives it a longer value.
 
 - Give no values from `sas_if_else()` where an operand has no rows. Before, a
   constant beside a column with no rows gave one value, and assigning that to

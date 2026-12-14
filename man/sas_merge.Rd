@@ -47,12 +47,15 @@ repeats of BY values" is signalled as a message and listed in a run's
 report. A statement that changes a variable read from the dataset that has
 run out changes the retained value for the rest of the group in SAS;
 translate such a step with that in mind.
-A BY variable that is numeric in one input and character in the other is
-refused, as SAS refuses it, and so are column names whose case makes the
+A variable of both inputs that is numeric in one and character in the other
+is refused, as SAS refuses it, and so are column names whose case makes the
 match ambiguous (a BY variable matching two columns of one input, or two
 columns of \code{b} that differ only by case matching one column of \code{a}).
 Where both inputs supply a column, a factor is combined as character unless
-both carry it as a factor with the same levels.
+both carry it as a factor with the same levels, and a column R cannot give
+one type, a date beside a plain number for one, stops the step: give it the
+same type in both first. A character variable takes the length its first
+dataset declares through \code{\link[=sas_attrib]{sas_attrib()}}; see \code{\link[=sas_set]{sas_set()}}.
 Do not pre-create missing columns on one input when the other input supplies
 them: that invents an overlap. Preserve genuine overlapping source columns;
 never drop one to make the merge look like a join.

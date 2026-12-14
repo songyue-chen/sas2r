@@ -578,6 +578,7 @@ stopifnot(identical(merged$dose, c(10, 20, 20)))
 `sas_set()` reads the datasets of one `SET` statement one after the other. A
 character length cuts longer values, as SAS cuts them on assignment, and each
 variable keeps its label and SAS format from the first dataset that has one.
+A length counts bytes of UTF-8 text, as SAS counts a length in bytes.
 
 <!-- sas2r-example: offline attrib-and-set -->
 ```r
@@ -590,6 +591,29 @@ both <- sas_attrib(sas_set(screening, week2),
 stopifnot(identical(as.vector(both$flag), c("Y", "N", "Y")),
   identical(names(both), c("USUBJID", "flag", "aval")),
   identical(attr(both$flag, "label"), "Flag"))
+```
+
+SAS takes the length of a variable from the first dataset that has it. A
+program that reads an empty template dataset first relies on this: every
+value read after the template is cut to the template's length before any
+statement tests it. `sas_set()` and `sas_merge()` do the same when their first
+dataset declares its lengths through `sas_attrib()`. The declared lengths stay
+with the dataset when it is written with `lib_write()` to a library stored as
+rds, such as WORK, and read back with `lib_read()`. A dataset without declared
+lengths cuts nothing, because R keeps no length for a character column.
+
+<!-- sas2r-example: offline template-lengths -->
+```r
+library(sas2r)
+# SAS: data empty_ae; attrib aesev label="Severity" length=$4; if 0; run;
+empty_ae <- sas_attrib(data.frame(), lengths = c(aesev = "$4"),
+  labels = c(aesev = "Severity"))
+ae <- data.frame(usubjid = c("01", "02"), aesev = c("MILDLY", "SEVERE"))
+# SAS: data adae; set empty_ae ae; if aesev = "MILD" then mildfl = "Y"; run;
+adae <- sas_set(empty_ae, ae)
+adae$mildfl <- sas_if_else(adae$aesev == "MILD", "Y", NA_character_)
+stopifnot(identical(as.vector(adae$aesev), c("MILD", "SEVE")),
+  identical(adae$mildfl, c("Y", NA)))
 ```
 
 ## Reference differences: translation error or different specification?

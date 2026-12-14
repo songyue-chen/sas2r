@@ -27,10 +27,14 @@ keeps its label and SAS format from the first dataset that has one;
 dataset and numeric in another stops the step, as it does in SAS.
 }
 \details{
-R character columns have no length, so no value is cut here: where the SAS
-source fixes a shorter length, apply \code{\link[=sas_attrib]{sas_attrib()}} to the result. For
-\verb{SET a b; BY id;} sort the result: \code{sas_sort(sas_set(a, b), by = "id")}
-keeps the rows of \code{a} before those of \code{b} within each BY value.
+SAS takes a variable's length from the first dataset that has it. Where
+that dataset declares a character length through \code{\link[=sas_attrib]{sas_attrib()}}, as an
+empty template dataset does, the values of the later datasets are cut to
+it as they are read; without a declaration R knows no length and nothing
+is cut. Two columns of one dataset that differ only by letter case stop the
+step. For \verb{SET a b; BY id;} sort the result:
+\code{sas_sort(sas_set(a, b), by = "id")} keeps the rows of \code{a} before those of
+\code{b} within each BY value.
 }
 \examples{
 screen <- data.frame(USUBJID = c("01", "02"), aval = c(1, 2))

@@ -53,7 +53,12 @@ order to override executable SAS. Unsupported declarations still require review.
 sas_attrib() applies the lengths and labels LENGTH, ATTRIB and LABEL declare, and
 sas_set() reads the datasets of one SET statement in order; prefer them to
 hand-written truncation, typed missing columns, label attributes and bind_rows().
-A declared length that cuts no value and adds no variable needs no call.
+SAS takes a variable's length from the first dataset SET or MERGE reads that has
+it. Build an empty template dataset with sas_attrib() where the source declares
+its variables, and read it with sas_set() or sas_merge(): they cut the values of
+the datasets read after it to the declared character lengths, before any
+statement that tests them. Elsewhere a declared length that cuts no value and
+adds no variable needs no call.
 
 ## Readable report tables
 
