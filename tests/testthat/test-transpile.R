@@ -46,7 +46,9 @@ test_that("the t1 fixture file executes end to end with correct semantics", {
   eval(parse(text = paste(code, collapse = "\n")), envir = e)
   eld <- get("elderly", envir = e)
   expect_identical(eld$usubjid, c("01", "02"))
-  expect_identical(eld$eldfl, c("Y", NA))
+  expect_identical(as.vector(eld$eldfl), c("Y", NA))
+  # The first literal assigned to the new variable fixed its length.
+  expect_identical(attr(eld$eldfl, "sas2r_length"), c(eldfl = 1L))
   expect_identical(names(eld), c("usubjid", "sex", "eldfl"))
 })
 

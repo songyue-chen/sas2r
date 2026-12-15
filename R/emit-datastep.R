@@ -26,8 +26,57 @@ emit_data_step <- function(ir, src_file = "") {
   }
   outp <- split_ds(ir$outputs[1])
   inp <- split_ds(ir$inputs[1])
-  pieces <- sprintf('%s <- lib_read("%s", "%s") |>\n  sas2r_fold_names()',
-                    outp[["member"]], inp[["lib"]], inp[["member"]])
+  read <- sprintf('%s <- lib_read("%s", "%s") |>\n  sas2r_fold_names()',
+                  outp[["member"]], inp[["lib"]], inp[["member"]])
+  # SAS fixes a variable's length and label when the step is compiled: for a
+  # variable of the dataset read, what that dataset has; for a new character
+  # variable, the length of the value in the first statement that assigns to
+  # it. An assignment changes neither. R makes a new column on assignment, so
+  # a step that assigns runs its statements as a second pipeline over the
+  # dataset read, and each assignment is followed at once by sas_attrib():
+  # `assigned` names the variable and `like` is the dataset read, which
+  # describes it where it has it. A variable the dataset lacks is one the
+  # step makes: it has no label, `lengths` holds the length a first quoted
+  # literal gives it, and `copied` names the variable first assigned to it,
+  # whose length it takes. The value is cut, and the cut counted, before the
+  # next statement can read, overwrite or delete it.
+  assigning <- Filter(function(s) s$kind %in% c("assign", "if_assign"), ir$steps)
+  assigns <- length(assigning) > 0L
+  # The length in bytes of a statement's value where it is one quoted
+  # character literal, else NA. Only plain ASCII text is measured: for other
+  # text the count depends on the encoding of the SAS session.
+  literal_length <- function(expr) {
+    text <- trimws(expr)
+    quote <- substr(text, 1L, 1L)
+    if (!quote %in% c("'", '"') || nchar(text) < 2L || substr(text, nchar(text), nchar(text)) != quote) return(NA_integer_)
+    inner <- substr(text, 2L, nchar(text) - 1L)
+    doubled <- paste0(quote, quote)
+    if (grepl(quote, gsub(doubled, "", inner, fixed = TRUE), fixed = TRUE) ||
+        grepl("[^\\x20-\\x7e]", inner, perl = TRUE)) return(NA_integer_)
+    max(1L, nchar(gsub(doubled, quote, inner, fixed = TRUE), type = "bytes"))
+  }
+  # The variable a statement's value is, where it is one variable and no
+  # more, else NA. Only this form is read: the length of any other expression
+  # is not worked out here.
+  copied_variable <- function(expr, var) {
+    text <- tolower(trimws(expr))
+    if (grepl("^[a-z_][a-z0-9_]*$", text) && !identical(text, var)) text else NA_character_
+  }
+  first <- list()
+  for (s in assigning) {
+    if (is.null(first[[s$var]])) {
+      first[[s$var]] <- list(length = literal_length(s$expr), copied = copied_variable(s$expr, s$var))
+    }
+  }
+  conform <- function(var) {
+    width <- first[[var]]$length
+    source <- first[[var]]$copied
+    sprintf("    sas_attrib(assigned = \"%s\", %slike = %s)", var,
+      if (!is.na(width)) sprintf("lengths = c(%s = \"$%d\"), ", var, width)
+      else if (!is.na(source)) sprintf("copied = c(%s = \"%s\"), ", var, source) else "",
+      outp[["member"]])
+  }
+  pieces <- if (assigns) sprintf("%s <- %s", outp[["member"]], outp[["member"]]) else read
   cmts <- ""
   stmt_map <- integer(); tail_steps <- list()
   add_piece <- function(piece, line) {
@@ -64,6 +113,10 @@ emit_data_step <- function(ir, src_file = "") {
       keep = , drop = , rename = { tail_steps[[length(tail_steps) + 1L]] <- s; NULL }
     )
     if (!is.null(piece)) add_piece(piece, s$line)
+    if (s$kind %in% c("assign", "if_assign")) {
+      pieces <- c(pieces, conform(s$var))
+      cmts <- c(cmts, "")
+    }
   }
   tail_steps <- c(Filter(function(s) s$kind != "rename", tail_steps),
                   Filter(function(s) s$kind == "rename", tail_steps))
@@ -77,13 +130,20 @@ emit_data_step <- function(ir, src_file = "") {
         paste(sprintf("%s = %s", s$pairs[, "new"], s$pairs[, "old"]),
               collapse = ", ")))
     add_piece(piece, s$line)
+    # A renamed variable keeps its declared length, which R records under
+    # the variable's name: the pairs move it to the new one.
+    if (s$kind == "rename" && nrow(s$pairs)) {
+      pieces <- c(pieces, sprintf("    sas_attrib(renamed = c(%s))",
+        paste(sprintf("%s = \"%s\"", s$pairs[, "new"], s$pairs[, "old"]), collapse = ", ")))
+      cmts <- c(cmts, "")
+    }
   }
   n <- length(pieces)
   # the pipe must precede the trailing comment, or the comment swallows it
   lines <- vapply(seq_len(n), function(i) {
     paste0(pieces[i], if (i < n) " |>" else "", cmts[i])
   }, character(1))
-  code <- paste(lines, collapse = "\n")
+  code <- paste(c(if (assigns) read, lines), collapse = "\n")
   writes <- emit_lib_writes(outp[["member"]], ir$outputs)
   code <- paste0(code, "\n", paste(writes, collapse = "\n"))
   list(code = code, stmt_map = as.integer(stmt_map), flags = character())

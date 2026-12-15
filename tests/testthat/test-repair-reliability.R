@@ -104,16 +104,18 @@ test_that("member listing follows resolution without reading rows or granting de
   expect_error(lib_members('raw'), 'unavailable')
 })
 
-test_that("merge guidance preserves repeated events and genuine overlap refusals", {
+test_that("merge guidance preserves repeated events and reads a genuine overlap row by row", {
   events <- data.frame(id = c(1, 1, 2), event = c('a', 'b', 'c'))
   subjects <- data.frame(id = 1:2, base = c(10, 20))
   joined <- sas_merge(events, subjects, by = 'id', keep = 'left')
   expect_equal(joined$event, events$event)
   expect_equal(joined$base, c(10, 10, 20))
+  # A column created on the events beforehand is an overlap SAS would read as
+  # one: the subject's value is on the first event only.
   events$base <- rep(NA_real_, nrow(events))
-  expect_error(sas_merge(events, subjects, by = 'id', keep = 'left'), 'overlap|shared|non-key')
+  expect_equal(sas_merge(events, subjects, by = 'id', keep = 'left')$base, c(10, NA, 20))
   events$base <- c(3, 4, 5)
-  expect_error(sas_merge(events, subjects, by = 'id', keep = 'left'), 'overlap|shared|non-key')
+  expect_equal(sas_merge(events, subjects, by = 'id', keep = 'left')$base, c(10, 4, 20))
   empty <- events[FALSE, ]; empty$score <- rep(NA_real_, nrow(empty))
   expect_equal(nrow(empty), 0)
 })

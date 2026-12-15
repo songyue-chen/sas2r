@@ -675,7 +675,8 @@ generate_program_revision <- function(
         body <- drop_module_bootstrap(parsed_chk)
         if (length(body) < length(parsed_chk)) lint_code <- deparse_expressions(body)
       }
-      lint_chk <- if (!inherits(parsed_chk, "error")) lint_r_code(lint_code, allowlist = config$allowlist) else NULL
+      lint_chk <- if (!inherits(parsed_chk, "error"))
+        lint_for_component(lint_r_code(lint_code, allowlist = config$allowlist), project, component_id) else NULL
       has_lint_err <- !is.null(lint_chk) && any(lint_chk$level == "error")
       binding_errors <- c(check_component_library_assignments(tr_data$r_code, project, component_id),
         check_declared_date_formats(tr_data$r_code, project),

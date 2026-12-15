@@ -1173,3 +1173,97 @@ test_that("a skill body is passed verbatim and is never expanded", {
   expect_match(m[[2]]$content, "Use {{unit}} carefully", fixed = TRUE)
   expect_identical(lengths(regmatches(m[[2]]$content, gregexpr("data a; run;", m[[2]]$content, fixed = TRUE))), 1L)
 })
+
+test_that("a rejected gathering answer is logged with the reason it was rejected", {
+  gathering_entry <- function(dir) {
+    entries <- lapply(readLines(file.path(dir, "llm_log.jsonl"), warn = FALSE),
+                      jsonlite::fromJSON, simplifyVector = FALSE)
+    gathering <- Filter(function(entry) identical(entry$phase, "gathering"), entries)
+    gathering[[length(gathering)]]
+  }
+  logged <- function(text) {
+    dir <- withr::local_tempdir()
+    two_phase_run(list(type = "final", data = list(gathered = text)), log_dir = dir)
+    entry <- gathering_entry(dir)
+    list(gathered_answer = entry$gathered_answer, gathered_answer_reason = entry$gathered_answer_reason)
+  }
+  expect_identical(logged(gathered_text), list(gathered_answer = "schema_valid", gathered_answer_reason = NULL))
+  # The text is never copied into the reason: only its shape is named.
+  expect_identical(logged(paste("Here is the answer:", gathered_text)),
+    list(gathered_answer = "not_schema_valid", gathered_answer_reason = list("text before the JSON object")))
+  expect_identical(logged("ready to answer"),
+    list(gathered_answer = "not_schema_valid", gathered_answer_reason = list("no JSON object in the text")))
+  expect_identical(logged(sub("}$", "", gathered_text)),
+    list(gathered_answer = "not_schema_valid", gathered_answer_reason = list("the JSON does not parse")))
+  no_code <- good$data; no_code$r_code <- NULL; no_code$summary <- NULL
+  incomplete <- logged(as.character(jsonlite::toJSON(no_code, auto_unbox = TRUE, null = "null")))
+  expect_identical(incomplete$gathered_answer, "not_schema_valid")
+  expect_setequal(unlist(incomplete$gathered_answer_reason), c("missing field: r_code", "missing field: summary"))
+  # A long list of errors is cut, and so is each error.
+  many <- c(stats::setNames(as.list(seq_len(9L)), paste0(strrep("x", 300L), seq_len(9L))), good$data)
+  long <- logged(as.character(jsonlite::toJSON(many, auto_unbox = TRUE, null = "null")))
+  expect_length(long$gathered_answer_reason, 6L)
+  expect_true(all(nchar(unlist(long$gathered_answer_reason)) <= 200L))
+  expect_identical(long$gathered_answer_reason[[6L]], "4 more")
+})
+
+test_that("a gathering answer the caller's check rejects is logged apart and sent back with the problems", {
+  dir <- withr::local_tempdir()
+  requests <- list()
+  responses <- list(
+    list(type = "tool", tool = "echo", args = list(x = 1), tool_call_id = "call_1"),
+    list(type = "final", data = list(gathered = gathered_text)),
+    good)
+  i <- 0L
+  llm <- new_llm(
+    function(request) {
+      requests[[length(requests) + 1L]] <<- request
+      i <<- i + 1L
+      normalize_provider_response(responses[[i]], request = request, provider = "mock")
+    },
+    provider = "mock",
+    capabilities = llm_capabilities(structured_output = "native", tool_calling = "native",
+                                    tools_with_structured_output = "supported"),
+    transport_constraints = list(tools_with_structured_output = "unsupported"))
+  echo <- make_tool("echo", function(args) list(got = args$x), max_calls = 2L,
+    schema = list(type = "object", properties = list(x = list(type = "number")),
+                  required = "x", additionalProperties = FALSE))
+  seen <- 0L
+  result <- run_agent(spec_min(tool_limit = 2), llm, tools = list(echo = echo), user_content = "unit",
+    log_dir = dir, validate = function(data) {
+      seen <<- seen + 1L
+      if (seen == 1L) "the summary contradicts the code" else character()
+    })
+  expect_identical(result$status, "ok")
+  expect_identical(vapply(requests, `[[`, "", "phase"), c("gathering", "gathering", "finalization"))
+  entries <- lapply(readLines(file.path(dir, "llm_log.jsonl"), warn = FALSE),
+                    jsonlite::fromJSON, simplifyVector = FALSE)
+  gathering <- Filter(function(entry) identical(entry$phase, "gathering"), entries)
+  last <- gathering[[length(gathering)]]
+  expect_identical(last$gathered_answer, "answer_check_rejected")
+  expect_identical(last$gathered_answer_reason, list("the summary contradicts the code"))
+  # The request for the final answer names the problems, so the answer can be
+  # corrected in that request.
+  asked <- requests[[3L]]$messages
+  expect_match(asked[[length(asked)]]$content, "the summary contradicts the code", fixed = TRUE)
+  expect_match(asked[[length(asked)]]$content, AGENT_FINALIZE_MESSAGE, fixed = TRUE)
+})
+
+test_that("a gathering answer that leaves out a field which may be null is complete", {
+  fix <- list(r_code = "x <- 1", diagnosis = "d", summary = "s", evidence_ids = list(),
+              changed_interfaces = list(), affected_outputs = list(), remaining_uncertainty = list())
+  text <- as.character(jsonlite::toJSON(fix, auto_unbox = TRUE))
+  expect_false(grepl("bundle_helper_patch", text, fixed = TRUE))
+  answer <- gathered_final_answer(list(gathered = text), "program_fix_v1")
+  expect_true("bundle_helper_patch" %in% names(answer))
+  expect_null(answer$bundle_helper_patch)
+  expect_true(validate_output(answer, "program_fix_v1")$ok)
+  # Only a field that may be null is supplied: any other absent field still
+  # sends the answer back.
+  fix$evidence_ids <- NULL
+  checked <- gathered_answer_check(
+    list(gathered = as.character(jsonlite::toJSON(fix, auto_unbox = TRUE))), "program_fix_v1")
+  expect_null(checked$answer)
+  expect_identical(checked$reason, "missing field: evidence_ids")
+  expect_null(gathered_final_answer(list(gathered = "{\"r_code\": 1}"), "program_fix_v1"))
+})

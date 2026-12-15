@@ -88,6 +88,38 @@ test_that("early answers are counted from the run's request log", {
   expect_true(is.na(gathered_answer_summary(dir)$reuse_rate))
 })
 
+test_that("early answers are counted per role, with the ones the answer check rejected apart", {
+  dir <- withr::local_tempdir()
+  entry <- function(role, value) as.character(jsonlite::toJSON(
+    list(agent = role, role = role, phase = "gathering", type = "final", gathered_answer = value),
+    auto_unbox = TRUE))
+  writeLines(c(
+    entry("translator", "schema_valid"), entry("translator", "schema_valid"),
+    entry("reviewer", "schema_valid"), entry("reviewer", "answer_check_rejected"),
+    entry("fixer", "schema_valid"), entry("fixer", "not_schema_valid"), entry("fixer", "not_schema_valid"),
+    entry("fixer", "tools_closed"),
+    '{"agent":"fixer","phase":"gathering","type":"final","gathered_answer":"schema_valid"}'
+  ), file.path(dir, "llm_log.jsonl"))
+  summary <- gathered_answer_summary(dir)
+  expect_identical(summary$accepted, 5L)
+  expect_identical(summary$not_valid, 2L)
+  expect_identical(summary$check_rejected, 1L)
+  expect_equal(summary$reuse_rate, 5 / 8)
+  # An entry without a role is counted under its agent.
+  expect_identical(summary$by_role, list(
+    fixer = list(accepted = 2L, answered = 4L),
+    reviewer = list(accepted = 1L, answered = 2L),
+    translator = list(accepted = 2L, answered = 2L)))
+
+  usage <- migration_usage_summary(usage_budget_from(list(
+    completed_record("a", "translator", total = 1000, cached = 800, output = 50))))
+  usage$gathered_answers <- summary
+  line <- grep("accepted as final", migration_usage_lines(usage), value = TRUE)
+  expect_match(line, "5 of 8 accepted as final", fixed = TRUE)
+  expect_match(line, "2 not valid, 1 rejected by the answer check, 1 cut off when tools closed", fixed = TRUE)
+  expect_match(line, "By role: fixer 2 of 4, reviewer 1 of 2, translator 2 of 2.", fixed = TRUE)
+})
+
 test_that("usage lines add the new figures and leave older summaries unchanged", {
   budget <- usage_budget_from(list(
     completed_record("a", "translator", total = 1000, cached = 800, output = 50),

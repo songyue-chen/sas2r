@@ -212,3 +212,154 @@ test_that("a matching reference on another output does not accept the contradict
     expect_true(tr$output_assessments[["work.copy"]]$reference_passed, info = case)
   }
 })
+
+test_that("a repair verdict beside no material or high finding is sent back", {
+  # A repair starts on a material or high finding only, so "repair_required"
+  # beside lower findings would block the program with nothing to repair it.
+  fx <- review_fix_fixture()
+  medium <- review_defect(severity = "medium")
+  repair <- function(...) valid_program_review_response(verdict = "repair_required",
+    static_runnability = "material_issue", findings = list(...))
+  expect_length(review_verdict_problems("repair_required", list(medium)), 1L)
+  expect_length(review_verdict_problems("repair_required", list(review_defect(severity = "low"))), 1L)
+  expect_length(review_verdict_problems("repair_required", list()), 1L)
+  expect_length(review_verdict_problems("repair_required", NULL), 1L)
+  expect_length(review_verdict_problems("repair_required", list(medium, review_defect(severity = "high"))), 0L)
+  expect_length(review_verdict_problems("repair_required", list(review_defect())), 0L)
+  # The grade is what counts here: a high finding of another kind, or with an
+  # open dependency, keeps its own handling.
+  expect_length(review_verdict_problems("repair_required",
+    list(review_defect(category = "missing_context", severity = "high"))), 0L)
+  expect_length(review_verdict_problems("repair_required",
+    list(review_defect(severity = "high", unresolved_dependencies = list("work.lookup")))), 0L)
+  expect_length(review_verdict_problems("review_unavailable", list(medium)), 0L)
+
+  # The reviewer may give the clean verdict and keep the finding on the record.
+  answers <- list(repair(medium), clean_review_with(medium))
+  reviewer <- recording_reviewer(function(req) answers[[length(reviewer$requests())]])
+  review <- review_program_revision(fx$revision, fx$context, reviewer, paths = fx$paths)
+  expect_identical(review$verdict, "reviewed_no_material_finding")
+  expect_length(reviewer$requests(), 2)
+  asked_again <- utils::tail(reviewer$requests()[[2L]]$messages, 1L)[[1L]]$content
+  expect_match(asked_again, "\"repair_required\" stands beside no finding graded \"material\" or \"high\"", fixed = TRUE)
+  expect_match(asked_again, "reviewed_no_material_finding", fixed = TRUE)
+  expect_identical(review$findings[[1L]]$severity, "medium")
+  expect_identical(review$inconsistent_answer$verdict, "repair_required")
+  expect_false(program_review_needs_repair(review))
+
+  # Or grade the finding as one that needs the repair.
+  answers <- list(repair(medium), repair(review_defect(severity = "high")))
+  reviewer <- recording_reviewer(function(req) answers[[length(reviewer$requests())]])
+  review <- review_program_revision(fx$revision, fx$context, reviewer, paths = fx$paths)
+  expect_identical(review$verdict, "repair_required")
+  expect_length(reviewer$requests(), 2)
+  expect_true(program_review_needs_repair(review))
+  expect_length(source_grounded_review_findings(review), 1L)
+
+  # A repair verdict with no finding at all names nothing to repair.
+  answers <- list(repair(), repair(review_defect()))
+  reviewer <- recording_reviewer(function(req) answers[[length(reviewer$requests())]])
+  review <- review_program_revision(fx$revision, fx$context, reviewer, paths = fx$paths)
+  expect_identical(review$verdict, "repair_required")
+  expect_length(reviewer$requests(), 2)
+
+  # An answer that stays inconsistent is an unresolved review, not a repair.
+  stubborn <- recording_reviewer(function(req) repair(medium))
+  unresolved <- review_program_revision(fx$revision, fx$context, stubborn, paths = fx$paths)
+  expect_identical(unresolved$verdict, "review_unavailable")
+  expect_length(stubborn$requests(), 3)
+  expect_match(unresolved$reason, "no finding graded", fixed = TRUE)
+  expect_identical(unresolved$findings[[1L]]$severity, "medium")
+  expect_false(program_review_needs_repair(unresolved))
+})
+
+test_that("a saved repair verdict beside lower findings only is not reused", {
+  fx <- review_fix_fixture()
+  repair <- recording_reviewer(function(req) valid_program_review_response(
+    verdict = "repair_required", static_runnability = "material_issue",
+    findings = list(review_defect())))
+  first <- review_program_revision(fx$revision, fx$context, repair, paths = fx$paths)
+  expect_true(review_program_revision(fx$revision, fx$context, repair,
+    history = first$history, paths = fx$paths)$reused)
+
+  saved <- first$history
+  rev <- match(saved$active_revision_id, vapply(saved$revisions, `[[`, "", "revision_id"))
+  last <- length(saved$revisions[[rev]]$events)
+  saved$revisions[[rev]]$events[[last]]$review_record$findings <- list(review_defect(severity = "medium"))
+  fresh <- recording_reviewer(function(req) clean_review_with(review_defect(severity = "medium")))
+  again <- review_program_revision(fx$revision, fx$context, fresh, history = saved, paths = fx$paths)
+  expect_false(isTRUE(again$reused))
+  expect_identical(again$verdict, "reviewed_no_material_finding")
+  expect_length(fresh$requests(), 1)
+})
+
+test_that("findings left beside a clean verdict are listed for a person", {
+  finding <- function(text, ...) utils::modifyList(list(category = "translation_defect", severity = "medium",
+    sas_evidence = text, r_evidence = "r"), list(...))
+  evidence <- function(verdict, findings) list(active_revision_id = "r1", revisions = list(list(
+    revision_id = "r1", events = list(list(type = "review_completed", verdict = verdict, findings = findings)))))
+  listed <- human_judgment_findings(list(
+    p01 = evidence("reviewed_no_material_finding", list(finding("label dropped"), finding("width differs", severity = "low"))),
+    p02 = evidence("repair_required", list(finding("wrong value", severity = "high"), finding("also noted"),
+      finding("the SAS is wrong", category = "source_syntax_claim"))),
+    p03 = evidence("reviewed_no_material_finding", list()),
+    p04 = evidence("reviewed_no_material_finding", lapply(sprintf("note %d", 1:7), finding))))
+  expect_identical(listed, c(
+    "p01: label dropped | width differs",
+    # A repair is under way for the other findings of a repair verdict.
+    "p02: the SAS is wrong",
+    "p04: note 1 | note 2 | note 3 | note 4 | note 5 | 2 more in the machine report"))
+})
+
+test_that("a repair verdict that waits on a dependency is listed apart from one a repair takes", {
+  finding <- function(text, ...) utils::modifyList(list(category = "translation_defect", severity = "high",
+    sas_evidence = text, r_evidence = "r"), list(...))
+  evidence <- function(verdict, findings) list(active_revision_id = "r1", revisions = list(list(
+    revision_id = "r1", events = list(list(type = "review_completed", verdict = verdict, findings = findings)))))
+  open <- finding("flag depends on the macro", unresolved_dependencies = list("%derive_flag", "adsl"))
+  # The answer check passes it: the finding is graded high. The repair queue
+  # leaves it: the dependency is open.
+  expect_length(review_verdict_problems("repair_required", list(open)), 0L)
+  expect_length(source_grounded_review_findings(list(findings = list(open))), 0L)
+  held <- held_repair_verdicts(list(
+    p01 = evidence("repair_required", list(open, finding("also open", unresolved_dependencies = "adsl"))),
+    # One finding the repair can take is enough to start it.
+    p02 = evidence("repair_required", list(open, finding("wrong value"))),
+    p03 = evidence("repair_required", list(finding("no R cited", r_evidence = ""))),
+    p04 = evidence("reviewed_no_material_finding", list(finding("noted", severity = "low"))),
+    p05 = list(revisions = list())))
+  expect_identical(held, c(
+    "p01: waits on %derive_flag, adsl",
+    "p03: no finding graded material or high cites both the SAS source and the R code"))
+  # What the classifier leaves to a person is not waiting on anything, even
+  # when it names a component; the findings beside it give the reason.
+  claim <- finding("the SAS is wrong", category = "source_syntax_claim", repair_disposition = "source_syntax_claim_only")
+  in_run <- finding("needs the caller", category = "missing_context", repair_disposition = "context_available",
+    unresolved_dependencies = list("p01"))
+  absent <- finding("body was cut", category = "missing_context", repair_disposition = "awaiting_context")
+  expect_identical(held_repair_verdicts(list(
+    p01 = evidence("repair_required", list(claim)),
+    p02 = evidence("repair_required", list(in_run)),
+    p03 = evidence("repair_required", list(claim, in_run, open)),
+    p04 = evidence("repair_required", list(in_run, absent)),
+    p05 = evidence("repair_required", list(claim, finding("no SAS cited", sas_evidence = ""))),
+    p06 = evidence("repair_required", list(finding("minor", severity = "low"))),
+    p07 = evidence("repair_required", list(claim, finding("wrong value"))))), c(
+    "p01: its findings are left to human judgment",
+    "p02: its findings are left to human judgment",
+    "p03: waits on %derive_flag, adsl",
+    "p04: waits on context the run could not supply",
+    "p05: no finding graded material or high cites both the SAS source and the R code",
+    "p06: no finding is graded material or high"))
+  # A review that could not be completed afterwards is the one that stands.
+  later <- evidence("repair_required", list(open))
+  later$revisions[[1L]]$events[[2L]] <- list(type = "review_unavailable", verdict = "review_unavailable")
+  expect_null(held_repair_verdicts(list(p01 = later)))
+  later$revisions[[1L]]$events[[3L]] <- list(type = "review_completed", verdict = "repair_required", findings = list(open))
+  expect_identical(held_repair_verdicts(list(p01 = later)), "p01: waits on %derive_flag, adsl")
+  report <- list(status = "needs_review", component_evidence = list(
+    p01 = c(evidence("repair_required", list(open)), list(review_status = "repair_required"))))
+  details <- migration_run_outcome(list(), report,
+    list(completed_attempts = list(), incomplete_attempt_ids = character()))$details
+  expect_true("Repair verdicts no automated repair takes: p01: waits on %derive_flag, adsl" %in% details)
+})

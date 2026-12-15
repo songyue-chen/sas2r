@@ -515,7 +515,7 @@ usage summary distinguishes known spend from unknown-cost calls: `$0.0000`
 known spend with unknown-cost calls does not mean the run was free.
 It also shows the share of input tokens read from the provider's prompt cache,
 completed requests and tokens for each role, and how many answers were accepted
-before the tool phase ended. A cache share is shown only when the provider
+before the tool phase ended, in total and for each role. A cache share is shown only when the provider
 reported cached input; `not reported` does not mean zero. These figures
 describe cost. They say nothing about whether a translation is correct.
 
@@ -548,6 +548,128 @@ dm <- sas_uninitialized(dm, "randdtc")
 dm$randdt <- as.numeric(as.Date(substr(dm$randdtc, 1, 10)) - as.Date("1960-01-01"))
 stopifnot(identical(dm$randdt, c(NA_real_, NA_real_)))
 ```
+
+## SAS log notes: a merge where both datasets repeat a BY value
+
+`MERGE a b; BY id;` with several rows for one `id` in both datasets is not a
+join. SAS pairs the rows of the BY group in order, keeps the last row of the
+shorter side for the rest of the group, and writes
+`NOTE: MERGE statement has more than one data set with repeats of BY values.`
+to its log. `sas_merge()` does the same, and the run report lists the merge
+under **SAS log notes**, with the program, the BY variables and the number of
+BY groups concerned.
+
+The note often points to a missing BY variable or to duplicate rows in an
+input. The output matches what SAS writes, so check whether the SAS program
+meant it.
+
+<!-- sas2r-example: offline merge-repeats -->
+```r
+library(sas2r)
+visits <- data.frame(id = c(1, 1, 1), visit = c("V1", "V2", "V3"))
+doses <- data.frame(id = c(1, 1), dose = c(10, 20))
+merged <- suppressMessages(sas_merge(visits, doses, by = "id"))
+stopifnot(identical(merged$dose, c(10, 20, 20)))
+```
+
+## Lengths, labels and several datasets in one SET
+
+`sas_attrib()` applies the lengths and labels a DATA step declares, and
+`sas_set()` reads the datasets of one `SET` statement one after the other. A
+character length cuts longer values, as SAS cuts them on assignment, and each
+variable keeps its label and SAS format from the first dataset that has one.
+A length counts bytes of UTF-8 text, as SAS counts a length in bytes.
+
+<!-- sas2r-example: offline attrib-and-set -->
+```r
+library(sas2r)
+screening <- data.frame(USUBJID = c("01", "02"), flag = c("Yes", "No"))
+week2 <- data.frame(usubjid = "01", flag = "Yes", aval = 3)
+# SAS: length flag $1; label flag = "Flag";
+both <- sas_attrib(sas_set(screening, week2),
+  lengths = c(flag = "$1"), labels = c(flag = "Flag"))
+stopifnot(identical(as.vector(both$flag), c("Y", "N", "Y")),
+  identical(names(both), c("USUBJID", "flag", "aval")),
+  identical(attr(both$flag, "label"), "Flag"))
+```
+
+SAS takes the length of a variable from the first dataset that has it. A
+program that reads an empty template dataset first relies on this: every
+value read after the template is cut to the template's length before any
+statement tests it. `sas_set()` and `sas_merge()` do the same when their first
+dataset declares its lengths through `sas_attrib()`. The declared lengths stay
+with the dataset when it is written with `lib_write()` to a library stored as
+rds, such as WORK, and read back with `lib_read()`. A dataset without declared
+lengths cuts nothing, because R keeps no length for a character column.
+
+<!-- sas2r-example: offline template-lengths -->
+```r
+library(sas2r)
+# SAS: data empty_ae; attrib aesev label="Severity" length=$4; if 0; run;
+empty_ae <- sas_attrib(data.frame(), lengths = c(aesev = "$4"),
+  labels = c(aesev = "Severity"))
+ae <- data.frame(usubjid = c("01", "02"), aesev = c("MILDLY", "SEVERE"))
+# SAS: data adae; set empty_ae ae; if aesev = "MILD" then mildfl = "Y"; run;
+adae <- sas_set(empty_ae, ae)
+adae$mildfl <- sas_if_else(adae$aesev == "MILD", "Y", NA_character_)
+stopifnot(identical(as.vector(adae$aesev), c("MILD", "SEVE")),
+  identical(adae$mildfl, c("Y", NA)))
+```
+
+SAS also keeps a variable's length and label when a step assigns to it. An
+assignment in R makes a new column that has neither, so the step passes the
+dataset it read as `like`, and the assigned value is cut as SAS cuts it:
+
+<!-- sas2r-example: offline assignment-keeps-length -->
+```r
+library(sas2r)
+ae <- sas_attrib(data.frame(usubjid = c("01", "02"), aesev = c("MILD", "MILD")),
+  lengths = c(aesev = "$4"), labels = c(aesev = "Severity"))
+# SAS: data ae2; set ae; if usubjid = "02" then aesev = "SEVERE"; run;
+ae2 <- ae
+ae2$aesev <- sas_if_else(ae2$usubjid == "02", "SEVERE", ae2$aesev)
+ae2 <- suppressMessages(sas_attrib(ae2, like = ae))
+stopifnot(identical(as.vector(ae2$aesev), c("MILD", "SEVE")),
+  identical(attr(ae2$aesev, "label"), "Severity"))
+```
+
+With `like`, a character length in `lengths` counts only for a variable the
+dataset read lacks, because a `LENGTH` that follows `SET` changes nothing in
+SAS. A new character variable takes its length from the first statement that
+assigns to it: after `sev = 'MILD';`, a later `sev = 'SEVERE';` stores `SEVE`.
+Where that first value is another variable, as in `key = code;`, the new
+variable has that variable's length: give the pair after each assignment to
+it, as in `sas_attrib(out, copied = c(key = "code"), like = read)`. A `RENAME`
+keeps the length when the pair is given, as in
+`sas_attrib(out, renamed = c(key = "code"))` after `rename code = key;`.
+
+A variable the step makes has no label in SAS unless a `LABEL` statement
+gives one. R hands a computed column the label of the column it came from, so
+after `m = n + 1;` the new `m` would be saved with the label of `n`. Name the
+variables just assigned, as in `sas_attrib(out, assigned = "m", like = read)`:
+only they are compared with the dataset read, and one it lacks keeps no label
+but the one `labels` gives in the same call.
+
+Programs translated by rule get these calls after each assignment and each
+`RENAME`. In those programs a first value fixes a length only where it is one
+quoted literal of plain ASCII text, or one variable whose length is declared
+when the step runs. After any other first value, later values of that
+variable stay whole.
+
+A value that loses characters to a declared length is what SAS stores, so
+sas2r never widens the length. Each such cut is signalled as a message, and
+the run report lists it under the SAS log notes: the kind of statement (an
+assignment, `SET` or `MERGE`), the variable, its length, the longest value
+in bytes, and how many values were cut out of how many. The counts of one
+program are added up per kind of statement, variable and length; a statement
+that runs twice is counted twice, and the note says how many statements it
+covers. No value is shown. A variable for which a dataset read later declares
+a longer length is listed too, as SAS warns of it. The note does not change
+the run's status and starts no repair: check that the SAS program means the
+length it declares. A length counts bytes of UTF-8 text, which for plain
+ASCII text is the count SAS uses. For other characters the encoding of the
+SAS session decides, so the note says when a cut value held any: compare
+those values with the SAS output.
 
 ## Reference differences: translation error or different specification?
 

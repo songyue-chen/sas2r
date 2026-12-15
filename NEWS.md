@@ -1,5 +1,123 @@
 # sas2r 0.6.5
 
+- Read a BY group in `sas_merge()` observation by observation, as `MERGE`
+  does. Where a BY value repeats in one dataset and both datasets carry a
+  column, the single row's value of that column is on the first row of the
+  group only. Where a BY value repeats in both datasets, the rows are paired
+  in order, the SAS note "MERGE statement has more than one data set with
+  repeats of BY values" is signalled as a message, and the run report lists
+  the merge under the SAS log notes. Before, `sas_merge()` stopped with an
+  error in both cases, so a program with such a merge could not run.
+
+- Stop `sas_merge()` on a variable that is character in one dataset and
+  numeric in the other, as SAS does, and on one that R cannot give a single
+  type, such as a date beside a plain number. Before, where no BY value
+  repeated, the numbers were turned into text or the two kinds of value were
+  mixed in one column without an error. Whole and fractional numbers are
+  combined as numbers, and a column with no value yet takes the type of the
+  other dataset's column.
+
+- Keep the label and the SAS format of each column in `sas_sort()` and
+  `sas_merge()`, in `sas_merge()` from the first dataset that has one. Before,
+  both returned the columns without them, so a label a program had set was
+  lost at the next sort or merge.
+
+- Add `sas_set()` and `sas_attrib()` to the runtime. `sas_set(a, b)` reads the
+  datasets of one `SET` statement one after the other: variables in the order
+  SAS meets them, names matched in any letter case, and the label and format
+  of each variable from the first dataset that has one. `sas_attrib()`
+  applies the lengths and labels that `LENGTH`, `ATTRIB` and `LABEL` declare:
+  a character length cuts longer values, a declared variable the data lacks
+  is created missing, and a variable declared with the other type stops the
+  program, as it does in SAS. A character length counts bytes of UTF-8 text,
+  as SAS counts bytes, with the same result in every locale. A logical flag
+  declared numeric becomes 1 and 0. `sas_set()` stops on a dataset with two
+  columns that differ only by letter case.
+
+- Apply the lengths of the first dataset in `sas_set()` and `sas_merge()`.
+  SAS takes a variable's length from the first dataset that has it, which is
+  how a program that reads an empty template dataset first fixes the length of
+  every variable. A character length declared through `sas_attrib()` now
+  stays with the column, also when the dataset is written with `lib_write()`
+  to a library stored as rds and read back with `lib_read()`, and `sas_set()`
+  and `sas_merge()` cut the values of the datasets read after it to that
+  length. A dataset without declared lengths cuts nothing. The length is
+  ignored once R code renames the column or gives it a longer value.
+
+- Keep the length and label of a variable when a DATA step assigns to it, as
+  SAS does. `sas_attrib()` takes the dataset the step read as `like` and gives
+  each assigned column the label it has there, cut to the character length
+  declared there; a length in `lengths` then counts only for a variable that
+  dataset lacks. Its `renamed` argument moves a declared length to the name a
+  `RENAME` gives the variable. Translation by rule adds the call after each
+  assignment and each `RENAME`, so a value longer than its variable is cut
+  before the next statement reads it, and it gives a new character variable
+  the length of the first quoted literal assigned to it. A new variable first
+  assigned another variable, as in `key = code;`, takes that variable's
+  declared length through the `copied` argument. Before, such a step kept
+  the longer value, and a comparison or a later `MERGE` saw it whole.
+
+- Give a variable that a DATA step makes no label, as SAS does. R hands a
+  computed column the label of the column it came from, so after `m = n + 1;`
+  or `key = code;` the new variable was saved with the label of `n` or
+  `code`. `sas_attrib()` takes the names of the variables just assigned as
+  `assigned` and removes that label from one the dataset in `like` lacks; a
+  label for it is given in `labels`. Translation by rule names each assigned
+  variable. A length that came along with a copied column is removed as
+  well, so a copy renamed to the name of its source is not taken for that
+  variable by a later `SET` or `MERGE`.
+
+- Count the values cut to a declared character length. `sas_attrib()`,
+  `sas_set()` and `sas_merge()` signal a message when a value loses
+  characters, and the run report lists each case under the SAS log notes: the
+  kind of statement, the variable, its length, the longest value in bytes,
+  how many values were cut out of how many, and how many statements the
+  counts cover. No value is shown. A variable for which a dataset read later
+  declares a longer length is listed as well, as SAS warns of it. The note
+  does not change a run's status and starts no repair.
+
+- Take the label and the SAS format of each variable in `sas_set()` from the
+  first dataset that has one, also where a later dataset supplies a labelled
+  column.
+
+- Give no values from `sas_if_else()` where an operand has no rows. Before, a
+  constant beside a column with no rows gave one value, and assigning that to
+  a dataset with no rows stopped the program.
+
+- Send back a reviewer answer whose verdict is `repair_required` while none
+  of its findings is graded material or high, within the existing retry
+  limit. The repair of a run takes only material or high findings, so such a
+  verdict left a program blocked there with nothing to repair. Findings
+  graded lower stay on the record beside a clean verdict, and the run outcome
+  now lists them for a person to read. A repair verdict whose material or
+  high findings all wait on a dependency, cite no SAS or R evidence, or are
+  left to human judgment is listed in the run outcome with that reason, apart
+  from the reviews a repair takes.
+
+- Report a generated program that lacks the `sas2r_libname_assign()` call for
+  a `LIBNAME` statement whose own path the run selected, or that replaces or
+  removes the compiled format catalog `.sas2r_formats`, as a failed mechanical
+  check. The program is sent back with the call to add. Before, a reviewer
+  had to notice either case. Nothing is asked of the R of a startup file: it
+  is never run, and the translation rules now say so and tell the reviewer to
+  raise no finding about a `LIBNAME` call or a format it lacks.
+
+- Check the order of the `LIBNAME` calls for a libref that a program binds
+  more than once. A program that assigned a libref to one folder, read it,
+  and assigned it to a second folder passed the check with one call, or with
+  the two calls reversed, and then read both times from the same folder. The
+  calls now have to follow the statements, `LIBNAME ... CLEAR` included. This
+  is checked where every such call is a top-level call with a literal libref
+  and path; the reviewer still judges the other cases and where each call
+  stands among the steps that read the library.
+
+- Record why an answer written before the tool phase ended was not used. The
+  model log gives the reason, an answer that a role's own check rejected is
+  counted apart from one that does not match the output schema, and the check's
+  findings are sent with the request for the final answer. The usage summary
+  shows the accepted answers for each role. An answer that leaves out a field
+  the schema allows to be null is read with null for it.
+
 - Do not accept a review whose verdict contradicts the rest of its answer. A
   reviewer answer that says no material finding was found is sent back, with
   the contradiction named and within the existing retry limit, when it lists

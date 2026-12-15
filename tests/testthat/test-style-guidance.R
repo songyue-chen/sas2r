@@ -104,6 +104,10 @@ test_that("the tidyverse idioms examples keep SAS order and draw supplied statis
   drawn <- ggplot2::layer_data(env$figure, 1L)
   expect_equal(unname(unlist(drawn[1L, c("ymin", "lower", "middle", "upper", "ymax")])), c(0, 1, 3, 5, 5))
   expect_equal(ggplot2::layer_data(env$figure, 2L)$y, 20)
+  # The template dataset fixes the length before the flag is derived.
+  expect_identical(as.vector(env$adae$aesev), c("MILD", "SEVE"))
+  expect_identical(env$adae$mildfl, c("Y", NA))
+  expect_identical(attr(env$adae$aesev, "label"), "Severity")
 })
 
 test_that("the example configuration and the guide document the style dialect and package list", {

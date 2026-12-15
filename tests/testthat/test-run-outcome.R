@@ -161,15 +161,49 @@ test_that("source-level claims that no automated repair addresses are named in t
     findings = list(claim, context))
   state$histories$p02 <- record_completed_review(state$histories$p02, verdict = "repair_required",
     findings = list(defect))
-  write_migration_report(state)
-  report <- read_json_record(state$paths$report_json)
-  details <- unlist(report$outcome$details)
+  outcome_details <- function(state) {
+    write_migration_report(state)
+    unlist(read_json_record(state$paths$report_json)$outcome$details)
+  }
+  details <- outcome_details(state)
   judgment <- details[startsWith(details, "Findings for human judgment")]
   expect_length(judgment, 1L)
   expect_match(judgment, "p01: The producer keeps only ID and VALUE", fixed = TRUE)
   expect_match(judgment, "The caller invokes %helper.", fixed = TRUE)
   expect_false(grepl("p02", judgment, fixed = TRUE))
   expect_false(grepl("last record", judgment, fixed = TRUE))
+  # The held line gives the same findings that reason, and none of its own to
+  # a verdict the repair takes.
+  held <- details[startsWith(details, "Repair verdicts no automated repair takes")]
+  expect_identical(held, "Repair verdicts no automated repair takes: p01: its findings are left to human judgment")
+
+  # Both lines from findings the classifier graded, as a run records them.
+  graded <- function(category, needs) classify_review_findings(list(list(category = category, severity = "high",
+    sas_evidence = "Producer keeps only ID and VALUE", r_evidence = "x$flag", confidence = 0.9,
+    affected_outputs = list("work.out1"), unresolved_dependencies = needs)), list(), "x$flag", list(),
+    available = c("p01", "p02", "p03", "p04"))
+  fx <- repair_workflow_fixture(n = 4L, failures = integer())
+  state <- fx$state
+  cases <- list(graded("source_syntax_claim", list()), graded("missing_context", list("p01")),
+    graded("translation_defect", list("missing_dep")), graded("translation_defect", list("missing_dep")))
+  expect_identical(vapply(cases, function(x) x[[1L]]$repair_disposition, ""),
+    c("source_syntax_claim_only", "context_available", "unverified", "unverified"))
+  for (i in 1:4) {
+    state$histories[[i]] <- record_completed_review(state$histories[[i]], verdict = "repair_required",
+      findings = cases[[i]])
+  }
+  state$histories[[4L]] <- record_review_unavailable(state$histories[[4L]], "timeout")
+  expect_identical(unname(vapply(state$histories, component_review_verdict, "")),
+    c("repair_required", "repair_required", "repair_required", "review_unavailable"))
+  details <- outcome_details(state)
+  expect_identical(details[startsWith(details, "Repair verdicts no automated repair takes")], paste0(
+    "Repair verdicts no automated repair takes: p01: its findings are left to human judgment; ",
+    "p02: its findings are left to human judgment; p03: waits on missing_dep"))
+  judgment <- details[startsWith(details, "Findings for human judgment")]
+  expect_match(judgment, "p01: Producer keeps only ID and VALUE; p02: Producer keeps only ID and VALUE", fixed = TRUE)
+  expect_false(grepl("p03|p04", judgment))
+  pending <- details[startsWith(details, "Separate outstanding static reviews")]
+  expect_match(pending, "p01, p02, p03, p04", fixed = TRUE)
   for (path in c(state$paths$start_here, file.path(state$paths$logs, "run-outcome.log"))) {
     expect_match(paste(readLines(path), collapse = "\n"), "Findings for human judgment", fixed = TRUE)
   }

@@ -63,9 +63,10 @@ A column supplied by the right input belongs there before the merge. For example
 three event rows `id = c(1, 1, 2)` and two subject rows `id = c(1, 2)`,
 `base = c(10, 20)` merge with `sas_merge(events, subjects, by = "id", keep = "left")`
 to three rows carrying `base = c(10, 10, 20)`. Do not first create an all-missing
-`base` in `events`: that invents overlap and requests unsupported repeated-key
-update semantics. Preserve genuinely overlapping source columns; do not remove
-them to silence the helper. If the DATA step truly creates an uninitialized
+`base` in `events`: that invents a column both inputs carry, and SAS then reads
+the subject's value once per BY group, so only the first event row would hold it
+(`base = c(10, NA, 20)`). Preserve genuinely overlapping source columns; do not
+remove or rename them to make the merge behave like a join. If the DATA step truly creates an uninitialized
 numeric variable, use `df$score <- rep(NA_real_, nrow(df))` at that source stage.
 This also works with zero rows. A required input column absent from incompatible
 data does not authorize guessed values or alternative filters. A variable an

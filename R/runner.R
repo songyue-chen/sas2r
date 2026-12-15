@@ -162,20 +162,80 @@ validate_output <- function(data, schema_name) {
   list(ok = !length(errors), errors = errors)
 }
 
-#' Parse a schema-valid answer written as text during the tool phase
+#' Supply the required fields an answer left out that may be null
+#'
+#' The schemas list every field as required, because providers that enforce a
+#' schema ask for that, and mark an optional one by letting it be null. An
+#' answer written as text, with no provider enforcing the schema, sometimes
+#' leaves such a field out. Absent and null say the same thing there, so the
+#' field is supplied as null. No other field is supplied.
+#'
+#' @param data A parsed answer.
+#' @param schema The schema, as `agent_output_schema()` returns it.
+#' @return `data`, with each absent field that may be null set to `NULL`.
+#' @noRd
+fill_absent_nullable <- function(data, schema) {
+  if (!is.list(data) || (length(data) && is.null(names(data)))) return(data)
+  may_be_null <- function(node) {
+    "null" %in% unlist(node$type) ||
+      any(vapply(c(node$oneOf, node$anyOf), function(branch) "null" %in% unlist(branch$type), logical(1)))
+  }
+  required <- as.character(unlist(schema$required %||% character()))
+  for (name in setdiff(required, names(data))) {
+    node <- schema$properties[[name]]
+    if (is.list(node) && may_be_null(node)) data[name] <- list(NULL)
+  }
+  data
+}
+
+#' Judge an answer written as text during the tool phase
 #'
 #' @param data Response data from a gathering request that ended the tool
 #'   phase; the transport puts the model's text in `data$gathered`.
 #' @param schema_name Name of the schema in `OUTPUT_SCHEMAS`.
+#' @return A list: `answer`, the parsed answer when it passes
+#'   `validate_output()`, else `NULL`; and `reason`, why it did not pass. The
+#'   reason names the shape of a text that is not JSON and the schema errors
+#'   of one that is; it never quotes the text.
+#' @noRd
+gathered_answer_check <- function(data, schema_name) {
+  text <- if (is.list(data)) data[["gathered", exact = TRUE]] else NULL
+  if (!is.character(text) || length(text) != 1L || is.na(text)) {
+    return(list(answer = NULL, reason = "no answer text"))
+  }
+  parsed <- strict_json_list(text, strip_markdown_fences = TRUE)
+  if (!is.list(parsed)) {
+    stripped <- strip_fences(text)
+    return(list(answer = NULL, reason = if (substr(stripped, 1L, 1L) %in% c("{", "["))
+      "the JSON does not parse" else if (grepl("{", stripped, fixed = TRUE))
+      "text before the JSON object" else "no JSON object in the text"))
+  }
+  schema <- tryCatch(agent_output_schema(schema_name), error = function(error) NULL)
+  if (!is.null(schema)) parsed <- fill_absent_nullable(parsed, schema)
+  checked <- validate_output(parsed, schema_name)
+  if (!isTRUE(checked$ok)) return(list(answer = NULL, reason = checked$errors))
+  list(answer = parsed, reason = character())
+}
+
+#' Parse a schema-valid answer written as text during the tool phase
+#'
+#' @inheritParams gathered_answer_check
 #' @return The parsed answer when it passes `validate_output()`, else `NULL`.
 #' @noRd
 gathered_final_answer <- function(data, schema_name) {
-  text <- if (is.list(data)) data[["gathered", exact = TRUE]] else NULL
-  if (!is.character(text) || length(text) != 1L) return(NULL)
-  parsed <- strict_json_list(text, strip_markdown_fences = TRUE)
-  if (!is.list(parsed)) return(NULL)
-  if (!isTRUE(validate_output(parsed, schema_name)$ok)) return(NULL)
-  parsed
+  gathered_answer_check(data, schema_name)$answer
+}
+
+#' The reasons an answer was rejected, cut to what a log line should hold
+#' @noRd
+logged_rejection_reasons <- function(reasons, most = 5L, width = 200L) {
+  reasons <- as.character(reasons)
+  reasons <- reasons[!is.na(reasons) & nzchar(reasons)]
+  if (!length(reasons)) return(NULL)
+  shown <- utils::head(reasons, most)
+  long <- nchar(shown) > width
+  shown[long] <- paste0(substr(shown[long], 1L, width - 3L), "...")
+  as.list(c(shown, if (length(reasons) > most) paste(length(reasons) - most, "more")))
 }
 
 #' Render prompt markdown with placeholder substitutions
@@ -589,10 +649,14 @@ run_agent_impl <- function(spec, llm, tools, user_content, log_dir = tempdir(),
     tool_calls <- tool_state$count
     call_cost <- extract_response_cost(resp, tier = tier)
     usage <- transport_usage(resp)
-    gathered_answer <- if (identical(phase, "gathering") &&
-                           identical(resp$action, "final"))
-      gathered_final_answer(resp$data, spec$output_schema) else NULL
-    if (!is.null(gathered_answer) && !check_answer(gathered_answer)$ok) gathered_answer <- NULL
+    gathered <- if (identical(phase, "gathering") && identical(resp$action, "final"))
+      gathered_answer_check(resp$data, spec$output_schema)
+    gathered_answer <- gathered$answer
+    # A complete answer the caller's own check rejects is not a malformed one:
+    # it is logged apart, and its problems go back with the request for the
+    # final answer.
+    gathered_problems <- if (!is.null(gathered_answer)) check_answer(gathered_answer)$errors
+    if (length(gathered_problems)) gathered_answer <- NULL
     accept_gathered <- isTRUE(getOption("sas2r.accept_gathered_answer", TRUE))
     if (is.function(on_charge)) on_charge(call_cost)
     if (identical(resp$status, "budget_exhausted")) {
@@ -656,7 +720,13 @@ run_agent_impl <- function(spec, llm, tools, user_content, log_dir = tempdir(),
       } else if (identical(gathered_text, AGENT_TOOL_LIMIT_MESSAGE)) {
         # The transport closed the tools; the model never got to answer.
         "tools_closed"
-      } else "not_schema_valid"
+      } else if (length(gathered_problems)) "answer_check_rejected" else "not_schema_valid"
+      # Why the answer was sent back: the caller's problems, the schema errors,
+      # or the shape of a text that is not JSON. Never the text itself.
+      if (audit_entry$gathered_answer %in% c("answer_check_rejected", "not_schema_valid")) {
+        audit_entry$gathered_answer_reason <- logged_rejection_reasons(
+          if (length(gathered_problems)) gathered_problems else gathered$reason)
+      }
     }
     llm_log(audit_entry, dir = log_dir, redactor = audit_redactor)
     assert_required_settings(request, resp)
@@ -808,7 +878,9 @@ run_agent_impl <- function(spec, llm, tools, user_content, log_dir = tempdir(),
       }
       messages <- c(messages, list(list(
         role = "user",
-        content = AGENT_FINALIZE_MESSAGE
+        content = if (length(gathered_problems)) paste(
+          AGENT_FINALIZE_MESSAGE, "The answer above is not accepted as it stands:",
+          paste(gathered_problems, collapse = "; ")) else AGENT_FINALIZE_MESSAGE
       )))
       phase <- "finalization"
       tool_limit_finalized <- tool_state$count >= tool_state$limit

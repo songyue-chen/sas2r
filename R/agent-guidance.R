@@ -293,7 +293,25 @@ actionable_review_findings <- function(review) {
 # the SAS source's own syntax) does not contradict the verdict, and neither
 # does a high finding of another kind or with an open dependency. The text is
 # returned to the reviewer, so it names both ways out and prefers neither.
+#
+# The other verdict is held to the same grades. "repair_required" asks for a
+# repair, and a repair is started on a finding graded material or high: the
+# bundle repair takes no other (source_grounded_review_findings()). A
+# "repair_required" beside findings graded medium or low only, or beside no
+# finding, blocks the program while nothing can repair it. That answer is
+# sent back too: the reviewer either grades the finding that needs the repair
+# as such, or gives the clean verdict and leaves the lower findings on the
+# record for a person.
 review_verdict_problems <- function(verdict, findings, static_runnability = NULL) {
+  if (identical(verdict, "repair_required")) {
+    graded <- Filter(function(f) is.list(f) && (f$severity %||% "") %in% c("material", "high"),
+      findings %||% list())
+    if (length(graded)) return(character())
+    return(paste0("verdict \"repair_required\" stands beside no finding graded \"material\" or \"high\". ",
+      "Grade the finding that needs a repair \"material\" or \"high\" when one does, or use ",
+      "\"reviewed_no_material_finding\" when none does. Findings graded lower stay on the ",
+      "record beside that verdict for a person to read and start no repair."))
+  }
   if (!identical(verdict, "reviewed_no_material_finding")) return(character())
   review <- list(findings = findings)
   material <- Filter(function(f) identical(f$severity, "material"),

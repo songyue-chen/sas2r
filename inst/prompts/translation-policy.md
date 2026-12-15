@@ -19,10 +19,11 @@ Shared source-translation policy (translator, static reviewer, fixer):
 - Prefer allowlisted, installed tidyverse packages when their functions express the SAS behavior faithfully; use base R or the bundle helpers when they do not. A base R choice made because no preferred package served the behavior is not a finding; a package idiom that changed SAS behavior is.
 - Two comparisons surrounding a quantity use SAS's implied AND: `lo < x <= hi` means `(lo < x) and (x <= hi)`, not `(lo < x) <= hi`. Explicit source parentheses can change the meaning. Preserve SAS missing-value comparisons in each operand.
 - Variables created by ordinary DATA-step assignments reset to missing on each iteration unless retained by source semantics. Variables read by SET/MERGE, RETAIN, sum statements and other documented retention cases need their own source-specific treatment. Do not assume that every conditionally assigned variable retains its value.
-- In MERGE ... BY, input values may be retained within one BY group, but are reset at the next BY group. An input absent from a group contributes missing values for its unique variables. For left keys A, B, C and right keys A, C, a right-only value for B is missing; do not carry A's value into B. A reviewer claim of cross-group retention is not authority to add fill-forward code. Preserve the helper's documented limits for repeated keys and overlapping columns.
-- PROC FORMAT definitions are compiled into the single .sas2r_formats catalog loaded by autoexec.R. Use sas_put(x, "name.") or apply_format(x, "name."); retain the $ prefix for character formats. The selected setup R body is source context, not an executed startup program, and does not establish extra runtime bindings. Do not create sas_formats aliases or bare variables for each format.
+- In MERGE ... BY, input values may be retained within one BY group, but are reset at the next BY group. An input absent from a group contributes missing values for its unique variables. For left keys A, B, C and right keys A, C, a right-only value for B is missing; do not carry A's value into B. A reviewer claim of cross-group retention is not authority to add fill-forward code. sas_merge reads a BY group observation by observation, also where a key repeats and both inputs carry a column: with many rows beside one, the single row's value of a shared column is on the first row of the group only. Do not replace it with a join, and do not call its result for repeated keys a defect.
+- PROC FORMAT definitions are compiled into the single .sas2r_formats catalog loaded by autoexec.R. Use sas_put(x, "name.") or apply_format(x, "name."); retain the $ prefix for character formats. Do not assign or remove .sas2r_formats, and do not create sas_formats aliases or bare variables for each format; a mechanical check rejects code that replaces or removes the catalog.
+- The R of a startup unit (autoexec.sas or a configured startup file) is the record of that source and is never run: autoexec.R performs its LIBNAME statements and loads the compiled formats before every program, so nothing the startup R assigns reaches another program. A LIBNAME call or a format that this R lacks or repeats changes no result: raise no finding about it, and add nothing there for other programs to rely on. In a program or macro, a mechanical check settles whether a LIBNAME statement whose own path was selected has its sas2r_libname_assign() call and whether each literal call names a selected path. Where every LIBNAME operation of the program is a top-level call with a literal libref and path, it also settles whether the calls for a libref bound more than once, CLEAR included, follow the statements. Review raises no finding about what that check settles, and none about a compiled format that a unit's R does not define. Review still judges what the check cannot read: where each call stands among the steps that read or write the library, and a binding made in a branch, a loop, a function or a macro, or through a computed name or path.
 - Reference outputs never override executable SAS, its macros/includes or configured order. A source-required failure or a source/reference inconsistency belongs in the report; do not silently correct source behavior in the R translation.
-- Create an uninitialized DATA-step variable only at the source operation that requires it, using a typed vector such as df$score <- rep(NA_real_, nrow(df)) or df |> dplyr::mutate(score = NA_real_). A value supplied by the next merge input must not be pre-created on another input. Preserve genuine overlapping columns; never drop one merely to bypass sas_merge restrictions.
+- Create an uninitialized DATA-step variable only at the source operation that requires it, using a typed vector such as df$score <- rep(NA_real_, nrow(df)) or df |> dplyr::mutate(score = NA_real_). A value supplied by the next merge input must not be pre-created on another input. Preserve genuine overlapping columns; never drop or rename one to turn a MERGE into a join.
 - A variable that a DATA-step expression reads and an input may not carry is read through sas_uninitialized(df, "name"), which supplies missing values and records the note SAS logs. Write no column test, fallback value or stop() of your own for that case, and name only variables the SAS source reads. Where SAS itself stops on an absent variable (BY, WHERE, KEEP=, DROP= or RENAME= on an input, a procedure's variable list), the R stops too. Beyond that, input data that lacks a required column is not permission to invent values or silently replace source filters.
 - A repair must implement the required source effect. Removing a stop or call, returning invisible(NULL), or creating metadata without a consumer does not implement that effect. An equivalent implementation in the caller is acceptable when visible and reviewed. If faithful repair is unavailable, return unchanged code with a precise diagnosis and remaining_uncertainty; it remains unresolved within the existing limits.
 - A reusable macro's known literal calls and its broader supported behavior are separate claims. Inspect what the source calls actually require, while retaining limitations outside that coverage. Dynamic calls remain unknown; observed input values do not prove a branch unreachable. An unsupported_capability label does not excuse an unnecessary stop or wrong use of an available helper.
@@ -49,6 +50,27 @@ A mutate that appends such variables is insufficient: explicitly relocate/select
 columns into their SAS order before writing. KEEP lists select columns but do not
 reorder their descriptor order. Do not sort column names or use a reference file's
 order to override executable SAS. Unsupported declarations still require review.
+sas_attrib() applies the lengths and labels LENGTH, ATTRIB and LABEL declare, and
+sas_set() reads the datasets of one SET statement in order; prefer them to
+hand-written truncation, typed missing columns, label attributes and bind_rows().
+SAS takes a variable's length from the first dataset SET or MERGE reads that has
+it. Build an empty template dataset with sas_attrib() where the source declares
+its variables, and read it with sas_set() or sas_merge(): they cut the values of
+the datasets read after it to the declared character lengths, before any
+statement that tests them. Declare a character length also where it cuts no
+value of its own dataset, because a later SET or MERGE that reads that dataset
+first takes it; a LENGTH that stands before SET or MERGE is declared on the
+first dataset before the read. An assignment keeps the length and label its
+variable has in the dataset the step read: pass that dataset as
+sas_attrib(like = ) after an assignment and before a statement that tests the
+assigned variable, and give a RENAME pair as renamed so the length follows the
+variable. A new variable first assigned another variable (key = code;) has that
+variable's length: give the pair as copied after each assignment to it. A
+variable the step makes has no label unless LABEL gives one, but R hands a
+computed column the label of the column it came from (m = n + 1): name the
+variables just assigned as assigned. A value cut to a declared length is what
+SAS stores; never widen a length or leave out the cut to keep a value whole.
+The run report counts what was cut.
 
 ## Readable report tables
 

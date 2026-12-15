@@ -32,7 +32,7 @@ SAS2R_HELPER_NAMES <- c("%+%", "%notin%", "sas_sum", "sas_mean", "sas_round",
                         "sas_display", "sas2r_registry_env",
                         "sas2r_resolve_registry", "sas2r_assignment_path",
                         "sas_output_path", "sas2r_tlf_relative_path", "sas_print_table",
-                        "sas_uninitialized")
+                        "sas_uninitialized", "sas_set", "sas_attrib")
 
 
 SAS2R_PROTECTED_HELPERS <- c("lib_write", "lib_read", "sas2r_lib_member_file",
@@ -158,6 +158,19 @@ regex_bracket_escape_notice <- function(call, name) {
   any(grepl("\\\\[A-Za-z]", classes, perl = TRUE))
 }
 
+# The R of a startup unit (autoexec.sas or a configured startup file) is the
+# record of that source and is never run: autoexec.R performs its LIBNAME
+# statements and loads the compiled formats. A rule that protects the running
+# session from what a statement does has nothing to protect there, and an
+# error would block the run over code with no effect.
+lint_for_component <- function(lint, project, component_id) {
+  nodes <- project$graph$nodes
+  inert <- !is.null(nodes) && length(component_id) == 1L &&
+    any(nodes$component_id == component_id & nodes$type == "setup")
+  if (inert && is.data.frame(lint)) lint <- lint[lint$kind != "format_catalog_replaced", , drop = FALSE]
+  lint
+}
+
 lint_r_code <- function(code,
                         allowlist = NULL,
                         helpers = SAS2R_HELPER_NAMES) {
@@ -207,6 +220,29 @@ lint_r_code <- function(code,
     if (plain %in% c("<-", "=") && length(e) == 3L && is.name(e[[2L]]) &&
         as.character(e[[2L]]) %in% SAS2R_PROTECTED_HELPERS)
       add("error", "protected_runtime_helper", paste("Cannot redefine", as.character(e[[2L]])))
+    # autoexec.R loads one catalog compiled from every PROC FORMAT of the
+    # project. A new value under that name hides all of it from the code that
+    # follows, and so does removing the name; adding to it (an element, or a
+    # value built from the catalog) does not.
+    catalog_lost <- FALSE
+    if (plain %in% c("<-", "=", "<<-") && length(e) == 3L && identical(e[[2L]], as.name(".sas2r_formats"))) {
+      catalog_lost <- !grepl(".sas2r_formats", paste(deparse(e[[3L]]), collapse = " "), fixed = TRUE)
+    } else if (plain == "assign") {
+      call <- tryCatch(match.call(base::assign, e), error = function(err) NULL)
+      catalog_lost <- identical(call$x, ".sas2r_formats") &&
+        !grepl(".sas2r_formats", paste(deparse(call$value), collapse = " "), fixed = TRUE)
+    } else if (plain %in% c("rm", "remove")) {
+      named <- names(e)[-1L] %||% rep("", length(e) - 1L)
+      removed <- lapply(as.list(e)[-1L][named %in% c("", "list")], function(x)
+        if (is.name(x)) as.character(x) else if (is.character(x)) x else
+          if (is.call(x) && identical(x[[1L]], as.name("c"))) unlist(Filter(is.character, as.list(x)[-1L])))
+      catalog_lost <- ".sas2r_formats" %in% unlist(removed)
+    }
+    if (catalog_lost)
+      add("error", "format_catalog_replaced", paste(
+        "Do not assign or remove .sas2r_formats: autoexec.R loads that catalog, compiled from every",
+        "PROC FORMAT in the project, and the code that follows would no longer find it.",
+        "Remove the statement and use sas_put(x, \"name.\") for a compiled format."))
     direct_io <- plain %in% c("readRDS", "readLines", "read.csv", "read.csv2",
       "read.table", "read.delim", "read.delim2", "scan", "load", "file",
       "file.exists", "list.files", "dir") || startsWith(fname, "haven::read_")

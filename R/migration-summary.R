@@ -81,26 +81,39 @@ usage_role_breakdown <- function(completed) {
 # How often an answer written while tools were still open was accepted as the
 # final answer, saving the separate finalization request. Read from this run's
 # request log. `tools_closed` entries are counted but left out of the rate: the
-# transport closed the tools and the model never got to answer.
+# transport closed the tools and the model never got to answer. An answer the
+# caller's own check rejected (`answer_check_rejected`) was complete, so it is
+# counted apart from one that did not fit the schema. `by_role` gives the same
+# count for each role, because one role's answers can be rejected far more
+# often than the others' and the total hides that.
 gathered_answer_summary <- function(log_dir) {
   if (!is.character(log_dir) || length(log_dir) != 1L || is.na(log_dir)) return(NULL)
   path <- file.path(log_dir, "llm_log.jsonl")
   if (!file.exists(path)) return(NULL)
   lines <- grep('"gathered_answer"', readLines(path, warn = FALSE), fixed = TRUE, value = TRUE)
-  outcomes <- unlist(lapply(lines, function(line) {
+  one <- function(value) if (is.character(value) && length(value) == 1L && !is.na(value)) value
+  entries <- Filter(Negate(is.null), lapply(lines, function(line) {
     entry <- tryCatch(jsonlite::parse_json(line), error = function(e) NULL)
-    value <- if (is.list(entry)) entry$gathered_answer else NULL
-    if (is.character(value) && length(value) == 1L) value else NULL
+    value <- if (is.list(entry)) one(entry$gathered_answer)
+    if (!is.null(value)) list(outcome = value, role = one(entry$role) %||% one(entry$agent) %||% "unknown")
   }))
+  outcomes <- vapply(entries, `[[`, "", "outcome")
+  roles <- vapply(entries, `[[`, "", "role")
+  answers <- c("schema_valid", "schema_valid_not_accepted", "not_schema_valid", "answer_check_rejected")
   count <- function(value) sum(outcomes == value)
   accepted <- count("schema_valid")
-  answered <- accepted + count("schema_valid_not_accepted") + count("not_schema_valid")
+  answered <- sum(outcomes %in% answers)
+  by_role <- lapply(split(outcomes, roles), function(own) list(
+    accepted = sum(own == "schema_valid"), answered = sum(own %in% answers)))
+  by_role <- by_role[vapply(by_role, function(role) role$answered > 0L, logical(1))]
   list(
     accepted = accepted,
     valid_not_accepted = count("schema_valid_not_accepted"),
     not_valid = count("not_schema_valid"),
+    check_rejected = count("answer_check_rejected"),
     tools_closed = count("tools_closed"),
-    reuse_rate = if (answered > 0L) accepted / answered else NA_real_
+    reuse_rate = if (answered > 0L) accepted / answered else NA_real_,
+    by_role = by_role[sort(names(by_role), method = "radix")]
   )
 }
 
@@ -166,12 +179,18 @@ migration_usage_lines <- function(usage) {
         shown(r$input_tokens), shown(r$output_tokens), percent(r$cache_read_rate))
     }, character(1)), collapse = "; "), ".")
   gathered <- usage$gathered_answers
-  answered <- sum(as.integer(unlist(gathered[c("accepted", "valid_not_accepted", "not_valid")])))
-  early <- if (length(gathered) && answered > 0L) sprintf(
-    "Answers written before the tool phase ended: %d of %d accepted as final, each saving one request (%s; %d valid but not accepted, %d not valid, %d cut off when tools closed).",
+  # `check_rejected` and `by_role` are absent on summaries built before them.
+  answered <- sum(as.integer(unlist(gathered[c("accepted", "valid_not_accepted", "not_valid", "check_rejected")])))
+  by_role <- gathered$by_role
+  early <- if (length(gathered) && answered > 0L) paste0(sprintf(
+    "Answers written before the tool phase ended: %d of %d accepted as final, each saving one request (%s; %d valid but not accepted, %d not valid, ",
     as.integer(gathered$accepted), answered, percent(gathered$reuse_rate),
-    as.integer(gathered$valid_not_accepted), as.integer(gathered$not_valid),
-    as.integer(gathered$tools_closed))
+    as.integer(gathered$valid_not_accepted), as.integer(gathered$not_valid)),
+    if (!is.null(gathered$check_rejected)) sprintf("%d rejected by the answer check, ", as.integer(gathered$check_rejected)),
+    sprintf("%d cut off when tools closed).", as.integer(gathered$tools_closed)),
+    if (length(by_role)) paste0(" By role: ", paste(vapply(names(by_role), function(role) sprintf(
+      "%s %d of %d", role, as.integer(by_role[[role]]$accepted), as.integer(by_role[[role]]$answered)), ""),
+      collapse = ", "), "."))
   c(sprintf("Elapsed: %.1f seconds. Provider calls: %d. Known spend: $%.4f (billed $%.4f; estimated $%.4f; unknown cost calls: %d).",
             usage$elapsed_seconds, usage$calls, usage$known_amount, usage$billed_amount, usage$estimated_amount, usage$unknown_cost_calls),
     sprintf("Known token totals: input %s; output %s (includes reasoning %s). Cached input %s; cache creation %s. Unknown input usage calls: %s; unknown output usage calls: %s.",
