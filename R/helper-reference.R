@@ -34,11 +34,10 @@ runtime_helper_documentation <- function(man_dir) {
 
 helper_documentation <- function() {
   path <- system.file("templates", "helper-reference.json", package = "sas2r")
-  if (!nzchar(path) || !file.exists(path)) {
-    cli::cli_abort(c("Required runtime helper reference is missing.",
+  abort_if(!nzchar(path) || !file.exists(path),
+    c("Required runtime helper reference is missing.",
       "i" = "Reinstall sas2r, or use {.code pkgload::load_all()} from the current source checkout."),
-      class = "sas2r_helper_reference_missing")
-  }
+    "sas2r_helper_reference_missing")
   jsonlite::read_json(path, simplifyVector = FALSE)
 }
 
@@ -84,7 +83,7 @@ helper_call_misuse <- function(call, name, docs) {
 # Contract metadata is derived from code and resolved project interfaces. A
 # model's helper_use must never turn a project macro into a runtime helper.
 r_call_names <- function(code) {
-  exprs <- tryCatch(parse(text = code), error = function(e) NULL)
+  exprs <- or_null(parse(text = code))
   calls <- character()
   walk <- function(e) {
     if (is.call(e)) {
@@ -107,8 +106,8 @@ r_call_names <- function(code) {
 }
 
 reconcile_helper_use <- function(code, declared = character(),
-                                 dependency_functions = character(), refresh = FALSE, allowlist = NULL) {
-  parsed <- tryCatch(parse(text = code), error = function(e) NULL)
+                                 dependency_functions = character(), allowlist = NULL) {
+  parsed <- or_null(parse(text = code))
   if (is.null(parsed)) return(unique(unlist(declared)))
   calls <- r_call_names(code)
   local_functions <- character()

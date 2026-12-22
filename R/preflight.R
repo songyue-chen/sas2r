@@ -194,9 +194,8 @@ preflight_inputs <- function(project, effective, rows = NULL) {
     types <- unique(c(if (!is.na(engine)) engine, "rds", "sas7bdat", "xpt"))
     candidates <- file.path(path, paste0(member, ".", types))
     searched[[i]] <- candidates
-    hit <- tryCatch(sas2r_lib_member_file(list(read_path = path, engine = types[1L]), member,
-                                          list_files = list_once),
-                    error = function(e) NULL)
+    hit <- or_null(sas2r_lib_member_file(list(read_path = path, engine = types[1L]), member,
+                                          list_files = list_once))
     found <- if (!is.null(hit)) hit$path else candidates[file.exists(candidates) & !dir.exists(candidates)]
     status[i] <- if (length(found)) "available" else if (create_if_missing[row]) "created_if_missing" else "missing"
     if (length(found)) found_path[i] <- found[1L]

@@ -18,13 +18,9 @@ LLM_TOOL_CALLING_MODES <- c("native", "unsupported", "unknown")
 .llm_rejected_capabilities <- new.env(parent = emptyenv())
 
 validate_capability_value <- function(value, allowed, field) {
-  if (!is.character(value) || length(value) != 1L || is.na(value) ||
-      !value %in% allowed) {
-    cli::cli_abort(
-      "invalid LLM capability {.field {field}}: {.val {value}}",
-      class = "sas2r_llm_capability_error"
-    )
-  }
+  abort_if(!is_scalar_character(value, TRUE) ||
+      !value %in% allowed,
+    "invalid LLM capability {.field {field}}: {.val {value}}", "sas2r_llm_capability_error")
   value
 }
 
@@ -121,47 +117,28 @@ rehash_capabilities <- function(record) {
 
 normalize_transport_constraints <- function(constraints = list()) {
   if (is.null(constraints)) constraints <- list()
-  if (!is.list(constraints)) {
-    cli::cli_abort(
-      "LLM transport constraints must be a named list",
-      class = "sas2r_llm_capability_error"
-    )
-  }
+  abort_if(!is.list(constraints),
+    "LLM transport constraints must be a named list", "sas2r_llm_capability_error")
   if (!length(constraints)) return(list())
   constraint_names <- names(constraints)
-  if (is.null(constraint_names) || anyNA(constraint_names) ||
-      any(!nzchar(constraint_names)) || anyDuplicated(constraint_names)) {
-    cli::cli_abort(
-      "LLM transport constraints must have unique non-empty names",
-      class = "sas2r_llm_capability_error"
-    )
-  }
+  abort_if(is.null(constraint_names) || anyNA(constraint_names) ||
+      any(!nzchar(constraint_names)) || anyDuplicated(constraint_names),
+    "LLM transport constraints must have unique non-empty names", "sas2r_llm_capability_error")
   unknown <- setdiff(constraint_names, LLM_CONSTRAINABLE_CAPABILITIES)
-  if (length(unknown)) {
-    cli::cli_abort(
-      "unknown LLM transport constraint{?s}: {.field {unknown}}",
-      class = "sas2r_llm_capability_error"
-    )
-  }
+  abort_if(length(unknown),
+    "unknown LLM transport constraint{?s}: {.field {unknown}}", "sas2r_llm_capability_error")
   invalid <- constraint_names[!vapply(
     constraints, identical, logical(1), y = "unsupported"
   )]
-  if (length(invalid)) {
-    cli::cli_abort(
-      "LLM transport constraints may only set capabilities to {.val unsupported}: {.field {invalid}}",
-      class = "sas2r_llm_capability_error"
-    )
-  }
+  abort_if(length(invalid),
+    "LLM transport constraints may only set capabilities to {.val unsupported}: {.field {invalid}}",
+    "sas2r_llm_capability_error")
   constraints
 }
 
 apply_transport_constraints <- function(record, constraints = list()) {
-  if (!inherits(record, "sas2r_llm_capabilities")) {
-    cli::cli_abort(
-      "expected a sas2r_llm_capabilities record",
-      class = "sas2r_llm_capability_error"
-    )
-  }
+  abort_if(!inherits(record, "sas2r_llm_capabilities"),
+    "expected a sas2r_llm_capabilities record", "sas2r_llm_capability_error")
   constraints <- normalize_transport_constraints(constraints)
   if (!length(constraints)) return(record)
 
@@ -177,12 +154,8 @@ apply_transport_constraints <- function(record, constraints = list()) {
 apply_capability_values <- function(record, values, source = NULL) {
   if (is.null(values)) return(record)
   unknown <- setdiff(names(values), LLM_CONSTRAINABLE_CAPABILITIES)
-  if (length(unknown)) {
-    cli::cli_abort(
-      "unknown capability override{?s}: {.field {unknown}}",
-      class = "sas2r_llm_capability_error"
-    )
-  }
+  abort_if(length(unknown),
+    "unknown capability override{?s}: {.field {unknown}}", "sas2r_llm_capability_error")
   args <- unclass(record)
   for (name in names(values)) args[[name]] <- values[[name]]
   if (!is.null(source)) args$source <- source
@@ -196,14 +169,10 @@ apply_capability_values <- function(record, values, source = NULL) {
 #' @noRd
 resolve_model_capabilities <- function(provider, endpoint = NULL, model,
                                        api_version = NULL, overrides = NULL) {
-  if (!is.character(provider) || length(provider) != 1L || !nzchar(provider)) {
-    cli::cli_abort("provider is required for capability resolution",
-                   class = "sas2r_llm_capability_error")
-  }
-  if (!is.character(model) || length(model) != 1L || is.na(model) || !nzchar(model)) {
-    cli::cli_abort("resolved model is required for capability resolution",
-                   class = "sas2r_llm_capability_error")
-  }
+  abort_if(!is.character(provider) || length(provider) != 1L || !nzchar(provider),
+    "provider is required for capability resolution", "sas2r_llm_capability_error")
+  abort_if(!is_scalar_character(model),
+    "resolved model is required for capability resolution", "sas2r_llm_capability_error")
   key <- capability_cache_key(provider, endpoint, model, api_version)
   if (exists(key, envir = .llm_capability_cache, inherits = FALSE)) {
     base <- get(key, envir = .llm_capability_cache, inherits = FALSE)
@@ -235,20 +204,16 @@ new_request_id <- function() {
 }
 
 validate_llm_messages <- function(messages) {
-  if (!is.list(messages) || !length(messages)) {
-    cli::cli_abort("LLM request messages must be a non-empty list",
-                   class = "sas2r_llm_request_error")
-  }
+  abort_if(!is.list(messages) || !length(messages),
+    "LLM request messages must be a non-empty list", "sas2r_llm_request_error")
   roles <- vapply(messages, function(message) {
     if (!is.list(message) || !is.character(message$role) ||
         length(message$role) != 1L) return(NA_character_)
     message$role
   }, character(1))
   allowed <- c("system", "user", "assistant", "tool")
-  if (anyNA(roles) || any(!roles %in% allowed)) {
-    cli::cli_abort("LLM messages contain an invalid role",
-                   class = "sas2r_llm_request_error")
-  }
+  abort_if(anyNA(roles) || any(!roles %in% allowed),
+    "LLM messages contain an invalid role", "sas2r_llm_request_error")
   invisible(messages)
 }
 
@@ -262,19 +227,12 @@ llm_request <- function(messages, tier = "frontier", tools = list(),
                         model = NULL, request_id = NULL,
                         phase = "finalization") {
   validate_llm_messages(messages)
-  if (!is.list(tools)) {
-    cli::cli_abort("registered tools must be a list",
-                   class = "sas2r_llm_request_error")
-  }
-  if (!phase %in% c("gathering", "finalization", "probe")) {
-    cli::cli_abort("invalid LLM request phase {.val {phase}}",
-                   class = "sas2r_llm_request_error")
-  }
-  if (!is.null(schema_mode) &&
-      !schema_mode %in% c("native", "fallback")) {
-    cli::cli_abort("invalid schema mode {.val {schema_mode}}",
-                   class = "sas2r_llm_request_error")
-  }
+  abort_if(!is.list(tools), "registered tools must be a list", "sas2r_llm_request_error")
+  abort_if(!phase %in% c("gathering", "finalization", "probe"),
+    "invalid LLM request phase {.val {phase}}", "sas2r_llm_request_error")
+  abort_if(!is.null(schema_mode) &&
+      !schema_mode %in% c("native", "fallback"),
+    "invalid schema mode {.val {schema_mode}}", "sas2r_llm_request_error")
   structure(list(
     request_id = request_id %||% new_request_id(),
     messages = messages,
@@ -298,14 +256,10 @@ llm_request <- function(messages, tier = "frontier", tools = list(),
 #' Select only explicitly requested, supported model parameters
 #' @noRd
 effective_model_params <- function(request, capabilities) {
-  if (!inherits(request, "sas2r_llm_request")) {
-    cli::cli_abort("expected a sas2r_llm_request",
-                   class = "sas2r_llm_request_error")
-  }
-  if (!inherits(capabilities, "sas2r_llm_capabilities")) {
-    cli::cli_abort("expected a sas2r_llm_capabilities record",
-                   class = "sas2r_llm_capability_error")
-  }
+  abort_if(!inherits(request, "sas2r_llm_request"),
+    "expected a sas2r_llm_request", "sas2r_llm_request_error")
+  abort_if(!inherits(capabilities, "sas2r_llm_capabilities"),
+    "expected a sas2r_llm_capabilities record", "sas2r_llm_capability_error")
   out <- list()
   for (name in LLM_OPTIONAL_PARAMETERS) {
     value <- request$parameters[[name]]
@@ -361,7 +315,7 @@ optional_parameter_from_error <- function(error, sent_parameters) {
     candidates <- c(
       parameter, unname(LLM_OPTIONAL_PARAMETER_WIRE_NAMES[parameter])
     )
-    candidates <- candidates[!is.na(candidates) & nzchar(candidates)]
+    candidates <- nonempty(candidates)
     any(vapply(candidates, function(candidate) {
       grepl(
         paste0("(^|[^a-z0-9_])", candidate, "([^a-z0-9_]|$)"),
@@ -369,7 +323,7 @@ optional_parameter_from_error <- function(error, sent_parameters) {
       )
     }, logical(1)))
   }, logical(1))]
-  if (length(matches) == 1L) matches else NULL
+  if (length(matches) == 1L) matches
 }
 
 record_capability_rejection <- function(capabilities, parameter) {

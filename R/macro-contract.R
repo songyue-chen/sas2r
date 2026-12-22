@@ -79,6 +79,8 @@ abort_macro_contract <- function(message) {
   cli::cli_abort(message, class = "sas2r_macro_contract_error")
 }
 
+abort_macro_contract_if <- function(problem, message) if (problem) abort_macro_contract(message)
+
 #' Split a source parameter list using its one lexical scan
 #' @noRd
 macro_parameter_ranges <- function(params, chars, mask) {
@@ -93,7 +95,8 @@ macro_parameter_ranges <- function(params, chars, mask) {
     if (identical(chars[i], "(")) {
       depth <- depth + 1L
     } else if (identical(chars[i], ")")) {
-      if (depth == 0L) abort_macro_contract("macro parameter list has an unmatched closing parenthesis")
+      abort_macro_contract_if(depth == 0L,
+        "macro parameter list has an unmatched closing parenthesis")
       depth <- depth - 1L
     } else if (identical(chars[i], ",") && depth == 0L) {
       starts <- c(starts, start)
@@ -101,7 +104,7 @@ macro_parameter_ranges <- function(params, chars, mask) {
       start <- i + 1L
     }
   }
-  if (depth != 0L) abort_macro_contract("macro parameter list has an unmatched opening parenthesis")
+  abort_macro_contract_if(depth != 0L, "macro parameter list has an unmatched opening parenthesis")
   cbind(start = c(starts, start), end = c(ends, length(chars)))
 }
 
@@ -145,13 +148,11 @@ normalize_macro_default <- function(source) {
 #' Parse the public interface of one SAS macro definition
 #' @noRd
 parse_macro_contract <- function(name, params) {
-  if (!is.character(name) || length(name) != 1L || is.na(name) ||
-      !grepl("^[A-Za-z_][A-Za-z0-9_]*$", name)) {
-    abort_macro_contract("macro name is malformed")
-  }
-  if (!is.character(params) || length(params) != 1L || is.na(params)) {
-    abort_macro_contract("macro parameters must be one character string")
-  }
+  abort_macro_contract_if(!is_scalar_character(name, TRUE) ||
+      !grepl("^[A-Za-z_][A-Za-z0-9_]*$", name),
+    "macro name is malformed")
+  abort_macro_contract_if(!is_scalar_character(params, TRUE),
+    "macro parameters must be one character string")
 
   scan <- sas_scan(params)
   ranges <- macro_parameter_ranges(params, scan$chars, scan$mask)
@@ -166,25 +167,22 @@ parse_macro_contract <- function(name, params) {
     start <- ranges[i, "start"]
     end <- ranges[i, "end"]
     raw <- trimws(paste(scan$chars[seq.int(start, end)], collapse = ""))
-    if (!nzchar(raw)) abort_macro_contract("macro parameter list contains an empty parameter")
+    abort_macro_contract_if(!nzchar(raw), "macro parameter list contains an empty parameter")
 
     equals <- macro_parameter_equals(scan$chars, scan$mask, start, end)
     kind <- if (is.na(equals)) "positional" else "keyword"
-    if (identical(kind, "positional") && saw_keyword) {
-      abort_macro_contract("a positional macro parameter cannot follow a keyword parameter")
-    }
+    abort_macro_contract_if(identical(kind, "positional") && saw_keyword,
+      "a positional macro parameter cannot follow a keyword parameter")
     if (identical(kind, "keyword")) saw_keyword <- TRUE
 
     parameter_name <- if (is.na(equals)) raw else {
       trimws(paste(scan$chars[seq.int(start, equals - 1L)], collapse = ""))
     }
-    if (!grepl("^[A-Za-z_][A-Za-z0-9_]*$", parameter_name)) {
-      abort_macro_contract("macro parameter name is malformed")
-    }
+    abort_macro_contract_if(!grepl("^[A-Za-z_][A-Za-z0-9_]*$", parameter_name),
+      "macro parameter name is malformed")
     normalized_name <- tolower(parameter_name)
-    if (normalized_name %in% parameter_names) {
-      abort_macro_contract("macro parameter names must be unique")
-    }
+    abort_macro_contract_if(normalized_name %in% parameter_names,
+      "macro parameter names must be unique")
     parameter_names <- c(parameter_names, normalized_name)
 
     sas_default <- if (is.na(equals)) "" else {
@@ -292,7 +290,7 @@ macro_contract_validation <- function(errors, unresolved) {
 validate_macro_contract <- function(r_code, contract) {
   parameters <- contract$parameters
   unresolved <- parameters$name[parameters$default_status == "unresolved"]
-  if (!is.character(r_code) || length(r_code) != 1L || is.na(r_code)) {
+  if (!is_scalar_character(r_code, TRUE)) {
     return(macro_contract_validation("R code must be one character string", unresolved))
   }
 
@@ -342,7 +340,7 @@ validate_macro_contract <- function(r_code, contract) {
       r_ast_default_key(actual[[i]])
     }
     if (!identical(actual_key, parameters$default_key[i])) {
-      found <- if (is.null(actual_key)) "no supported literal" else actual_key
+      found <- actual_key %||% "no supported literal"
       errors <- c(
         errors,
         paste0(

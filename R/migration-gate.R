@@ -23,15 +23,15 @@ find_attempt_candidate_file <- function(contract, attempt, report_files = NULL) 
 
   # Extract attempt directory paths
   attempt_dir <- if (is.list(attempt)) {
-    attempt$attempt_dir %||% (if (!is.null(attempt$paths)) attempt$paths$bundle_attempts else NULL)
+    attempt$attempt_dir %||% (if (!is.null(attempt$paths)) attempt$paths$bundle_attempts)
   } else if (is.character(attempt) && length(attempt) == 1L) {
     attempt
   } else {
     NULL
   }
 
-  outputs_dir <- if (is.list(attempt)) attempt$outputs_dir else NULL
-  work_dir <- if (is.list(attempt)) attempt$work_dir else NULL
+  outputs_dir <- if (is.list(attempt)) attempt$outputs_dir
+  work_dir <- if (is.list(attempt)) attempt$work_dir
 
   t_key <- if (is.data.frame(contract)) contract$target_key[1L] else contract$target_key %||% ""
   l_name <- if (is.data.frame(contract)) contract$logical_name[1L] else contract$logical_name %||% ""
@@ -47,7 +47,7 @@ find_attempt_candidate_file <- function(contract, attempt, report_files = NULL) 
     exts <- c("rds", "xpt", "sas7bdat")
     # The runner records the final LIBNAME bindings, including rebindings.
     # A same-named WORK or other-library member never satisfies this target.
-    bound_dir <- if (is.list(attempt)) attempt$output_dirs[[libref]] else NULL
+    bound_dir <- if (is.list(attempt)) attempt$output_dirs[[libref]]
     roots <- if (length(bound_dir)) bound_dir else file.path(c(outputs_dir, attempt_dir), libref)
     candidates <- unique(unlist(lapply(roots, function(root)
       file.path(root, paste0(stem, ".", exts))), use.names = FALSE))
@@ -134,18 +134,74 @@ unresolved_output_assessment <- function(contract) {
     candidate_path = NA_character_, reference_path = NA_character_)
 }
 
-assess_dataset_target <- function(contract, attempt, comparison_rules = list(), project = NULL) {
-  unresolved <- unresolved_output_assessment(contract)
-  if (!is.null(unresolved)) return(unresolved)
-  t_id <- if (is.data.frame(contract)) contract$target_id[1L] else contract$target_id %||% ""
-  t_key <- if (is.data.frame(contract)) contract$target_key[1L] else contract$target_key %||% ""
-  l_name <- if (is.data.frame(contract)) contract$logical_name[1L] else contract$logical_name %||% ""
-  required <- if (is.data.frame(contract)) isTRUE(contract$required[1L]) else isTRUE(contract$required)
+# One recorded gate check. Extra facts follow the three fields every check has.
+gate_check <- function(name, passed, details, ...) {
+  list(name = name, passed = passed, details = details, ...)
+}
 
-  assertions <- if (is.data.frame(contract) && is.list(contract$assertions)) {
+# A check this installation cannot carry out: neither passed nor failed.
+unavailable_check <- function(name, details) {
+  list(name = name, status = "unavailable", passed = NA, details = details)
+}
+
+# The fields both target assessments read from a one-row contract or a list.
+assessed_contract <- function(contract) {
+  one <- is.data.frame(contract)
+  field <- function(name) if (one) contract[[name]][1L] else contract[[name]]
+  assertions <- if (one && is.list(contract$assertions)) {
     if (length(contract$assertions) > 0L) contract$assertions[[1L]] else list()
   } else {
     contract$assertions %||% list()
+  }
+  text <- function(name) if (one) field(name) else field(name) %||% ""
+  list(target_id = text("target_id"), target_key = text("target_key"),
+    logical_name = text("logical_name"), required = isTRUE(field("required")),
+    assertions = assertions)
+}
+
+# A dataset file read by its extension; NULL when it is not a readable dataset.
+read_gate_dataset <- function(path) {
+  data <- or_null(switch(
+      tolower(tools::file_ext(path)),
+      rds = readRDS(path),
+      xpt = haven::read_xpt(path),
+      sas7bdat = haven::read_sas(path),
+      NULL
+    ))
+  data <- haven_legacy_attributes(data)
+  if (inherits(data, "data.frame")) data
+}
+
+required_text_check <- function(req_text, text, format) {
+  missing_text <- req_text[!text_present(req_text, text)]
+  if (length(missing_text) == 0L) {
+    return(gate_check("required_text", TRUE, paste("All required text found in", format)))
+  }
+  list(name = "required_text", passed = FALSE, missing_text = missing_text,
+    details = paste0("Missing required text: ", paste(missing_text, collapse = ", ")))
+}
+
+text_present <- function(wanted, text) {
+  vapply(wanted, function(rt) grepl(tolower(rt), tolower(text), fixed = TRUE), logical(1))
+}
+
+gate_checks_passed <- function(checks) {
+  all(vapply(checks, function(chk) {
+    if (is.null(chk$passed) || is.na(chk$passed)) TRUE else isTRUE(chk$passed)
+  }, logical(1)))
+}
+
+assess_dataset_target <- function(contract, attempt, comparison_rules = list(), project = NULL) {
+  unresolved <- unresolved_output_assessment(contract)
+  if (!is.null(unresolved)) return(unresolved)
+  target <- assessed_contract(contract)
+  assertions <- target$assertions
+  dimensions <- NULL
+  assessed <- function(passed, status, has_reference = FALSE, reference_passed = FALSE,
+                       candidate_path = NA_character_, reference_path = NA_character_) {
+    output_assessment(target$target_id, target$target_key, "dataset", target$required,
+      passed, status, has_reference, reference_passed, length(assertions) > 0L,
+      checks, diffs, candidate_path, reference_path, dimensions)
   }
 
   checks <- list()
@@ -157,86 +213,30 @@ assess_dataset_target <- function(contract, attempt, comparison_rules = list(), 
   # Check if candidate data frame was directly passed
   if (is.data.frame(attempt)) {
     cand_data <- attempt
-    checks$candidate_exists <- list(name = "candidate_exists", passed = TRUE, details = "In-memory data frame provided")
-    checks$candidate_readable <- list(name = "candidate_readable", passed = TRUE, details = "In-memory data frame readable")
+    checks$candidate_exists <- gate_check("candidate_exists", TRUE, "In-memory data frame provided")
+    checks$candidate_readable <- gate_check("candidate_readable", TRUE, "In-memory data frame readable")
   } else if (is.list(attempt) && is.data.frame(attempt$candidate_data)) {
     cand_data <- attempt$candidate_data
-    checks$candidate_exists <- list(name = "candidate_exists", passed = TRUE, details = "In-memory candidate_data provided")
-    checks$candidate_readable <- list(name = "candidate_readable", passed = TRUE, details = "In-memory candidate_data readable")
+    checks$candidate_exists <- gate_check("candidate_exists", TRUE, "In-memory candidate_data provided")
+    checks$candidate_readable <- gate_check("candidate_readable", TRUE, "In-memory candidate_data readable")
   } else {
     cand_path <- find_attempt_candidate_file(contract, attempt)
     if (is.na(cand_path) || !file.exists(cand_path)) {
-      checks$candidate_exists <- list(
-        name = "candidate_exists",
-        passed = FALSE,
-        details = "Candidate dataset file not found"
-      )
-      return(output_assessment(
-        target_id = t_id,
-        target_key = t_key,
-        kind = "dataset",
-        required = required,
-        passed = FALSE,
-        status = "missing_candidate",
-        has_reference = FALSE,
-        reference_passed = FALSE,
-        has_assertions = length(assertions) > 0L,
-        checks = checks,
-        differences = diffs,
-        candidate_path = NA_character_,
-        reference_path = NA_character_
-      ))
+      checks$candidate_exists <- gate_check("candidate_exists", FALSE, "Candidate dataset file not found")
+      return(assessed(FALSE, "missing_candidate"))
     }
 
-    checks$candidate_exists <- list(
-      name = "candidate_exists",
-      passed = TRUE,
-      details = "Candidate file exists",
+    checks$candidate_exists <- gate_check("candidate_exists", TRUE, "Candidate file exists",
       path = cand_path, sha256 = unname(cli::hash_file_sha256(cand_path))
     )
 
-    # Read candidate dataset
-    ext <- tolower(tools::file_ext(cand_path))
-    cand_data <- tryCatch(
-      switch(
-        ext,
-        rds = readRDS(cand_path),
-        xpt = haven::read_xpt(cand_path),
-        sas7bdat = haven::read_sas(cand_path),
-        cli::cli_abort("Unsupported candidate format")
-      ),
-      error = function(e) NULL
-    )
-    cand_data <- haven_legacy_attributes(cand_data)
-
-    if (is.null(cand_data) || !inherits(cand_data, "data.frame")) {
-      checks$candidate_readable <- list(
-        name = "candidate_readable",
-        passed = FALSE,
-        details = "Failed to read candidate dataset file"
-      )
-      return(output_assessment(
-        target_id = t_id,
-        target_key = t_key,
-        kind = "dataset",
-        required = required,
-        passed = FALSE,
-        status = "unreadable",
-        has_reference = FALSE,
-        reference_passed = FALSE,
-        has_assertions = length(assertions) > 0L,
-        checks = checks,
-        differences = diffs,
-        candidate_path = cand_path,
-        reference_path = NA_character_
-      ))
+    cand_data <- read_gate_dataset(cand_path)
+    if (is.null(cand_data)) {
+      checks$candidate_readable <- gate_check("candidate_readable", FALSE, "Failed to read candidate dataset file")
+      return(assessed(FALSE, "unreadable", candidate_path = cand_path))
     }
 
-    checks$candidate_readable <- list(
-      name = "candidate_readable",
-      passed = TRUE,
-      details = "Candidate dataset read successfully"
-    )
+    checks$candidate_readable <- gate_check("candidate_readable", TRUE, "Candidate dataset read successfully")
   }
 
   # Target requirements override global defaults; all dataset quality checks
@@ -253,37 +253,15 @@ assess_dataset_target <- function(contract, attempt, comparison_rules = list(), 
   if (has_ref) {
     checks$reference_exists <- reference_file_check(ref_path)
     if (isTRUE(checks$reference_exists$passed)) {
-      checks$reference_identity <- list(name = "reference_identity",
-        passed = is.na(cand_path) || !identical(normalizePath(ref_path), normalizePath(cand_path, mustWork = FALSE)),
-        details = "Reference and candidate must be distinct files",
+      checks$reference_identity <- gate_check("reference_identity", is.na(cand_path) || !identical(normalizePath(ref_path), normalizePath(cand_path, mustWork = FALSE)), "Reference and candidate must be distinct files",
         sha256 = unname(cli::hash_file_sha256(ref_path)),
         size = unname(file.info(ref_path)$size), mtime = as.character(file.info(ref_path)$mtime))
 
-      ref_ext <- tolower(tools::file_ext(ref_path))
-      ref_data <- tryCatch(
-        switch(
-          ref_ext,
-          rds = readRDS(ref_path),
-          xpt = haven::read_xpt(ref_path),
-          sas7bdat = haven::read_sas(ref_path),
-          cli::cli_abort("Unsupported reference format")
-        ),
-        error = function(e) NULL
-      )
-      ref_data <- haven_legacy_attributes(ref_data)
-
-      if (is.null(ref_data) || !inherits(ref_data, "data.frame")) {
-        checks$reference_readable <- list(
-          name = "reference_readable",
-          passed = FALSE,
-          details = "Failed to read reference dataset"
-        )
+      ref_data <- read_gate_dataset(ref_path)
+      if (is.null(ref_data)) {
+        checks$reference_readable <- gate_check("reference_readable", FALSE, "Failed to read reference dataset")
       } else {
-        checks$reference_readable <- list(
-          name = "reference_readable",
-          passed = TRUE,
-          details = "Reference dataset read successfully"
-        )
+        checks$reference_readable <- gate_check("reference_readable", TRUE, "Reference dataset read successfully")
 
         # Tolerance policy: an explicitly configured tolerance is the whole
         # policy (its unspecified half stays 0); with nothing configured the
@@ -300,16 +278,13 @@ assess_dataset_target <- function(contract, attempt, comparison_rules = list(), 
         comp_res <- tryCatch(
           compare_datasets_aligned(ref_data, cand_data, profile = prof, keys = keys,
             context = if (!is.null(project)) build_output_alignment_context(list(
-              logical_dataset = l_name, contributing_unit_ids = unique(project$statements$unit_id)), project) else NULL),
+              logical_dataset = target$logical_name, contributing_unit_ids = unique(project$statements$unit_id)), project)),
           error = identity
         )
 
         if (!inherits(comp_res, "error")) {
           ref_passed <- isTRUE(comp_res$passed)
-          checks$reference_comparison <- list(
-            name = "reference_comparison",
-            passed = ref_passed,
-            details = if (ref_passed) "Comparison passed within tolerance" else
+          checks$reference_comparison <- gate_check("reference_comparison", ref_passed, if (ref_passed) "Comparison passed within tolerance" else
               paste("Differences observed; alignment:", comp_res$structure$alignment_resource_state %||% "complete"),
             summary = comp_res$summary
           )
@@ -318,24 +293,15 @@ assess_dataset_target <- function(contract, attempt, comparison_rules = list(), 
           diffs$structure <- comp_res$structure
           # Full differences and compact digests are local reporting artifacts.
           # Neither serves as evidence for the code-writing agents.
-          diffs$digest <- tryCatch(
-            unclass(diff_digest(comp_res, label = t_key)),
-            error = function(e) NULL
-          )
+          diffs$digest <- or_null(unclass(diff_digest(comp_res, label = target$target_key)))
         } else {
-          checks$reference_comparison <- list(
-            name = "reference_comparison",
-            passed = FALSE,
-            details = paste("Comparison failed:", conditionMessage(comp_res))
-          )
+          checks$reference_comparison <- gate_check("reference_comparison", FALSE, paste("Comparison failed:", conditionMessage(comp_res)))
         }
       }
     }
   }
 
-  all_checks_passed <- all(vapply(checks, function(chk) {
-    if (is.null(chk$passed) || is.na(chk$passed)) TRUE else isTRUE(chk$passed)
-  }, logical(1)))
+  all_checks_passed <- gate_checks_passed(checks)
 
   status <- if (all_checks_passed) {
     "passed"
@@ -347,22 +313,10 @@ assess_dataset_target <- function(contract, attempt, comparison_rules = list(), 
     "failed"
   }
 
-  output_assessment(
-    target_id = t_id,
-    target_key = t_key,
-    kind = "dataset",
-    required = required,
-    passed = all_checks_passed,
-    status = status,
-    has_reference = has_ref && isTRUE(checks$reference_exists$passed),
-    reference_passed = if (has_ref) ref_passed else FALSE,
-    has_assertions = length(assertions) > 0L,
-    checks = checks,
-    differences = diffs,
-    candidate_path = cand_path,
-    reference_path = if (has_ref) ref_path else NA_character_,
-    dimensions = list(rows = nrow(cand_data), columns = ncol(cand_data))
-  )
+  dimensions <- list(rows = nrow(cand_data), columns = ncol(cand_data))
+  assessed(all_checks_passed, status, has_reference = has_ref && isTRUE(checks$reference_exists$passed),
+    reference_passed = if (has_ref) ref_passed else FALSE, candidate_path = cand_path,
+    reference_path = if (has_ref) ref_path else NA_character_)
 }
 
 #' Assess a TLF output target with format-specific structural checks
@@ -380,86 +334,39 @@ assess_dataset_target <- function(contract, attempt, comparison_rules = list(), 
 assess_tlf_target <- function(contract, attempt, comparison_rules = list(), report_files = NULL) {
   unresolved <- unresolved_output_assessment(contract)
   if (!is.null(unresolved)) return(unresolved)
-  t_id <- if (is.data.frame(contract)) contract$target_id[1L] else contract$target_id %||% ""
-  t_key <- if (is.data.frame(contract)) contract$target_key[1L] else contract$target_key %||% ""
-  l_name <- if (is.data.frame(contract)) contract$logical_name[1L] else contract$logical_name %||% ""
-  required <- if (is.data.frame(contract)) isTRUE(contract$required[1L]) else isTRUE(contract$required)
-
-  assertions <- if (is.data.frame(contract) && is.list(contract$assertions)) {
-    if (length(contract$assertions) > 0L) contract$assertions[[1L]] else list()
-  } else {
-    contract$assertions %||% list()
+  target <- assessed_contract(contract)
+  assertions <- target$assertions
+  dimensions <- list(width = NA_integer_, height = NA_integer_)
+  assessed <- function(passed, status, has_reference = FALSE, reference_passed = FALSE,
+                       candidate_path = NA_character_, reference_path = NA_character_) {
+    output_assessment(target$target_id, target$target_key, "tlf", target$required,
+      passed, status, has_reference, reference_passed, length(assertions) > 0L,
+      checks, diffs, candidate_path, reference_path, dimensions)
   }
 
   checks <- list()
   diffs <- list(mismatches = list(), cosmetic = list())
-  dimensions <- list(width = NA_integer_, height = NA_integer_)
 
   cand_path <- find_attempt_candidate_file(contract, attempt, report_files)
   if (is.na(cand_path) || !file.exists(cand_path)) {
-    checks$candidate_exists <- list(
-      name = "candidate_exists",
-      passed = FALSE,
-      details = "No distinct candidate TLF file could be identified for this destination"
-    )
-    return(output_assessment(
-      target_id = t_id,
-      target_key = t_key,
-      kind = "tlf",
-      required = required,
-      passed = FALSE,
-      status = "missing_candidate",
-      has_reference = FALSE,
-      reference_passed = FALSE,
-      has_assertions = length(assertions) > 0L,
-      dimensions = dimensions,
-      checks = checks,
-      differences = diffs,
-      candidate_path = NA_character_,
-      reference_path = NA_character_
-    ))
+    checks$candidate_exists <- gate_check("candidate_exists", FALSE, "No distinct candidate TLF file could be identified for this destination")
+    return(assessed(FALSE, "missing_candidate"))
   }
 
-  checks$candidate_exists <- list(
-    name = "candidate_exists",
-    passed = TRUE,
-    details = "Candidate TLF file exists",
+  checks$candidate_exists <- gate_check("candidate_exists", TRUE, "Candidate TLF file exists",
     path = cand_path
   )
 
   file_size <- file.info(cand_path)$size
   if (is.na(file_size) || file_size == 0L) {
-    checks$file_nonempty <- list(
-      name = "file_nonempty",
-      passed = FALSE,
-      details = "Candidate TLF file is empty (0 bytes)"
-    )
-    return(output_assessment(
-      target_id = t_id,
-      target_key = t_key,
-      kind = "tlf",
-      required = required,
-      passed = FALSE,
-      status = "unreadable",
-      has_reference = FALSE,
-      reference_passed = FALSE,
-      has_assertions = length(assertions) > 0L,
-      dimensions = dimensions,
-      checks = checks,
-      differences = diffs,
-      candidate_path = cand_path,
-      reference_path = NA_character_
-    ))
+    checks$file_nonempty <- gate_check("file_nonempty", FALSE, "Candidate TLF file is empty (0 bytes)")
+    return(assessed(FALSE, "unreadable", candidate_path = cand_path))
   }
 
-  checks$file_nonempty <- list(
-    name = "file_nonempty",
-    passed = TRUE,
-    details = sprintf("File size: %d bytes", file_size)
-  )
+  checks$file_nonempty <- gate_check("file_nonempty", TRUE, sprintf("File size: %d bytes", file_size))
 
   ext <- tolower(tools::file_ext(cand_path))
-  if (!nzchar(ext)) ext <- tolower(tools::file_ext(t_key))
+  if (!nzchar(ext)) ext <- tolower(tools::file_ext(target$target_key))
 
   req_text <- assertions$required_text %||% comparison_rules$required_text %||% character()
   has_unavail <- FALSE
@@ -469,11 +376,7 @@ assess_tlf_target <- function(contract, attempt, comparison_rules = list(), repo
     raw_head <- readBin(cand_path, what = "raw", n = min(file_size, 1024L))
     is_pdf_head <- length(raw_head) >= 5L && identical(raw_head[seq_len(5L)], charToRaw("%PDF-"))
 
-    checks$header_valid <- list(
-      name = "header_valid",
-      passed = is_pdf_head,
-      details = if (is_pdf_head) "Valid %PDF- header" else "Missing %PDF- header"
-    )
+    checks$header_valid <- gate_check("header_valid", is_pdf_head, if (is_pdf_head) "Valid %PDF- header" else "Missing %PDF- header")
 
     tail_n <- min(file_size, 2048L)
     con <- file(cand_path, "rb")
@@ -491,10 +394,7 @@ assess_tlf_target <- function(contract, attempt, comparison_rules = list(), repo
       tail_bytes[[eof_at - 1L]] %in% charToRaw("\n\r") &&
       all(tail_bytes[-seq_len(eof_at + 4L)] %in% charToRaw("\n\r \t"))
 
-    checks$trailer_valid <- list(
-      name = "trailer_valid",
-      passed = is_pdf_tail,
-      details = if (is_pdf_tail) "PDF ends with the %%EOF line" else
+    checks$trailer_valid <- gate_check("trailer_valid", is_pdf_tail, if (is_pdf_tail) "PDF ends with the %%EOF line" else
         "The file does not end with a %%EOF line of its own"
     )
 
@@ -503,12 +403,12 @@ assess_tlf_target <- function(contract, attempt, comparison_rules = list(), repo
       extracted_text <- NULL
       if (!force_unavail) {
         if (requireNamespace("pdftools", quietly = TRUE)) {
-          extracted_text <- tryCatch(pdftools::pdf_text(cand_path), error = function(e) NULL)
+          extracted_text <- or_null(pdftools::pdf_text(cand_path))
         }
         if (is.null(extracted_text)) {
           raw_full <- readBin(cand_path, what = "raw", n = min(file_size, 512L * 1024L))
           full_str <- tryCatch(rawToChar(raw_full), error = function(e) "")
-          if (nzchar(full_str) && all(vapply(req_text, function(rt) grepl(tolower(rt), tolower(full_str), fixed = TRUE), logical(1)))) {
+          if (nzchar(full_str) && all(text_present(req_text, full_str))) {
             extracted_text <- full_str
           }
         }
@@ -516,29 +416,10 @@ assess_tlf_target <- function(contract, attempt, comparison_rules = list(), repo
 
       if (is.null(extracted_text)) {
         has_unavail <- TRUE
-        checks$text_extraction <- list(
-          name = "text_extraction",
-          status = "unavailable",
-          passed = NA,
-          details = "PDF text extractor unavailable"
+        checks$text_extraction <- unavailable_check("text_extraction", "PDF text extractor unavailable"
         )
       } else {
-        combined_text <- paste(extracted_text, collapse = "\n")
-        missing_text <- req_text[!vapply(req_text, function(rt) grepl(tolower(rt), tolower(combined_text), fixed = TRUE), logical(1))]
-        if (length(missing_text) > 0L) {
-          checks$required_text <- list(
-            name = "required_text",
-            passed = FALSE,
-            missing_text = missing_text,
-            details = paste0("Missing required text: ", paste(missing_text, collapse = ", "))
-          )
-        } else {
-          checks$required_text <- list(
-            name = "required_text",
-            passed = TRUE,
-            details = "All required text found in PDF"
-          )
-        }
+        checks$required_text <- required_text_check(req_text, paste(extracted_text, collapse = "\n"), "PDF")
       }
     }
 
@@ -553,30 +434,12 @@ assess_tlf_target <- function(contract, attempt, comparison_rules = list(), repo
     close_b <- sum(chars == "}")
     envelope_ok <- starts_rtf && (open_b > 0L) && (open_b == close_b)
 
-    checks$envelope_valid <- list(
-      name = "envelope_valid",
-      passed = envelope_ok,
-      details = if (envelope_ok) "Valid RTF envelope" else "Invalid RTF envelope or unbalanced braces"
-    )
+    checks$envelope_valid <- gate_check("envelope_valid", envelope_ok, if (envelope_ok) "Valid RTF envelope" else "Invalid RTF envelope or unbalanced braces")
 
     if (envelope_ok && length(req_text) > 0L) {
       plain_txt <- gsub("\\\\[a-zA-Z0-9]+ ?", " ", rtf_content)
       plain_txt <- gsub("[{}]", "", plain_txt)
-      missing_text <- req_text[!vapply(req_text, function(rt) grepl(tolower(rt), tolower(plain_txt), fixed = TRUE), logical(1))]
-      if (length(missing_text) > 0L) {
-        checks$required_text <- list(
-          name = "required_text",
-          passed = FALSE,
-          missing_text = missing_text,
-          details = paste0("Missing required text: ", paste(missing_text, collapse = ", "))
-        )
-      } else {
-        checks$required_text <- list(
-          name = "required_text",
-          passed = TRUE,
-          details = "All required text found in RTF"
-        )
-      }
+      checks$required_text <- required_text_check(req_text, plain_txt, "RTF")
     }
 
   # 3. HTML format checks
@@ -585,30 +448,12 @@ assess_tlf_target <- function(contract, attempt, comparison_rules = list(), repo
     html_content <- paste(html_lines, collapse = "\n")
     has_html_tags <- grepl("<html|<!doctype html|<table|<body|<head", html_content, ignore.case = TRUE)
 
-    checks$structure_valid <- list(
-      name = "structure_valid",
-      passed = has_html_tags,
-      details = if (has_html_tags) "Valid HTML document structure" else "Invalid HTML document structure"
-    )
+    checks$structure_valid <- gate_check("structure_valid", has_html_tags, if (has_html_tags) "Valid HTML document structure" else "Invalid HTML document structure")
 
     if (length(req_text) > 0L) {
       plain_txt <- gsub("<[^>]+>", " ", html_content)
       plain_txt <- gsub("&nbsp;", " ", plain_txt)
-      missing_text <- req_text[!vapply(req_text, function(rt) grepl(tolower(rt), tolower(plain_txt), fixed = TRUE), logical(1))]
-      if (length(missing_text) > 0L) {
-        checks$required_text <- list(
-          name = "required_text",
-          passed = FALSE,
-          missing_text = missing_text,
-          details = paste0("Missing required text: ", paste(missing_text, collapse = ", "))
-        )
-      } else {
-        checks$required_text <- list(
-          name = "required_text",
-          passed = TRUE,
-          details = "All required text found in HTML"
-        )
-      }
+      checks$required_text <- required_text_check(req_text, plain_txt, "HTML")
     }
 
   # 4. PNG and JPEG image checks
@@ -617,11 +462,7 @@ assess_tlf_target <- function(contract, attempt, comparison_rules = list(), repo
     if (ext == "png") {
       png_sig <- as.raw(c(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
       is_sig_ok <- length(raw_img) >= 8L && identical(raw_img[1:8], png_sig)
-      checks$signature_valid <- list(
-        name = "signature_valid",
-        passed = is_sig_ok,
-        details = if (is_sig_ok) "Valid PNG signature" else "Invalid PNG signature"
-      )
+      checks$signature_valid <- gate_check("signature_valid", is_sig_ok, if (is_sig_ok) "Valid PNG signature" else "Invalid PNG signature")
 
       if (is_sig_ok && length(raw_img) >= 24L) {
         w <- readBin(raw_img[17:20], what = "integer", size = 4, endian = "big")
@@ -629,39 +470,23 @@ assess_tlf_target <- function(contract, attempt, comparison_rules = list(), repo
         dimensions$width <- w
         dimensions$height <- h
         dim_ok <- !is.na(w) && !is.na(h) && w > 0 && h > 0
-        checks$dimensions_valid <- list(
-          name = "dimensions_valid",
-          passed = dim_ok,
-          details = sprintf("Dimensions: %dx%d", w, h)
-        )
+        checks$dimensions_valid <- gate_check("dimensions_valid", dim_ok, sprintf("Dimensions: %dx%d", w, h))
       }
     } else {
       is_jpg_sig <- length(raw_img) >= 3L && identical(raw_img[1:3], as.raw(c(0xFF, 0xD8, 0xFF)))
-      checks$signature_valid <- list(
-        name = "signature_valid",
-        passed = is_jpg_sig,
-        details = if (is_jpg_sig) "Valid JPEG signature" else "Invalid JPEG signature"
-      )
+      checks$signature_valid <- gate_check("signature_valid", is_jpg_sig, if (is_jpg_sig) "Valid JPEG signature" else "Invalid JPEG signature")
     }
     # Text drawn in an image is pixels, so a text requirement cannot be
     # evaluated here. Say so instead of passing the image without looking.
     if (length(req_text) > 0L) {
       has_unavail <- TRUE
-      checks$text_extraction <- list(
-        name = "text_extraction",
-        status = "unavailable",
-        passed = NA,
-        details = paste0("Required text was not checked: text cannot be read from a .", ext,
+      checks$text_extraction <- unavailable_check("text_extraction", paste0("Required text was not checked: text cannot be read from a .", ext,
           " image. Review this output for: ", paste(req_text, collapse = ", "))
       )
     }
   } else {
     has_unavail <- TRUE
-    checks$format_validation <- list(
-      name = "format_validation",
-      status = "unavailable",
-      passed = NA,
-      details = paste0("No built-in format validator for ",
+    checks$format_validation <- unavailable_check("format_validation", paste0("No built-in format validator for ",
         if (nzchar(ext)) paste0(".", ext) else "extensionless report output",
         "; file existence does not verify format, content, or layout. Review this output.")
     )
@@ -679,17 +504,11 @@ assess_tlf_target <- function(contract, attempt, comparison_rules = list(), repo
     # No TLF content comparator exists yet, so a reference that merely exists
     # is recorded honestly as not compared; it must never count as validation
     # evidence. passed = NA keeps the target flowing without claiming a pass.
-    checks$reference_comparison <- list(
-      name = "reference_comparison",
-      passed = NA,
-      details = "Reference file present; TLF content comparison not implemented, not counted as validation evidence"
-    )
+    checks$reference_comparison <- gate_check("reference_comparison", NA, "Reference file present; TLF content comparison not implemented, not counted as validation evidence")
     diffs$cosmetic <- list("cosmetic_styling_allowance")
   }
 
-  all_checks_passed <- all(vapply(checks, function(chk) {
-    if (is.null(chk$passed) || is.na(chk$passed)) TRUE else isTRUE(chk$passed)
-  }, logical(1)))
+  all_checks_passed <- gate_checks_passed(checks)
 
   status <- if (all_checks_passed) {
     if (has_unavail) "needs_review" else "passed"
@@ -701,22 +520,9 @@ assess_tlf_target <- function(contract, attempt, comparison_rules = list(), repo
     "failed"
   }
 
-  output_assessment(
-    target_id = t_id,
-    target_key = t_key,
-    kind = "tlf",
-    required = required,
-    passed = all_checks_passed && !has_unavail,
-    status = status,
-    has_reference = has_ref && isTRUE(checks$reference_exists$passed),
-    reference_passed = ref_passed,
-    has_assertions = length(assertions) > 0L,
-    dimensions = dimensions,
-    checks = checks,
-    differences = diffs,
-    candidate_path = cand_path,
-    reference_path = if (has_ref) ref_path else NA_character_
-  )
+  assessed(all_checks_passed && !has_unavail, status, has_reference = has_ref && isTRUE(checks$reference_exists$passed),
+    reference_passed = ref_passed, candidate_path = cand_path,
+    reference_path = if (has_ref) ref_path else NA_character_)
 }
 
 #' Assess all required migration targets and attach contributing lineage evidence
@@ -773,8 +579,6 @@ assess_final_outputs <- function(
 
   assessed_targets <- list()
   all_req_passed <- TRUE
-  any_target_missing <- FALSE
-  any_target_failed <- FALSE
   has_reference_evaluated <- FALSE
   has_assertions_evaluated <- FALSE
 
@@ -816,17 +620,13 @@ assess_final_outputs <- function(
         }
       }
       if (identical(kind, "dataset") && !is.na(c_row$logical_name)) {
-        res$date_columns <- tryCatch(date_columns_record(declared_dates[[tolower(c_row$logical_name)]],
-          res$candidate_path, res$reference_path), error = function(e) NULL)
+        res$date_columns <- or_null(date_columns_record(declared_dates[[tolower(c_row$logical_name)]],
+          res$candidate_path, res$reference_path))
       }
       assessed_targets[[c_row$target_key]] <- res
 
       if (isTRUE(c_row$required)) {
-        if (!isTRUE(res$passed)) {
-          all_req_passed <- FALSE
-          if (identical(res$status, "missing_candidate")) any_target_missing <- TRUE
-          else if (!res$status %in% c("not_executed", "unassessed_file")) any_target_failed <- TRUE
-        }
+        if (!isTRUE(res$passed)) all_req_passed <- FALSE
         if (isTRUE(res$has_reference) && isTRUE(res$reference_passed)) {
           has_reference_evaluated <- TRUE
         }
@@ -980,7 +780,7 @@ assess_final_outputs <- function(
 #' @return Canonical status string from `BUNDLE_STATUSES`.
 #' @noRd
 derive_bundle_status <- function(assessment) {
-  if (is.null(assessment) || !is.list(assessment)) {
+  if (!is.list(assessment)) {
     return("blocked")
   }
 

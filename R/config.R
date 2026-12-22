@@ -122,13 +122,11 @@ LIBRARY_READ_ENGINES <- c("sas7bdat", "xpt", "rds")
 #' @return A named list of normalized entries, `list()` when there are none.
 #' @noRd
 normalize_library_entries <- function(raw, base) {
-  if (is.null(raw) || !length(raw)) return(list())
+  if (!length(raw)) return(list())
   librefs <- names(raw)
-  if (!is.list(raw) || is.null(librefs) || anyNA(librefs) ||
-      !all(nzchar(librefs))) {
-    cli::cli_abort("{.field libraries} must be a mapping of libref to library",
-                   class = "sas2r_config_error")
-  }
+  abort_if(!is.list(raw) || is.null(librefs) || anyNA(librefs) ||
+      !all(nzchar(librefs)),
+    "{.field libraries} must be a mapping of libref to library", "sas2r_config_error")
   out <- lapply(librefs, function(libref) {
     value <- raw[[libref]]
     entry <- if (is.character(value) && length(value) == 1L) {
@@ -136,44 +134,33 @@ normalize_library_entries <- function(raw, base) {
     } else {
       value
     }
-    if (!is.list(entry) || !is_scalar_character(entry$path)) {
-      cli::cli_abort("library {.val {libref}} needs one path",
-                     class = "sas2r_config_error")
-    }
+    abort_if(!is.list(entry) || !is_scalar_character(entry$path),
+      "library {.val {libref}} needs one path", "sas2r_config_error")
     path <- if (is_anchored_path(entry$path)) entry$path else
       file.path(base, entry$path)
     write <- tolower(entry$write %||% "rds")
-    if (!is_scalar_character(write) || !(write %in% LIBRARY_WRITE_FORMATS)) {
-      cli::cli_abort(
-        c("library {.val {libref}} names a {.field write} format sas2r cannot write.",
+    abort_if(!is_scalar_character(write) || !(write %in% LIBRARY_WRITE_FORMATS),
+      c("library {.val {libref}} names a {.field write} format sas2r cannot write.",
           "x" = "Got {.val {entry$write}}.",
           "i" = "Supported: {.val {LIBRARY_WRITE_FORMATS}}."),
-        class = "sas2r_config_error"
-      )
-    }
+      "sas2r_config_error")
     engine <- tolower(entry$engine %||% "sas7bdat")
-    if (!is_scalar_character(engine) || !(engine %in% LIBRARY_READ_ENGINES)) {
-      cli::cli_abort(
-        c("library {.val {libref}} names an {.field engine} sas2r cannot read.",
+    abort_if(!is_scalar_character(engine) || !(engine %in% LIBRARY_READ_ENGINES),
+      c("library {.val {libref}} names an {.field engine} sas2r cannot read.",
           "x" = "Got {.val {entry$engine}}.",
           "i" = "Supported: {.val {LIBRARY_READ_ENGINES}}."),
-        class = "sas2r_config_error"
-      )
-    }
-    list(path = normalizePath(path, winslash = "/", mustWork = FALSE),
+      "sas2r_config_error")
+    list(path = slash_path(path),
          engine = engine,
          write = write)
   })
   names(out) <- tolower(librefs)
   duplicated_librefs <- unique(names(out)[duplicated(names(out))])
-  if (length(duplicated_librefs)) {
-    cli::cli_abort(
-      c("Configured {.field libraries} names the same libref more than once.",
+  abort_if(length(duplicated_librefs),
+    c("Configured {.field libraries} names the same libref more than once.",
         "x" = "Repeated: {.val {duplicated_librefs}}.",
         "i" = "SAS librefs are case-insensitive; list each libref once."),
-      class = "sas2r_config_error"
-    )
-  }
+    "sas2r_config_error")
   out
 }
 
@@ -204,30 +191,20 @@ normalize_library_entries <- function(raw, base) {
 #' @noRd
 normalize_library_config <- function(raw, config_file) {
   if (is.null(raw)) return(list())
-  if (length(config_file) != 1L || is.na(config_file)) {
-    cli::cli_abort(
-      c("{.field libraries} needs the configuration file its paths are relative to.",
+  abort_if(length(config_file) != 1L || is.na(config_file),
+    c("{.field libraries} needs the configuration file its paths are relative to.",
         "i" = "Pass entries with an explicit base to {.fn normalize_library_entries}."),
-      class = "sas2r_config_error"
-    )
-  }
+    "sas2r_config_error")
   normalize_library_entries(raw, include_normalize_path(dirname(config_file)))
 }
 
 normalize_budget_config <- function(config) {
   if (is.null(config)) return(list())
-  if (!is.list(config)) {
-    cli::cli_abort("budget configuration must be a mapping",
-                   class = "sas2r_budget_config_error")
-  }
+  abort_if(!is.list(config), "budget configuration must be a mapping", "sas2r_budget_config_error")
   allowed <- c("mode", "pricing_source", "rates", usage_limit_names())
   unknown <- setdiff(names(config), allowed)
-  if (length(unknown)) {
-    cli::cli_abort(
-      "unknown budget configuration field{?s}: {.field {unknown}}",
-      class = "sas2r_budget_config_error"
-    )
-  }
+  abort_if(length(unknown),
+    "unknown budget configuration field{?s}: {.field {unknown}}", "sas2r_budget_config_error")
   validated <- do.call(new_usage_budget, config)
   out <- config
   if (!is.null(out$mode)) out$mode <- validated$mode
@@ -238,19 +215,14 @@ normalize_budget_config <- function(config) {
 }
 
 assert_exact_names <- function(x, allowed, context = "config", class = "sas2r_config_error") {
-  if (!is.list(x) || (length(x) && (is.null(names(x)) || anyNA(names(x)) ||
-      any(!nzchar(names(x))) || anyDuplicated(names(x))))) {
-    cli::cli_abort("{.field {context}} must be a named mapping with distinct fields",
-                   class = class)
-  }
+  abort_if(!is.list(x) || (length(x) && (is.null(names(x)) || anyNA(names(x)) ||
+      any(!nzchar(names(x))) || anyDuplicated(names(x)))),
+    "{.field {context}} must be a named mapping with distinct fields", class)
   unknown <- setdiff(names(x), allowed)
-  if (length(unknown)) {
-    cli::cli_abort(
-      c("Unknown or unsupported field in {.field {context}}: {.val {unknown}}",
+  abort_if(length(unknown),
+    c("Unknown or unsupported field in {.field {context}}: {.val {unknown}}",
         "i" = "Allowed: {.val {allowed}}."),
-      class = class
-    )
-  }
+    class)
 }
 
 normalize_outputs_config <- function(raw_outputs, config_file = NA_character_) {
@@ -265,11 +237,9 @@ normalize_outputs_config <- function(raw_outputs, config_file = NA_character_) {
 
 normalize_max_parallel_translations <- function(value = NULL) {
   if (is.null(value)) return(1L)
-  if (!is.numeric(value) || length(value) != 1L || is.na(value) ||
-      !is.finite(value) || value < 1 || value != floor(value) || value > .Machine$integer.max) {
-    cli::cli_abort("migration.max_parallel_translations must be a positive whole number",
-                   class = "sas2r_config_error")
-  }
+  abort_if(!is.numeric(value) || length(value) != 1L || is.na(value) ||
+      !is.finite(value) || value < 1 || value != floor(value) || value > .Machine$integer.max,
+    "migration.max_parallel_translations must be a positive whole number", "sas2r_config_error")
   as.integer(value)
 }
 
@@ -290,32 +260,31 @@ validate_parallel_retry_settings <- function(max_parallel_translations, max_trie
 
 normalize_migration_config <- function(config) {
   config <- config %||% list()
-  if (!is.list(config)) cli::cli_abort("migration must be a mapping", class = "sas2r_config_error")
+  abort_if(!is.list(config), "migration must be a mapping", "sas2r_config_error")
   timeout <- function(name, default) {
     value <- config[[name]] %||% default
-    if (!is.numeric(value) || length(value) != 1L || !is.finite(value) || value <= 0)
-      cli::cli_abort("{name} must be a finite positive number of seconds", class = "sas2r_config_error")
+    abort_if(!is.numeric(value) || length(value) != 1L || !is.finite(value) || value <= 0,
+      "{name} must be a finite positive number of seconds", "sas2r_config_error")
     value
   }
   order <- config[["execution_order"]]
   if (!is.null(order)) {
     if (is.list(order) && is.null(names(order)) &&
         all(vapply(order, is_scalar_character, logical(1)))) order <- unlist(order, use.names = FALSE)
-    if (!is.character(order) || !length(order) || anyNA(order) || any(!nzchar(trimws(order))))
-      cli::cli_abort("migration.execution_order must be a non-empty list of program paths",
-                     class = "sas2r_config_error")
+    abort_if(!is.character(order) || !length(order) || anyNA(order) || any(!nzchar(trimws(order))),
+      "migration.execution_order must be a non-empty list of program paths", "sas2r_config_error")
   }
   out <- list(max_parallel_translations = normalize_max_parallel_translations(config[["max_parallel_translations"]]),
        smoke_timeout = timeout("smoke_timeout", 60), bundle_timeout = timeout("bundle_timeout", 120))
   diagnosis <- config[["report_diagnosis"]] %||% "auto"
   # YAML 1.1 decodes an unquoted off as FALSE; normalize to the one policy name.
   if (identical(diagnosis, FALSE)) diagnosis <- "off"
-  if (!is_scalar_character(diagnosis) || !diagnosis %in% c("auto", "off"))
-    cli::cli_abort("migration.report_diagnosis must be auto or off", class = "sas2r_config_error")
+  abort_if(!is_scalar_character(diagnosis) || !diagnosis %in% c("auto", "off"),
+    "migration.report_diagnosis must be auto or off", "sas2r_config_error")
   out$report_diagnosis <- diagnosis
   bug_reports <- config[["bug_reports"]] %||% FALSE
-  if (!is.logical(bug_reports) || length(bug_reports) != 1L || is.na(bug_reports))
-    cli::cli_abort("migration.bug_reports must be true or false", class = "sas2r_config_error")
+  abort_if(!is.logical(bug_reports) || length(bug_reports) != 1L || is.na(bug_reports),
+    "migration.bug_reports must be true or false", "sas2r_config_error")
   out$bug_reports <- bug_reports
   if (!is.null(order)) out$execution_order <- unname(order)
   out
@@ -411,16 +380,14 @@ find_config <- function(start = ".") {
 #' cfg <- sas_config(start = system.file("examples", "migration-demo", package = "sas2r"))
 #' @export
 sas_config <- function(path = NULL, start = ".") {
-  src <- if (!is.null(path)) path else find_config(start)
+  src <- path %||% find_config(start)
   raw <- list()
   if (!is.na(src)) {
     lines <- readLines(src, warn = FALSE, encoding = "UTF-8")
     content <- lines[!grepl("^\\s*(#.*)?$|^%", lines)]
     starts <- which(grepl("^---($|[[:space:]])", content))
-    if (length(starts) > 1L || (length(starts) && starts[1L] != 1L)) {
-      cli::cli_abort("Configuration must contain one YAML document: {.file {src}}",
-        class = "sas2r_config_error")
-    }
+    abort_if(length(starts) > 1L || (length(starts) && starts[1L] != 1L),
+      "Configuration must contain one YAML document: {.file {src}}", "sas2r_config_error")
     raw <- yaml::yaml.load(paste(lines, collapse = "\n"), handlers = list(
       "bool#yes" = function(value) if (tolower(value) == "true") TRUE else value,
       "bool#no" = function(value) if (tolower(value) == "false") FALSE else value

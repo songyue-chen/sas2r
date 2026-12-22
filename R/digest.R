@@ -78,7 +78,7 @@ diff_digest <- function(x, label = "dataset") {
         tibble::tibble(var = character(), kind = character())
       else x$structure$unsupported_kinds),
     vars = exported_vars,
-    key_names = I(if (is.null(x$keys)) character() else x$keys),
+    key_names = I(x$keys %||% character()),
     pattern_hints = if (length(hints)) do.call(rbind, hints) else
       tibble::tibble(var = character(), hint = character())
   ), class = "sas2r_diff_digest")
@@ -101,5 +101,4 @@ as_digest_json <- function(digest) {
   stopifnot(inherits(digest, "sas2r_diff_digest"))
   jsonlite::toJSON(unclass(digest), auto_unbox = TRUE, na = "null", digits = 8)
 }
-
 

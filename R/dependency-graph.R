@@ -15,10 +15,8 @@
 #' }
 #' @noRd
 build_dependency_graph <- function(project, output_contracts = NULL, producers = dataset_producers(project)) {
-  if (!inherits(project, "sas2r_project")) {
-    cli::cli_abort("{.arg project} must be a sas2r_project object.",
-                   class = "sas2r_invalid_argument")
-  }
+  abort_if(!inherits(project, "sas2r_project"),
+    "{.arg project} must be a sas2r_project object.", "sas2r_invalid_argument")
 
   units <- project$units
   stmts <- project$statements
@@ -26,7 +24,6 @@ build_dependency_graph <- function(project, output_contracts = NULL, producers =
   lineage <- project$lineage %||% facts$lineage %||% tibble::tibble()
   macros <- project$macros %||% facts$macros %||% list()
   defs <- macros$defs %||% tibble::tibble()
-  calls <- macros$calls %||% tibble::tibble()
   resolution <- macros$resolution %||% tibble::tibble()
   inc_occ <- if (!is.null(project$include_graph)) {
     project$include_graph$occurrences %||% tibble::tibble()
@@ -36,10 +33,13 @@ build_dependency_graph <- function(project, output_contracts = NULL, producers =
     tibble::tibble()
   }
   fmt_facts <- facts$formats %||% list(defs = tibble::tibble(), uses = tibble::tibble())
-  fn_facts <- facts$functions %||% list(defs = tibble::tibble(), uses = tibble::tibble())
 
   node_list <- list()
   edge_list <- list()
+  add_edge <- function(from, to, type, resolution, source_file, line, detail) {
+    edge_list[[length(edge_list) + 1L]] <<- list(from = from, to = to, type = type,
+      resolution = resolution, source_file = source_file, line = line, detail = detail)
+  }
 
   # Helper: unit text content hash
   unit_hash <- function(uid) {
@@ -53,10 +53,9 @@ build_dependency_graph <- function(project, output_contracts = NULL, producers =
   macro_units <- called_macro_units(project)
   collisions <- intersect(macro_units$component_id,
                           component_ids[units$origin != "macro_search_path"])
-  if (length(collisions)) {
-    cli::cli_abort("Source program names collide with called macro component IDs: {.val {collisions}}. Rename the source programs.",
-                   class = "sas2r_component_id_collision")
-  }
+  abort_if(length(collisions),
+    "Source program names collide with called macro component IDs: {.val {collisions}}. Rename the source programs.",
+    "sas2r_component_id_collision")
   for (i in seq_len(nrow(macro_units))) {
     component_ids[units$unit_id == macro_units$unit_id[i]] <- macro_units$component_id[i]
   }
@@ -190,15 +189,8 @@ build_dependency_graph <- function(project, output_contracts = NULL, producers =
       for (pf in prog_files) {
         first_n_id <- file_first_unit_map[[pf]]
         if (!is.null(first_n_id)) {
-          edge_list[[length(edge_list) + 1L]] <- list(
-            from = s_id,
-            to = first_n_id,
-            type = "setup_before",
-            resolution = "resolved",
-            source_file = s_node$source_file,
-            line = s_node$line,
-            detail = "setup_before"
-          )
+          add_edge(s_id, first_n_id, "setup_before", "resolved",
+            s_node$source_file, s_node$line, "setup_before")
         }
       }
     }
@@ -220,38 +212,14 @@ build_dependency_graph <- function(project, output_contracts = NULL, producers =
       if (identical(st, "resolved") && !is.na(tgt_file) && nzchar(tgt_file)) {
         provider_id <- file_first_unit_map[[tgt_file]] %||% find_unit_node_at(tgt_file, 1L)
         if (!is.null(provider_id)) {
-          edge_list[[length(edge_list) + 1L]] <- list(
-            from = provider_id,
-            to = consumer_id,
-            type = "includes",
-            resolution = "resolved",
-            source_file = p_file,
-            line = l_val,
-            detail = tgt_expr
-          )
+          add_edge(provider_id, consumer_id, "includes", "resolved", p_file, l_val, tgt_expr)
         }
       } else if (identical(st, "dynamic")) {
         unres_id <- get_unresolved_node(tgt_expr, p_file, l_val, "dynamic_include")
-        edge_list[[length(edge_list) + 1L]] <- list(
-          from = unres_id,
-          to = consumer_id,
-          type = "includes",
-          resolution = "dynamic",
-          source_file = p_file,
-          line = l_val,
-          detail = tgt_expr
-        )
+        add_edge(unres_id, consumer_id, "includes", "dynamic", p_file, l_val, tgt_expr)
       } else {
         unres_id <- get_unresolved_node(tgt_expr, p_file, l_val, "unresolved_include")
-        edge_list[[length(edge_list) + 1L]] <- list(
-          from = unres_id,
-          to = consumer_id,
-          type = "includes",
-          resolution = "unresolved",
-          source_file = p_file,
-          line = l_val,
-          detail = tgt_expr
-        )
+        add_edge(unres_id, consumer_id, "includes", "unresolved", p_file, l_val, tgt_expr)
       }
     }
   }
@@ -275,55 +243,23 @@ build_dependency_graph <- function(project, output_contracts = NULL, producers =
           provider_id <- unit_node_map[[as.character(def_row$unit_id)]] %||%
             find_unit_node_at(def_row$file, def_row$line_start)
           if (!is.null(provider_id)) {
-            edge_list[[length(edge_list) + 1L]] <- list(
-              from = provider_id,
-              to = consumer_id,
-              type = "calls_macro",
-              resolution = "resolved",
-              source_file = src_file,
-              line = l_val,
-              detail = m_name
-            )
+            add_edge(provider_id, consumer_id, "calls_macro", "resolved", src_file, l_val, m_name)
           }
         }
       } else if (identical(m_st, "resolved_path") || identical(m_st, "resolved_content")) {
         definition <- defs[include_scan_key(defs$file) == include_scan_key(def_src) & defs$name == m_name, , drop = FALSE]
-        provider_id <- if (nrow(definition)) unit_node_map[[as.character(definition$unit_id[1L])]] else NULL
+        provider_id <- if (nrow(definition)) unit_node_map[[as.character(definition$unit_id[1L])]]
         if (is.null(provider_id)) {
           # External macro definition file
           provider_id <- get_external_node(paste0("macro:", m_name))
         }
-        edge_list[[length(edge_list) + 1L]] <- list(
-          from = provider_id,
-          to = consumer_id,
-          type = "calls_macro",
-          resolution = "resolved",
-          source_file = src_file,
-          line = l_val,
-          detail = m_name
-        )
+        add_edge(provider_id, consumer_id, "calls_macro", "resolved", src_file, l_val, m_name)
       } else if (identical(m_st, "dynamic")) {
         unres_id <- get_unresolved_node(m_name, src_file, l_val, "dynamic_macro")
-        edge_list[[length(edge_list) + 1L]] <- list(
-          from = unres_id,
-          to = consumer_id,
-          type = "calls_macro",
-          resolution = "dynamic",
-          source_file = src_file,
-          line = l_val,
-          detail = m_name
-        )
+        add_edge(unres_id, consumer_id, "calls_macro", "dynamic", src_file, l_val, m_name)
       } else {
         unres_id <- get_unresolved_node(m_name, src_file, l_val, "unresolved_macro")
-        edge_list[[length(edge_list) + 1L]] <- list(
-          from = unres_id,
-          to = consumer_id,
-          type = "calls_macro",
-          resolution = "unresolved",
-          source_file = src_file,
-          line = l_val,
-          detail = m_name
-        )
+        add_edge(unres_id, consumer_id, "calls_macro", "unresolved", src_file, l_val, m_name)
       }
     }
   }
@@ -347,17 +283,13 @@ build_dependency_graph <- function(project, output_contracts = NULL, producers =
         file_first_unit_map[[event$writer_root]] else node_ids[writer]
       if (is.na(provider_id)) next
       used_writers <- c(used_writers, writer)
-      edge_list[[length(edge_list) + 1L]] <- list(
-        from = provider_id, to = consumer_id, type = "writes_dataset",
-        resolution = "resolved", source_file = lineage$file[writer],
-        line = lineage$line[writer], detail = ds)
+      add_edge(provider_id, consumer_id, "writes_dataset", "resolved",
+        lineage$file[writer], lineage$line[writer], ds)
     } else {
       provider_id <- get_external_node(ds, producers$identity[row])
     }
-    edge_list[[length(edge_list) + 1L]] <- list(
-      from = provider_id, to = consumer_id, type = "reads_dataset",
-      resolution = if (is.na(writer)) "external" else "resolved",
-      source_file = lineage$file[row], line = lineage$line[row], detail = ds)
+    add_edge(provider_id, consumer_id, "reads_dataset", if (is.na(writer)) "external" else "resolved",
+      lineage$file[row], lineage$line[row], ds)
     read_facts[[length(read_facts) + 1L]] <- list(
       component_id = component_ids[match(consumer_id, unlist(unit_node_map, use.names = FALSE))],
       dataset = ds, source_file = lineage$file[row], line = lineage$line[row],
@@ -367,27 +299,21 @@ build_dependency_graph <- function(project, output_contracts = NULL, producers =
             if (any(lineage$unit_id == lineage$unit_id[row] & lineage$dataset == ds &
                     lineage$role == "creates" & lineage$proc %in% "append")) "created_if_missing" else "no_producer"
           } else "external",
-      writer = if (!is.na(writer)) component_ids[match(provider_id, unlist(unit_node_map, use.names = FALSE))] else NULL,
+      writer = if (!is.na(writer)) component_ids[match(provider_id, unlist(unit_node_map, use.names = FALSE))],
       possible_preceding_programs = unique(component_ids[match(event$possible_writers %||% character(), units$file)]))
   }
 
   ordered_files <- producers$execution_files
   if (length(ordered_files) > 1L) for (i in seq_len(length(ordered_files) - 1L)) {
-    edge_list[[length(edge_list) + 1L]] <- list(
-      from = file_first_unit_map[[ordered_files[i]]],
-      to = file_first_unit_map[[ordered_files[i + 1L]]],
-      type = "execution_before", resolution = "resolved",
-      source_file = ordered_files[i], line = NA_integer_,
-      detail = "migration.execution_order")
+    add_edge(file_first_unit_map[[ordered_files[i]]], file_first_unit_map[[ordered_files[i + 1L]]],
+      "execution_before", "resolved", ordered_files[i], NA_integer_, "migration.execution_order")
   }
   for (row in setdiff(which(lineage$role == "creates"), used_writers)) {
     provider_id <- node_ids[row]
     if (is.na(provider_id)) next
     ds <- lineage$dataset[row]
-    edge_list[[length(edge_list) + 1L]] <- list(
-      from = provider_id, to = get_output_node(ds, lineage$file[row], lineage$line[row]),
-      type = "writes_dataset", resolution = "resolved", source_file = lineage$file[row],
-      line = lineage$line[row], detail = ds)
+    add_edge(provider_id, get_output_node(ds, lineage$file[row], lineage$line[row]),
+      "writes_dataset", "resolved", lineage$file[row], lineage$line[row], ds)
   }
 
   # 6. Add edges: uses_format
@@ -409,87 +335,20 @@ build_dependency_graph <- function(project, output_contracts = NULL, producers =
         provider_id <- unit_node_map[[as.character(match_defs$unit_id[1])]] %||%
           find_unit_node_at(match_defs$file[1], match_defs$line[1])
         if (!is.null(provider_id)) {
-          edge_list[[length(edge_list) + 1L]] <- list(
-            from = provider_id,
-            to = consumer_id,
-            type = "uses_format",
-            resolution = "resolved",
-            source_file = f_file,
-            line = f_line,
-            detail = f_name
-          )
+          add_edge(provider_id, consumer_id, "uses_format", "resolved", f_file, f_line, f_name)
         }
       } else if (grepl("&", f_name)) {
         unres_id <- get_unresolved_node(f_name, f_file, f_line, "dynamic_format")
-        edge_list[[length(edge_list) + 1L]] <- list(
-          from = unres_id,
-          to = consumer_id,
-          type = "uses_format",
-          resolution = "dynamic",
-          source_file = f_file,
-          line = f_line,
-          detail = f_name
-        )
+        add_edge(unres_id, consumer_id, "uses_format", "dynamic", f_file, f_line, f_name)
       } else {
         # External format
         ext_id <- get_external_node(paste0("format.", f_name))
-        edge_list[[length(edge_list) + 1L]] <- list(
-          from = ext_id,
-          to = consumer_id,
-          type = "uses_format",
-          resolution = "external",
-          source_file = f_file,
-          line = f_line,
-          detail = f_name
-        )
+        add_edge(ext_id, consumer_id, "uses_format", "external", f_file, f_line, f_name)
       }
     }
   }
 
-  # 7. Add edges: uses_function
-  fn_defs <- fn_facts$defs %||% tibble::tibble()
-  fn_uses <- fn_facts$uses %||% tibble::tibble()
-  if (nrow(fn_uses) > 0L) {
-    for (fn_idx in seq_len(nrow(fn_uses))) {
-      fn_name <- fn_uses$name[fn_idx]
-      fn_file <- fn_uses$file[fn_idx]
-      fn_line <- fn_uses$line[fn_idx]
-      fn_uid <- fn_uses$unit_id[fn_idx]
-
-      consumer_id <- unit_node_map[[as.character(fn_uid)]] %||% find_unit_node_at(fn_file, fn_line)
-      if (is.null(consumer_id)) next
-
-      match_defs <- fn_defs[fn_defs$name == fn_name, ]
-      if (nrow(match_defs) > 0L) {
-        provider_id <- unit_node_map[[as.character(match_defs$unit_id[1])]] %||%
-          find_unit_node_at(match_defs$file[1], match_defs$line[1])
-        if (!is.null(provider_id)) {
-          edge_list[[length(edge_list) + 1L]] <- list(
-            from = provider_id,
-            to = consumer_id,
-            type = "uses_function",
-            resolution = "resolved",
-            source_file = fn_file,
-            line = fn_line,
-            detail = fn_name
-          )
-        }
-      } else {
-        unres_id <- get_unresolved_node(fn_name, fn_file, fn_line, "unresolved_function")
-        edge_list[[length(edge_list) + 1L]] <- list(
-          from = unres_id,
-          to = consumer_id,
-          type = "uses_function",
-          resolution = "unresolved",
-          source_file = fn_file,
-          line = fn_line,
-          detail = fn_name
-        )
-      }
-    }
-  }
-
-  # 8. Output contracts (if provided or present on project)
+  # 7. Output contracts (if provided or present on project)
   if (is.null(output_contracts) && !is.null(project$output_contracts)) {
     output_contracts <- project$output_contracts
   }
@@ -512,23 +371,14 @@ build_dependency_graph <- function(project, output_contracts = NULL, producers =
         c_rows <- lineage[lineage$role == "creates" & lineage$dataset == t_key, ]
         if (nrow(c_rows) > 0L) {
           unit_node_map[[as.character(c_rows$unit_id[nrow(c_rows)])]]
-        } else {
-          NULL
         }
       } else {
         NULL
       }
 
       if (!is.null(provider_id)) {
-        edge_list[[length(edge_list) + 1L]] <- list(
-          from = provider_id,
-          to = out_node_id,
-          type = if (t_kind == "dataset") "writes_dataset" else "writes_output",
-          resolution = t_res,
-          source_file = t_file,
-          line = t_line,
-          detail = t_key
-        )
+        add_edge(provider_id, out_node_id,
+          if (t_kind == "dataset") "writes_dataset" else "writes_output", t_res, t_file, t_line, t_key)
       }
     }
   }
@@ -613,10 +463,8 @@ build_dependency_graph <- function(project, output_contracts = NULL, producers =
 #'   `sequence`, `original_index`, and `unresolved_dependencies`.
 #' @noRd
 stable_dependency_schedule <- function(graph) {
-  if (!is.list(graph) || is.null(graph$nodes) || is.null(graph$edges)) {
-    cli::cli_abort("{.arg graph} must be a dependency graph.",
-                   class = "sas2r_invalid_argument")
-  }
+  abort_if(!is.list(graph) || is.null(graph$nodes) || is.null(graph$edges),
+    "{.arg graph} must be a dependency graph.", "sas2r_invalid_argument")
 
   nodes <- graph$nodes
   edges <- graph$edges
@@ -812,7 +660,7 @@ stable_dependency_schedule <- function(graph) {
       details <- unres_edges$detail[nzchar(unres_edges$detail)]
       node_details <- nodes$component_id[nodes$node_id %in% unres_edges$from & nodes$type == "unresolved_dependency"]
       all_unres <- unique(c(details, node_details))
-      all_unres <- all_unres[!is.na(all_unres) & nzchar(all_unres)]
+      all_unres <- nonempty(all_unres)
       unres_list[[m]] <- if (length(all_unres) > 0L) all_unres else character()
     } else {
       unres_list[[m]] <- character()

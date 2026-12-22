@@ -160,11 +160,13 @@ parallel_start_job <- function(pool, state, component_id, kind, execute, repair_
   # Windows permits 32,767 characters including the terminating NUL. This
   # base64 packet is ASCII, so its byte and character lengths are identical.
   startup_limit <- if (.Platform$OS.type == "windows") 32766L - nchar("SAS2R_WORKER_ADAPTERS=") else 100000L
-  if (startup_bytes > startup_limit) cli::cli_abort(c(
+  abort_if(startup_bytes > startup_limit,
+    c(
     "Parallel worker startup data is too large ({startup_bytes} bytes; limit {startup_limit} bytes).",
     "i" = "Reduce captured values in parallel_factory or provider configuration.",
     "i" = "Alternatively, set max_parallel_translations = 1 (migration.max_parallel_translations: 1 in _sas2r.yml)."
-  ), class = "sas2r_parallel_config_error")
+  ),
+    "sas2r_parallel_config_error")
   snapshot <- packet$state
   snapshot$paths$component_revisions <- file.path(dir, "components")
   # Attempt execution remains in one lane, using the established smoke layout.
@@ -237,7 +239,7 @@ parallel_worker_main <- function(state, policy, dir, cid, kind, execute, repair_
   list(component_id = cid, kind = kind,
     revisions = state$selected_revisions[changed("selected_revisions")],
     histories = state$histories[changed("histories")],
-    runtime = if (!identical(before$runtime, state$runtime)) state$runtime else NULL,
+    runtime = if (!identical(before$runtime, state$runtime)) state$runtime,
     repair_counts = state$repair_counts,
     events = state$events[seq_along(state$events) > length(before$events)],
     diagnostics = diagnostics, review = review,

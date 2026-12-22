@@ -31,7 +31,7 @@ redact_secrets <- function(x) {
 #' @return Markdown formatted table string.
 #' @noRd
 migration_md_table <- function(df) {
-  if (is.null(df) || !is.data.frame(df) || nrow(df) == 0L) {
+  if (!is.data.frame(df) || nrow(df) == 0L) {
     return("_(none)_")
   }
   clean_cell <- function(col) {
@@ -60,9 +60,7 @@ migration_md_table <- function(df) {
 #' @return The path to the written markdown report, invisibly.
 #' @noRd
 write_migration_report <- function(state, emit_outcome = FALSE) {
-  if (is.null(state)) {
-    cli::cli_abort("{.arg state} must be provided", class = "sas2r_invalid_argument")
-  }
+  abort_if(is.null(state), "{.arg state} must be provided", "sas2r_invalid_argument")
 
   paths <- if (is.list(state$paths)) {
     state$paths
@@ -77,7 +75,7 @@ write_migration_report <- function(state, emit_outcome = FALSE) {
 
   run_id <- state$run_id %||% paths$run_id %||% state$usage_budget$run_id %||% new_usage_run_id()
   status <- state$status %||% "blocked"
-  status_reason <- redact_secrets(state$status_reason %||% NULL)
+  status_reason <- redact_secrets(state$status_reason)
 
   bundle_dir <- state$bundle_dir %||% (
     if (!is.null(state$selected_attempt)) {
@@ -86,21 +84,17 @@ write_migration_report <- function(state, emit_outcome = FALSE) {
       file.path(paths$state, "selected", "bundle")
     }
   )
-  outputs_dir <- state$outputs_dir %||% NULL
+  outputs_dir <- state$outputs_dir
 
   # Graph facts
-  graph_nodes <- if (!is.null(state$graph$nodes)) state$graph$nodes else tibble::tibble()
-  graph_edges <- if (!is.null(state$graph$edges)) state$graph$edges else tibble::tibble()
+  graph_nodes <- state$graph$nodes %||% tibble::tibble()
+  graph_edges <- state$graph$edges %||% tibble::tibble()
   unresolved_edges <- if (nrow(graph_edges) > 0L) {
     graph_edges[graph_edges$resolution != "resolved", , drop = FALSE]
   } else {
     tibble::tibble()
   }
-  execution_order <- if (!is.null(state$schedule$component_id)) {
-    state$schedule$component_id
-  } else {
-    character()
-  }
+  execution_order <- state$schedule$component_id %||% character()
 
   # Output contracts & assessments
   output_contracts <- state$output_contracts %||% empty_output_contracts()
@@ -130,7 +124,7 @@ write_migration_report <- function(state, emit_outcome = FALSE) {
 
   for (cid in names(histories)) {
     h <- histories[[cid]]
-    curr <- tryCatch(current_component_evidence(h), error = function(e) NULL)
+    curr <- or_null(current_component_evidence(h))
     level <- curr$level %||% "pending"
     rev_status <- component_review_verdict(h)
     smoke_events <- Filter(function(ev) identical(ev$type, "program_smoke"), curr$events %||% list())
@@ -193,11 +187,7 @@ write_migration_report <- function(state, emit_outcome = FALSE) {
   }
 
   # Attempts summary
-  attempts_data <- if (!is.null(state$attempts)) {
-    state$attempts
-  } else {
-    tibble::tibble()
-  }
+  attempts_data <- state$attempts %||% tibble::tibble()
 
   # Repair history
   repair_history <- state$repairs %||% state$repair_history %||% list()
@@ -216,8 +206,8 @@ write_migration_report <- function(state, emit_outcome = FALSE) {
 
   # Diagnostics
   diagnostics <- redact_secrets(state$diagnostics %||% list(
-    stop_reason = state$diagnostics$stop_reason %||% NULL,
-    latest_diagnosis = state$diagnostics$latest_diagnosis %||% NULL
+    stop_reason = state$diagnostics$stop_reason,
+    latest_diagnosis = state$diagnostics$latest_diagnosis
   ))
 
   observations <- repair_report_observations(state, paths)
@@ -285,7 +275,7 @@ write_migration_report <- function(state, emit_outcome = FALSE) {
     "# SAS to R Migration Report",
     "",
     paste0("- **Status:** `", status, "`"),
-    if (!is.null(status_reason) && nzchar(status_reason)) paste0("- **Status Reason:** ", status_reason) else NULL,
+    if (!is.null(status_reason) && nzchar(status_reason)) paste0("- **Status Reason:** ", status_reason),
     paste0("- **Current run status:** `", state$current_run_status %||% status, "`"),
     paste0("- **Run ID:** `", run_id, "`"),
     paste0("- **Timestamp:** `", report_payload$created_at, "`"),
@@ -337,8 +327,8 @@ write_migration_report <- function(state, emit_outcome = FALSE) {
   for (cid in names(bundle_execution)) {
     md_lines <- c(md_lines, paste0("- `", cid, "`: ", bundle_execution[[cid]]$summary))
     for (attempt in bundle_execution[[cid]]$attempts) {
-      record_path <- normalizePath(attempt$record_path, winslash = "/", mustWork = FALSE)
-      prefix <- paste0(normalizePath(paths$run_root, winslash = "/", mustWork = FALSE), "/")
+      record_path <- slash_path(attempt$record_path)
+      prefix <- paste0(slash_path(paths$run_root), "/")
       if (startsWith(record_path, prefix)) record_path <- paste0("../", substring(record_path, nchar(prefix) + 1L))
       md_lines <- c(md_lines, paste0("  - `", attempt$attempt_id, "`: ", attempt$status,
         "; matches current revision: ", attempt$matches_current_revision,
@@ -386,8 +376,8 @@ write_migration_report <- function(state, emit_outcome = FALSE) {
         run_root <- normalizePath(paths$run_root, winslash = "/", mustWork = TRUE)
         record_path <- record$record_path
         relative <- function(path) {
-          full <- normalizePath(path, winslash = "/", mustWork = FALSE)
-          if (startsWith(full, paste0(run_root, "/"))) file.path("..", substring(full, nchar(run_root) + 2L)) else NULL
+          full <- slash_path(path)
+          if (startsWith(full, paste0(run_root, "/"))) file.path("..", substring(full, nchar(run_root) + 2L))
         }
         # A resumed review may refer to an earlier run. Keep its small record
         # and logs with this report without changing their historical contents.
@@ -417,7 +407,7 @@ write_migration_report <- function(state, emit_outcome = FALSE) {
       t_key <- output_contracts$target_key[i]
       t_kind <- output_contracts$kind[i]
       t_req <- output_contracts$required[i]
-      ass <- if (!is.null(output_assessments[[t_key]])) output_assessments[[t_key]] else NULL
+      ass <- if (!is.null(output_assessments[[t_key]])) output_assessments[[t_key]]
       t_stat <- ass$status %||% "unverified"
       t_rsn <- paste(unique(c(ass$reference_issue,
         ass$reason %||% output_checks_reason(ass$checks))), collapse = "; ")

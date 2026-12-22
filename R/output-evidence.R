@@ -43,35 +43,24 @@ output_evidence_limits <- function(max_files_per_root = OUTPUT_EVIDENCE_MAX_FILE
 #' @return Canonical path string with forward slashes.
 #' @noRd
 confine_evidence_path <- function(path, root) {
-  if (!is_scalar_character(root) || !nzchar(root)) {
-    cli::cli_abort("Evidence root must be a single non-empty string",
-                   class = "sas2r_evidence_path_error")
-  }
-  if (!dir.exists(root) && !file.exists(root)) {
-    cli::cli_abort("Evidence root {.file {root}} does not exist",
-                   class = "sas2r_evidence_path_error")
-  }
-  if (!is_scalar_character(path) || !nzchar(path)) {
-    cli::cli_abort("Evidence path must be a single non-empty string",
-                   class = "sas2r_evidence_path_error")
-  }
-  if (!file.exists(path) && !dir.exists(path)) {
-    cli::cli_abort("Evidence path {.file {path}} does not exist",
-                   class = "sas2r_evidence_path_error")
-  }
+  abort_if(!is_scalar_character(root) || !nzchar(root),
+    "Evidence root must be a single non-empty string", "sas2r_evidence_path_error")
+  abort_if(!dir.exists(root) && !file.exists(root),
+    "Evidence root {.file {root}} does not exist", "sas2r_evidence_path_error")
+  abort_if(!is_scalar_character(path) || !nzchar(path),
+    "Evidence path must be a single non-empty string", "sas2r_evidence_path_error")
+  abort_if(!file.exists(path) && !dir.exists(path),
+    "Evidence path {.file {path}} does not exist", "sas2r_evidence_path_error")
 
   canon_root <- normalizePath(root, winslash = "/", mustWork = TRUE)
   canon_path <- normalizePath(path, winslash = "/", mustWork = TRUE)
 
   is_within <- identical(canon_path, canon_root) || startsWith(canon_path, paste0(canon_root, "/"))
-  if (!is_within) {
-    cli::cli_abort(
-      c("Evidence path escapes authorized root.",
+  abort_if(!is_within,
+    c("Evidence path escapes authorized root.",
         "x" = "Path {.file {path}} resolves to {.file {canon_path}}.",
         "i" = "Authorized root is {.file {canon_root}}."),
-      class = "sas2r_evidence_path_escape"
-    )
-  }
+    "sas2r_evidence_path_escape")
   canon_path
 }
 
@@ -109,13 +98,10 @@ is_regular_evidence_file <- function(path) {
 check_evidence_file_size <- function(path, max_bytes) {
   info <- file.info(path)
   size <- info$size
-  if (is.na(size) || size > max_bytes) {
-    cli::cli_abort(
-      c("Evidence file exceeds size limit.",
+  abort_if(is.na(size) || size > max_bytes,
+    c("Evidence file exceeds size limit.",
         "x" = "File {.file {path}} is {size} bytes (limit: {max_bytes} bytes)."),
-      class = "sas2r_evidence_resource_limit"
-    )
-  }
+    "sas2r_evidence_resource_limit")
   size
 }
 
@@ -128,13 +114,10 @@ check_evidence_file_size <- function(path, max_bytes) {
 enforce_evidence_shape <- function(value, limits = output_evidence_limits()) {
   nr <- nrow(value)
   nc <- ncol(value)
-  if (nr > limits$max_rows || nc > limits$max_cols) {
-    cli::cli_abort(
-      c("Dataset exceeds dimension limits.",
+  abort_if(nr > limits$max_rows || nc > limits$max_cols,
+    c("Dataset exceeds dimension limits.",
         "x" = "Dimensions are {nr} x {nc} (limit: {limits$max_rows} rows x {limits$max_cols} cols)."),
-      class = "sas2r_evidence_resource_limit"
-    )
-  }
+    "sas2r_evidence_resource_limit")
   value
 }
 
@@ -142,13 +125,10 @@ enforce_evidence_shape <- function(value, limits = output_evidence_limits()) {
 read_evidence_dataset <- function(path, format, limits = output_evidence_limits()) {
   # Ahead of every reader below: haven::read_sas()/read_xpt() and readRDS() all
   # open the path, and opening a FIFO or device node never returns.
-  if (!is_regular_evidence_file(path)) {
-    cli::cli_abort(
-      c("Evidence candidate is not a readable regular file.",
+  abort_if(!is_regular_evidence_file(path),
+    c("Evidence candidate is not a readable regular file.",
         "x" = "{.file {path}} is a directory, an empty file, or a device file."),
-      class = "sas2r_evidence_shape_error"
-    )
-  }
+    "sas2r_evidence_shape_error")
   check_evidence_file_size(path, limits$max_file_bytes)
   value <- switch(
     format,
@@ -158,9 +138,7 @@ read_evidence_dataset <- function(path, format, limits = output_evidence_limits(
     cli::cli_abort("unsupported evidence format {.val {format}}",
                    class = "sas2r_evidence_format_error")
   )
-  if (!inherits(value, "data.frame")) {
-    cli::cli_abort("candidate is not a rectangular dataset",
-                   class = "sas2r_evidence_shape_error")
-  }
+  abort_if(!inherits(value, "data.frame"),
+    "candidate is not a rectangular dataset", "sas2r_evidence_shape_error")
   enforce_evidence_shape(haven_legacy_attributes(value), limits)
 }

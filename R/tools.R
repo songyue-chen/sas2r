@@ -16,11 +16,9 @@ make_tool <- function(name, fn, max_calls, schema = NULL, description = NULL) {
     schema <- list(type = "object", properties = list(),
                    additionalProperties = FALSE)
   }
-  if (!identical(schema$type, "object") ||
-      !identical(schema$additionalProperties, FALSE)) {
-    cli::cli_abort("tool {.val {name}} requires a closed object argument schema",
-                   class = "sas2r_tool_schema_error")
-  }
+  abort_if(!identical(schema$type, "object") ||
+      !identical(schema$additionalProperties, FALSE),
+    "tool {.val {name}} requires a closed object argument schema", "sas2r_tool_schema_error")
   calls <- 0L; refused <- FALSE
   list(name = name, schema = schema, description = description %||% name,
        call = function(args) {
@@ -85,10 +83,8 @@ TOOL_DESCRIPTIONS <- c(
 tool_argument_schema <- function(name) TOOL_ARGUMENT_SCHEMAS[[name]]
 
 validate_tool_arguments <- function(args, schema, name) {
-  if (!is.list(args)) {
-    cli::cli_abort("tool {.val {name}} arguments must be an object",
-                   class = "sas2r_tool_arguments_error")
-  }
+  abort_if(!is.list(args),
+    "tool {.val {name}} arguments must be an object", "sas2r_tool_arguments_error")
   required <- as.character(unlist(schema$required %||% character()))
   missing <- setdiff(required, names(args))
   extra <- setdiff(names(args), names(schema$properties %||% list()))
@@ -110,12 +106,9 @@ validate_tool_arguments <- function(args, schema, name) {
       paste0("$.", argument), errors
     )
   }
-  if (length(errors)) {
-    cli::cli_abort(
-      "invalid arguments for tool {.val {name}} ({paste(errors, collapse = '; ')})",
-      class = "sas2r_tool_arguments_error"
-    )
-  }
+  abort_if(length(errors),
+    "invalid arguments for tool {.val {name}} ({paste(errors, collapse = '; ')})",
+    "sas2r_tool_arguments_error")
   invisible(args)
 }
 
@@ -229,7 +222,7 @@ TOOL_IMPLS <- list(
     list(hits = lapply(seq_len(nrow(hits)), function(k) list(
       file = hits$file[k], line_start = hits$line_start[k],
       line_end = hits$line_end[k], verified = TRUE,
-      shadowed_by = if (k > 1L) hits$file[1] else NULL)))
+      shadowed_by = if (k > 1L) hits$file[1])))
   },
   get_macro_source = function(ctx) function(args) {
     nm <- tolower(args$name %||% "")

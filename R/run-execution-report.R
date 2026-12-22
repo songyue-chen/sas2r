@@ -6,7 +6,7 @@ bundle_execution_report <- function(state, attempts = resume_migration_attempts(
   if (length(records)) records <- records[order(vapply(records, function(r) as.integer(r$sequence), 1L))]
   helper <- if (!is.null(state$bundle_dir))
     file.path(state$bundle_dir, "runtime", "sas2r-helpers.R") else state$runtime$helpers
-  helper_hash <- if (!is.null(helper) && file.exists(helper)) unname(cli::hash_file_sha256(helper)) else NULL
+  helper_hash <- if (!is.null(helper) && file.exists(helper)) unname(cli::hash_file_sha256(helper))
   ids <- unique(c(state$schedule$component_id, names(state$selected_revisions)))
   stats::setNames(lapply(ids, function(cid) {
     observations <- lapply(records, function(record) {
@@ -37,10 +37,10 @@ bundle_execution_report <- function(state, attempts = resume_migration_attempts(
     })
     current <- Filter(function(x) isTRUE(x$matches_current_revision), observations)
     selected <- Filter(function(x) isTRUE(x$selected) && isTRUE(x$matches_current_revision), observations)
-    latest <- if (length(observations)) observations[[length(observations)]] else NULL
-    latest_current <- if (length(current)) current[[length(current)]] else NULL
+    latest <- if (length(observations)) observations[[length(observations)]]
+    latest_current <- if (length(current)) current[[length(current)]]
     list(attempts = observations, current_revision = latest_current,
-      selected_attempt = if (length(selected)) selected[[length(selected)]] else NULL,
+      selected_attempt = if (length(selected)) selected[[length(selected)]],
       summary = paste0("latest attempt: ", if (is.null(latest)) "none" else
         paste(latest$attempt_id, latest$status), "; current revision: ",
         latest_current$status %||% "unexecuted (no matching attempt)",

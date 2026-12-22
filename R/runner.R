@@ -4,11 +4,9 @@ OUTPUT_SCHEMAS <- c(
 )
 
 agent_output_schema <- function(schema_name) {
-  if (!is.character(schema_name) || length(schema_name) != 1L ||
-      !schema_name %in% OUTPUT_SCHEMAS) {
-    cli::cli_abort("unknown agent output schema {.val {schema_name}}",
-                   class = "sas2r_output_schema_error")
-  }
+  abort_if(!is.character(schema_name) || length(schema_name) != 1L ||
+      !schema_name %in% OUTPUT_SCHEMAS,
+    "unknown agent output schema {.val {schema_name}}", "sas2r_output_schema_error")
   file_name <- switch(schema_name,
     program_translation_v1 = "program-translation-v1.json",
     program_review_v1 = "program-review-v1.json",
@@ -19,10 +17,8 @@ agent_output_schema <- function(schema_name) {
     dev_path <- file.path(getwd(), "inst", "schemas", file_name)
     if (file.exists(dev_path)) path <- dev_path
   }
-  if (!nzchar(path) || !file.exists(path)) {
-    cli::cli_abort("agent output schema asset is unavailable",
-                   class = "sas2r_output_schema_error")
-  }
+  abort_if(!nzchar(path) || !file.exists(path),
+    "agent output schema asset is unavailable", "sas2r_output_schema_error")
   jsonlite::read_json(path, simplifyVector = FALSE)
 }
 
@@ -36,7 +32,7 @@ json_type_matches <- function(value, type) {
       (is.list(value) && (length(value) == 0L || is.null(names(value)))) ||
       is.atomic(value)
     ),
-    string = is.character(value) && length(value) == 1L && !is.na(value),
+    string = is_scalar_character(value, TRUE),
     number = is.numeric(value) && length(value) == 1L &&
       !is.na(value) && is.finite(value),
     integer = is.numeric(value) && length(value) == 1L &&
@@ -75,7 +71,7 @@ validate_schema_value <- function(value, schema, path = "$", errors = character(
     }
     return(errors)
   }
-  type <- schema$type %||% NULL
+  type <- schema$type
   if (!is.null(type) && !json_type_matches(value, type)) {
     return(c(errors, paste0("wrong type at ", path, ": expected ", paste(type, collapse = "|"))))
   }
@@ -156,7 +152,7 @@ validate_schema_value <- function(value, schema, path = "$", errors = character(
 #' @return List with `ok` (logical) and `errors` (character vector).
 #' @noRd
 validate_output <- function(data, schema_name) {
-  schema <- tryCatch(agent_output_schema(schema_name), error = function(error) NULL)
+  schema <- or_null(agent_output_schema(schema_name))
   if (is.null(schema)) return(list(ok = FALSE, errors = "unknown schema"))
   errors <- validate_schema_value(data, schema)
   list(ok = !length(errors), errors = errors)
@@ -199,8 +195,8 @@ fill_absent_nullable <- function(data, schema) {
 #'   of one that is; it never quotes the text.
 #' @noRd
 gathered_answer_check <- function(data, schema_name) {
-  text <- if (is.list(data)) data[["gathered", exact = TRUE]] else NULL
-  if (!is.character(text) || length(text) != 1L || is.na(text)) {
+  text <- if (is.list(data)) data[["gathered", exact = TRUE]]
+  if (!is_scalar_character(text, TRUE)) {
     return(list(answer = NULL, reason = "no answer text"))
   }
   parsed <- strict_json_list(text, strip_markdown_fences = TRUE)
@@ -210,7 +206,7 @@ gathered_answer_check <- function(data, schema_name) {
       "the JSON does not parse" else if (grepl("{", stripped, fixed = TRUE))
       "text before the JSON object" else "no JSON object in the text"))
   }
-  schema <- tryCatch(agent_output_schema(schema_name), error = function(error) NULL)
+  schema <- or_null(agent_output_schema(schema_name))
   if (!is.null(schema)) parsed <- fill_absent_nullable(parsed, schema)
   checked <- validate_output(parsed, schema_name)
   if (!isTRUE(checked$ok)) return(list(answer = NULL, reason = checked$errors))
@@ -230,7 +226,7 @@ gathered_final_answer <- function(data, schema_name) {
 #' @noRd
 logged_rejection_reasons <- function(reasons, most = 5L, width = 200L) {
   reasons <- as.character(reasons)
-  reasons <- reasons[!is.na(reasons) & nzchar(reasons)]
+  reasons <- nonempty(reasons)
   if (!length(reasons)) return(NULL)
   shown <- utils::head(reasons, most)
   long <- nchar(shown) > width
@@ -246,17 +242,15 @@ logged_rejection_reasons <- function(reasons, most = 5L, width = 200L) {
 #' @noRd
 render_prompt <- function(file, vars = list()) {
   path <- if (grepl("[/\\]", file)) {
-    if (!grepl("^(/|[A-Za-z]:[/\\\\]|\\\\\\\\)", file)) {
-      cli::cli_abort("relative prompt path {.path {file}} not allowed; use a bare filename or absolute path",
-                     class = "sas2r_prompt_error")
-    }
+    abort_if(!grepl("^(/|[A-Za-z]:[/\\\\]|\\\\\\\\)", file),
+      "relative prompt path {.path {file}} not allowed; use a bare filename or absolute path",
+      "sas2r_prompt_error")
     if (file.exists(file)) file else ""
   } else {
     system.file("prompts", file, package = "sas2r")
   }
-  if (!nzchar(path) || !file.exists(path)) {
-    cli::cli_abort("prompt file {.path {file}} not found", class = "sas2r_prompt_error")
-  }
+  abort_if(!nzchar(path) || !file.exists(path),
+    "prompt file {.path {file}} not found", "sas2r_prompt_error")
   txt <- paste(readLines(path, warn = FALSE), collapse = "\n")
   tokens <- gregexpr("\\{\\{[a-z_]+\\}\\}", txt, perl = TRUE)
   regmatches(txt, tokens) <- lapply(regmatches(txt, tokens), function(matches) {
@@ -287,9 +281,9 @@ extract_response_cost <- function(resp, tier = "frontier") {
 }
 
 transport_usage <- function(resp) {
-  usage <- if (inherits(resp, "sas2r_llm_response")) resp$usage else NULL
+  usage <- if (inherits(resp, "sas2r_llm_response")) resp$usage
   if (is.null(usage)) usage <- attr(resp, "usage")
-  if (is.null(usage) || !is.list(usage)) {
+  if (!is.list(usage)) {
     return(normalized_usage(list()))
   }
   normalized_usage(list(usage = usage))
@@ -344,7 +338,7 @@ record_agent_tool_result <- function(state, reservation, value = NULL,
                                      error = NULL) {
   result_status <- if (is.list(value) &&
                        is.character(value$error) &&
-                       length(value$error) == 1L) value$error else NULL
+                       length(value$error) == 1L) value$error
   refused_results <- c(
     "budget_exhausted", "tool_budget_hard_stop", "unknown_tool", "invalid_tool_arguments"
   )
@@ -381,7 +375,7 @@ bind_transport_tool_limits <- function(tools, state) {
     call <- tool$call
     bound$call <- function(args) {
       reservation <- tryCatch(reserve_agent_tool_call(
-        state, tool_name = tool$name %||% NULL, arguments = args
+        state, tool_name = tool$name, arguments = args
       ), sas2r_agent_tool_limit = identity)
       if (inherits(reservation, "sas2r_agent_tool_limit")) {
         return(list(error = "agent_tool_limit", message = AGENT_TOOL_LIMIT_MESSAGE))
@@ -601,11 +595,10 @@ run_agent_impl <- function(spec, llm, tools, user_content, log_dir = tempdir(),
       tier = tier,
       tools = if (!tool_limit_finalized && (identical(phase, "gathering") || coexist))
         transport_tools else list(),
-      output_schema = if (identical(phase, "finalization")) schema else NULL,
-      schema_name = if (identical(phase, "finalization")) spec$output_schema else NULL,
-      schema_version = if (identical(phase, "finalization"))
-        AGENT_OUTPUT_SCHEMA_VERSION else NULL,
-      schema_mode = if (identical(phase, "finalization")) schema_mode else NULL,
+      output_schema = if (identical(phase, "finalization")) schema,
+      schema_name = if (identical(phase, "finalization")) spec$output_schema,
+      schema_version = if (identical(phase, "finalization")) AGENT_OUTPUT_SCHEMA_VERSION,
+      schema_mode = if (identical(phase, "finalization")) schema_mode,
       temperature = resolve_model_parameter(spec, llm, "temperature"),
       top_p = resolve_model_parameter(spec, llm, "top_p"),
       reasoning_effort = resolve_model_parameter(spec, llm, "reasoning_effort"),
@@ -665,8 +658,8 @@ run_agent_impl <- function(spec, llm, tools, user_content, log_dir = tempdir(),
         budget_error = attr(resp, "budget_error", exact = TRUE)
       )))
     }
-    audit_entry <- list(
-      timestamp = format(Sys.time(), "%Y-%m-%dT%H:%M:%OS3Z", tz = "UTC"),
+    audit_entry <- c(list(
+      timestamp = usage_timestamp(),
       agent = spec$name %||% "agent",
       role = audit_context$role %||% spec$name %||% "agent",
       type = resp$action %||% "none",
@@ -688,21 +681,14 @@ run_agent_impl <- function(spec, llm, tools, user_content, log_dir = tempdir(),
         effective_model_params(request, capabilities),
       downgraded_parameters = resp$downgraded_parameters %||% character(),
       withheld_parameters = resp$withheld_parameters %||%
-        withheld_model_params(request, capabilities),
-      input_tokens = usage$input_tokens,
-      output_tokens = usage$output_tokens,
-      total_input_tokens = usage$total_input_tokens,
-      total_output_tokens = usage$total_output_tokens,
-      total_tokens = usage$total_tokens,
-      cached_input_tokens = usage$cached_input_tokens,
-      cache_write_tokens = usage$cache_write_tokens,
-      reasoning_tokens = usage$reasoning_tokens,
+        withheld_model_params(request, capabilities)
+    ), usage[LLM_USAGE_FIELDS], list(
       cost_usd = call_cost,
       cost_status = resp$cost$status %||%
         if (is.na(call_cost)) "unknown" else "catalog_estimate",
       tool_outcomes = as.list(tool_state$outcomes),
       tool_call_limit = tool_state$limit
-    )
+    ))
     for (k in c("component_id", "revision_id", "round", "attempt_id", "prompt_hash", "skill_hash", "skill_provenance")) {
       if (!is.null(audit_context[[k]])) {
         audit_entry[[k]] <- audit_context[[k]]

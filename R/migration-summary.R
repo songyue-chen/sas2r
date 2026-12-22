@@ -63,7 +63,7 @@ usage_role_breakdown <- function(completed) {
   if (!length(completed)) return(list())
   role <- vapply(completed, function(r) {
     value <- r$role %||% r$agent
-    if (is.character(value) && length(value) == 1L && !is.na(value) && nzchar(value)) value else "agent"
+    if (is_scalar_character(value)) value else "agent"
   }, character(1))
   known_sum <- function(records, field) {
     values <- vapply(records, function(r) nonnegative_number_or_na(r[[field]]), numeric(1))
@@ -87,13 +87,13 @@ usage_role_breakdown <- function(completed) {
 # count for each role, because one role's answers can be rejected far more
 # often than the others' and the total hides that.
 gathered_answer_summary <- function(log_dir) {
-  if (!is.character(log_dir) || length(log_dir) != 1L || is.na(log_dir)) return(NULL)
+  if (!is_scalar_character(log_dir, TRUE)) return(NULL)
   path <- file.path(log_dir, "llm_log.jsonl")
   if (!file.exists(path)) return(NULL)
   lines <- grep('"gathered_answer"', readLines(path, warn = FALSE), fixed = TRUE, value = TRUE)
-  one <- function(value) if (is.character(value) && length(value) == 1L && !is.na(value)) value
+  one <- function(value) if (is_scalar_character(value, TRUE)) value
   entries <- Filter(Negate(is.null), lapply(lines, function(line) {
-    entry <- tryCatch(jsonlite::parse_json(line), error = function(e) NULL)
+    entry <- or_null(jsonlite::parse_json(line))
     value <- if (is.list(entry)) one(entry$gathered_answer)
     if (!is.null(value)) list(outcome = value, role = one(entry$role) %||% one(entry$agent) %||% "unknown")
   }))

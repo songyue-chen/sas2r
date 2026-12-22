@@ -37,7 +37,7 @@ haven_legacy_attributes <- function(data) {
     x <- data[[at]]
     format <- attr(meta, "format", exact = TRUE)
     attr(x, "haven_meta") <- NULL
-    if (is.character(format) && length(format) == 1L && !is.na(format) && nzchar(format)) {
+    if (is_scalar_character(format)) {
       attr(x, "format.sas") <- sub("[.]$", "", format)
     }
     data[[at]] <- x
@@ -124,4 +124,3 @@ align_columns <- function(base, comp) {
     )
   )
 }
-

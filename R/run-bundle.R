@@ -72,8 +72,7 @@ materialize_run_outputs <- function(state) {
   attempt <- state$selected_attempt
   if (is.null(attempt$attempt_dir) || !isTRUE(state$execute)) return(list())
   inventory <- attempt$output_hashes %||% list()
-  source_files <- normalizePath(file.path(attempt$attempt_dir, names(inventory)),
-                                winslash = "/", mustWork = FALSE)
+  source_files <- slash_path(file.path(attempt$attempt_dir, names(inventory)))
   contracts <- state$output_contracts %||% empty_output_contracts()
   report_files <- attempt_report_files(contracts, attempt)
   outputs <- list()

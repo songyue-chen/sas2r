@@ -1,9 +1,8 @@
 # Shared offline configuration and budget resolution for migration and preflight.
 project_input_root <- function(path) {
   if (inherits(path, "sas2r_project")) return(include_normalize_path(path$project_dir))
-  if (!is_scalar_character(path) || (!dir.exists(path) && !file.exists(path))) {
-    cli::cli_abort("Path does not exist or is invalid: {.val {path}}", class = "sas2r_invalid_argument")
-  }
+  abort_if(!is_scalar_character(path) || (!dir.exists(path) && !file.exists(path)),
+    "Path does not exist or is invalid: {.val {path}}", "sas2r_invalid_argument")
   include_normalize_path(if (dir.exists(path)) path else dirname(path))
 }
 
@@ -19,9 +18,8 @@ scan_config_fields <- function(config) {
 translation_config <- function(path, config) {
   root <- project_input_root(path)
   cfg <- if (inherits(config, "sas2r_config")) config else if (is.character(config)) {
-    if (!is_scalar_character(config) || !file.exists(config) || dir.exists(config)) {
-      cli::cli_abort("Configuration file not found: {.file {config}}", class = "sas2r_config_error")
-    }
+    abort_if(!is_scalar_character(config) || !file.exists(config) || dir.exists(config),
+      "Configuration file not found: {.file {config}}", "sas2r_config_error")
     sas_config(path = config)
   } else if (is.list(config)) {
     # Plain lists update a reused project's whole top-level fields. Omission
@@ -40,12 +38,11 @@ translation_config <- function(path, config) {
     if (inherits(path, "sas2r_project")) path$config else sas_config(start = root)
   } else cli::cli_abort("config must be a mapping or configuration file", class = "sas2r_config_error")
   cfg <- normalize_project_config(cfg, root)
-  if (inherits(path, "sas2r_project") && !is.null(config) &&
-      !identical(scan_config_fields(cfg), scan_config_fields(normalize_project_config(path$config, root)))) {
-    cli::cli_abort(c("Configuration changes the supplied project's source or library bindings.",
+  abort_if(inherits(path, "sas2r_project") && !is.null(config) &&
+      !identical(scan_config_fields(cfg), scan_config_fields(normalize_project_config(path$config, root))),
+    c("Configuration changes the supplied project's source or library bindings.",
       "i" = "Run sas_preflight() or sas_translate() on the source path with the new config to rescan."),
-      class = "sas2r_config_error")
-  }
+    "sas2r_config_error")
   cfg
 }
 
@@ -108,20 +105,14 @@ translation_budget <- function(budget_usd, budget_mode, pricing_source,
                                ledger_path = NULL, resume = FALSE) {
   # A mistyped mode must refuse, not fall through to a weaker default: budget
   # enforcement and cost provenance are safety knobs on a paid path.
-  if (!is.character(budget_mode) || length(budget_mode) != 1L ||
-      !budget_mode %in% c("stop", "strict", "soft", "observe")) {
-    cli::cli_abort(
-      "budget_mode must be one of \"stop\", \"strict\", \"soft\", or \"observe\", not {.val {budget_mode}}",
-      class = "sas2r_invalid_argument"
-    )
-  }
-  if (!is.character(pricing_source) || length(pricing_source) != 1L ||
-      !pricing_source %in% c("catalog", "adapter", "organization", "external")) {
-    cli::cli_abort(
-      "pricing_source must be one of \"catalog\", \"adapter\", \"organization\", or \"external\", not {.val {pricing_source}}",
-      class = "sas2r_invalid_argument"
-    )
-  }
+  abort_if(!is.character(budget_mode) || length(budget_mode) != 1L ||
+      !budget_mode %in% c("stop", "strict", "soft", "observe"),
+    "budget_mode must be one of \"stop\", \"strict\", \"soft\", or \"observe\", not {.val {budget_mode}}",
+    "sas2r_invalid_argument")
+  abort_if(!is.character(pricing_source) || length(pricing_source) != 1L ||
+      !pricing_source %in% c("catalog", "adapter", "organization", "external"),
+    "pricing_source must be one of \"catalog\", \"adapter\", \"organization\", or \"external\", not {.val {pricing_source}}",
+    "sas2r_invalid_argument")
 
   budget_mode_norm <- if (!is.finite(budget_usd)) {
     if (identical(budget_mode, "soft")) "soft" else "observe"
@@ -134,17 +125,16 @@ translation_budget <- function(budget_usd, budget_mode, pricing_source,
   }
 
   pricing_source_norm <- if (identical(pricing_source, "catalog")) "adapter" else pricing_source
-  if (identical(budget_mode_norm, "strict") && is.finite(budget_usd) && identical(pricing_source_norm, "adapter"))
-    cli::cli_abort("A strict dollar budget requires pricing_source = 'organization' and pricing_rates; use budget_mode = 'soft' for catalog estimates", class = "sas2r_budget_config_error")
+  abort_if(identical(budget_mode_norm, "strict") && is.finite(budget_usd) && identical(pricing_source_norm, "adapter"),
+    "A strict dollar budget requires pricing_source = 'organization' and pricing_rates; use budget_mode = 'soft' for catalog estimates",
+    "sas2r_budget_config_error")
 
   usage_limits_map <- usage_limits %||% list()
   limit_names <- setdiff(usage_limit_names(), "max_usd")
-  if (!is.list(usage_limits_map) ||
+  abort_if(!is.list(usage_limits_map) ||
       (length(usage_limits_map) && (is.null(names(usage_limits_map)) ||
-       any(!names(usage_limits_map) %in% limit_names) || anyDuplicated(names(usage_limits_map))))) {
-    cli::cli_abort("usage_limits must be a named list of request limits: {.val {limit_names}}",
-                   class = "sas2r_budget_config_error")
-  }
+       any(!names(usage_limits_map) %in% limit_names) || anyDuplicated(names(usage_limits_map)))),
+    "usage_limits must be a named list of request limits: {.val {limit_names}}", "sas2r_budget_config_error")
   do.call(new_usage_budget, c(list(
     mode = budget_mode_norm,
     max_usd = budget_usd,

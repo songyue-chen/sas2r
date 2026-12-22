@@ -90,7 +90,7 @@ canonical_future_path <- function(path) {
     rest <- c(basename(dir), rest)
     dir <- parent
   }
-  canon <- normalizePath(dir, winslash = "/", mustWork = FALSE)
+  canon <- slash_path(dir)
   if (length(rest)) file.path(canon, paste(rest, collapse = "/")) else canon
 }
 
@@ -276,7 +276,7 @@ undeclared_registry_entry <- function(libref, bindings) {
 #' @noRd
 write_autoexec <- function(project, out_dir, effective = effective_librefs(project),
                            library_map = NULL, output_root = out_dir, organized = FALSE) {
-  root <- normalizePath(out_dir, winslash = "/", mustWork = FALSE)
+  root <- slash_path(out_dir)
   if (is.null(project) && is.null(library_map)) library_map <- list()
   if (!is.null(library_map)) {
     work <- library_map[["work"]]
@@ -333,7 +333,7 @@ write_autoexec <- function(project, out_dir, effective = effective_librefs(proje
     }, character(1), USE.NAMES = FALSE)
     work_entry <- '  work = list(read_path = file.path(.sas2r_output_root, "work"), write_path = file.path(.sas2r_output_root, "work"), engine = "rds", write = "rds")'
   }
-  output_root <- normalizePath(output_root, winslash = "/", mustWork = FALSE)
+  output_root <- slash_path(output_root)
   output_root <- if (identical(output_root, root)) "." else
     if (identical(output_root, dirname(root))) ".." else output_root
   writeLines(autoexec_lines(entries, undec_entries, work_entry,
@@ -390,7 +390,7 @@ autoexec_lines <- function(entries, undeclared, work_entry, execution_root = NUL
     "# Relative paths in translated LIBNAME calls use this project execution root.",
     "# Update it when moving the source project; NULL uses this bundle's folder.",
     paste0(".sas2r_execution_root <- ",
-           if (is.null(execution_root)) "NULL" else deparse(normalizePath(execution_root, winslash = "/", mustWork = FALSE))),
+           if (is.null(execution_root)) "NULL" else deparse(slash_path(execution_root))),
     "",
     output_lines,
     "",
@@ -478,14 +478,11 @@ binding_read_engine <- function(row, seed = list()) {
 
 emit_libref_statement <- function(row, seed = list()) {
   libref <- row$libref
-  if (identical(row$status, "ambiguous_libref")) {
-    cli::cli_abort(
-      c("Libref {.val {libref}} has more than one plausible binding in {.file {row$use_file}}.",
+  abort_if(identical(row$status, "ambiguous_libref"),
+    c("Libref {.val {libref}} has more than one plausible binding in {.file {row$use_file}}.",
         "x" = "Ambiguity: {.val {row$fallback_reason}}.",
         "i" = "A staged module is one file per source file, so it has one place to put the binding."),
-      class = "sas2r_ambiguous_libref"
-    )
-  }
+    "sas2r_ambiguous_libref")
   configured <- seed[[libref]]
   if (identical(row$status, "bound")) {
     path <- confine_libref_path(row$selected_path, libref)
@@ -558,9 +555,8 @@ emit_session_library_statement <- function(row) {
 #' @return One line of R code.
 #' @noRd
 emit_include_call <- function(staged_module) {
-  if (path_is_absolute_or_escaping(staged_module)) {
-    cli::cli_abort("unsafe staged include path", class = "sas2r_include_path_error")
-  }
+  abort_if(path_is_absolute_or_escaping(staged_module),
+    "unsafe staged include path", "sas2r_include_path_error")
   sprintf("sas2r_source_include(%s, envir = environment())",
           deparse(gsub("\\\\", "/", staged_module)))
 }

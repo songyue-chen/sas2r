@@ -89,8 +89,8 @@ migration_package_bug_diagnosis <- function(state, llm = state$reviewer_llm, fai
       if (is.null(item) || id %in% seen) next
       seen <- c(seen, id)
       code <- trimws(finding$repro_r)
-      parsed <- if (nzchar(code)) tryCatch(parse(text = code), error = function(e) NULL)
-      finding$repro_r <- if (length(parsed)) code else NULL
+      parsed <- if (nzchar(code)) or_null(parse(text = code))
+      finding$repro_r <- if (length(parsed)) code
       finding$reproduction <- if (length(parsed)) "not_run" else "no_example"
       finding$observed <- item$observed
       finding$binding <- item$binding
@@ -310,7 +310,7 @@ package_bug_target_facts <- function(state, target, key, ids, summary, limit, om
     c(attribution, list(decisions = package_bug_decisions(state, target, key, described)))
   }
   strict <- isTRUE(getOption("sas2r.strict_discrepancy_summary", FALSE))
-  facts <- if (strict) build() else tryCatch(build(), error = function(e) NULL)
+  facts <- if (strict) build() else or_null(build())
   if (is.null(facts)) {
     return(withhold_package_bug_facts(key, "the facts could not be built", omitted))
   }
@@ -326,7 +326,7 @@ package_bug_run_facts <- function(state, evidence_ids, ids, omitted = NULL) {
     programs = package_bug_program_facts(state, ids),
     runtime_helpers = runtime_helper_origin(state))
   strict <- isTRUE(getOption("sas2r.strict_discrepancy_summary", FALSE))
-  facts <- if (strict) build() else tryCatch(build(), error = function(e) NULL)
+  facts <- if (strict) build() else or_null(build())
   if (is.null(facts)) {
     return(withhold_package_bug_facts("the run", "the facts could not be built", omitted))
   }

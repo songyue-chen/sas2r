@@ -15,8 +15,8 @@ migration_run_outcome <- function(state, report, attempts) {
   readiness <- report$diagnostics$readiness
   failures <- report$diagnostics$component_failures %||% list()
   bundles <- Filter(function(x) identical(x$kind, "bundle"), attempts$completed_attempts)
-  latest <- if (length(bundles)) utils::tail(bundles, 1L)[[1L]] else NULL
-  stopped <- if (!is.null(latest) && !isTRUE(latest$passed) && !isTRUE(latest$deferred)) latest$condition else NULL
+  latest <- if (length(bundles)) utils::tail(bundles, 1L)[[1L]]
+  stopped <- if (!is.null(latest) && !isTRUE(latest$passed) && !isTRUE(latest$deferred)) latest$condition
   affected <- unique(unlist(lapply(c(blocking,
     Filter(function(x) isTRUE(x$blocks_execution), readiness$warnings), failures), `[[`, "affected"), use.names = FALSE))
   affected <- unique(c(affected, stopped$component_id))

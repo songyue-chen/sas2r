@@ -178,7 +178,9 @@ test_that("an interrupted worker retains admitted usage and useful failure diagn
   if (state$usage_budget$request_count != 1L) {
     stop("Worker did not reach request admission within 120 seconds")
   }
-  job$process$kill_tree()
+  # The mock reviewer sleeps in this worker and starts no children. Interrupt
+  # it directly so the test also works where macOS denies process enumeration.
+  job$process$kill()
   job$process$wait(2000)
   expect_length(parallel_poll(pool), 0L)
   expect_error(parallel_abort_failure(pool), class = "sas2r_parallel_worker_error")

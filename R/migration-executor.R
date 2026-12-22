@@ -83,12 +83,8 @@ build_program_smoke_plan <- function(
   selected_revisions,
   execute = TRUE
 ) {
-  if (!is.character(component_id) || length(component_id) != 1L || !nzchar(component_id)) {
-    cli::cli_abort(
-      "{.arg component_id} must be a non-empty string",
-      class = "sas2r_invalid_argument"
-    )
-  }
+  abort_if(!is.character(component_id) || length(component_id) != 1L || !nzchar(component_id),
+    "{.arg component_id} must be a non-empty string", "sas2r_invalid_argument")
 
   if (!isTRUE(execute)) {
     return(list(
@@ -149,7 +145,7 @@ build_program_smoke_plan <- function(
 
   # Also inspect parsed code: if it only defines functions and has no top-level execution
   parsed_exprs <- smoke_program_expressions(target_code)
-  if (!is.null(parsed_exprs) && length(parsed_exprs) > 0L) {
+  if (length(parsed_exprs) > 0L) {
     all_fn_assigns <- TRUE
     for (i in seq_along(parsed_exprs)) {
       expr <- parsed_exprs[[i]]
@@ -284,12 +280,8 @@ run_program_smoke <- function(
   attempt_dir,
   timeout = 60
 ) {
-  if (!is.list(plan) || is.null(plan$status)) {
-    cli::cli_abort(
-      "{.arg plan} must be a valid smoke plan from build_program_smoke_plan()",
-      class = "sas2r_invalid_argument"
-    )
-  }
+  abort_if(!is.list(plan) || is.null(plan$status),
+    "{.arg plan} must be a valid smoke plan from build_program_smoke_plan()", "sas2r_invalid_argument")
 
   component_id <- plan$component_id %||% "unknown"
 
@@ -324,7 +316,7 @@ run_program_smoke <- function(
   timeout <- timeout * (plan$replay_program_count %||% 1L)
 
   execution_id <- paste0("exec_", substr(migration_hash(list(comp = component_id, time = Sys.time(), plan = plan)), 1L, 16L))
-  attempt_id <- if (is.character(attempt_dir)) basename(attempt_dir) else NULL
+  attempt_id <- if (is.character(attempt_dir)) basename(attempt_dir)
 
   signal_program_smoke_event(
     "program_smoke_started",
@@ -337,8 +329,8 @@ run_program_smoke <- function(
   logs_dir <- file.path(attempt_dir, "logs")
   dir.create(logs_dir, recursive = TRUE, showWarnings = FALSE)
 
-  stdout_path <- normalizePath(file.path(logs_dir, paste0("smoke_", component_id, "_", execution_id, "_stdout.log")), winslash = "/", mustWork = FALSE)
-  stderr_path <- normalizePath(file.path(logs_dir, paste0("smoke_", component_id, "_", execution_id, "_stderr.log")), winslash = "/", mustWork = FALSE)
+  stdout_path <- slash_path(file.path(logs_dir, paste0("smoke_", component_id, "_", execution_id, "_stdout.log")))
+  stderr_path <- slash_path(file.path(logs_dir, paste0("smoke_", component_id, "_", execution_id, "_stderr.log")))
 
   # Resolve runtime files: a bundle's own autoexec.R when there is one (it
   # loads the helpers and formats beside it), else the files named one by one.
@@ -545,7 +537,7 @@ run_program_smoke <- function(
   # the permanent record even when the default retention policy prunes data.
   output_hashes <- list()
   output_files <- list()
-  output_dirs <- if (is.list(runtime)) runtime$output_dirs else NULL
+  output_dirs <- if (is.list(runtime)) runtime$output_dirs
   output_dirs <- output_dirs %||% c(work = file.path(attempt_dir, "work"))
   for (libref in names(output_dirs)) {
     files <- list.files(output_dirs[[libref]], full.names = TRUE, recursive = TRUE)
@@ -561,13 +553,13 @@ run_program_smoke <- function(
     schema_version = MIGRATION_SCHEMA_VERSION,
     execution_id = execution_id,
     component_id = component_id,
-    attempt_dir = normalizePath(attempt_dir, winslash = "/", mustWork = FALSE),
+    attempt_dir = slash_path(attempt_dir),
     passed = passed,
     exit_status = if (passed) 0L else 1L,
     elapsed_sec = elapsed_sec,
     condition = condition,
     failed_component_id = condition$component_id %||% NULL,
-    blocked_by = if (!is.null(condition$component_id) && !identical(condition$component_id, component_id)) condition$component_id else NULL,
+    blocked_by = if (!is.null(condition$component_id) && !identical(condition$component_id, component_id)) condition$component_id,
     population_checks = res$population_checks %||% list(),
     log_notes = run_log_notes(res$log_notes),
     executed_component_ids = if (passed) c(names(dep_codes), component_id) else (res$executed_components %||% character()),
@@ -832,7 +824,7 @@ bounded_agent_diagnostics <- function(execution,
     condition_kind = facts$kind, condition_identifiers = facts$identifiers,
     condition_message = if (isTRUE(execution$passed)) "" else facts$condition_message,
     condition_class = facts$condition_class, source_location = facts$source_location,
-    affected_identifiers = affected_ids[!is.na(affected_ids) & nzchar(affected_ids)],
+    affected_identifiers = nonempty(affected_ids),
     stdout_path = execution$stdout_path, stderr_path = execution$stderr_path,
     log_excerpt = character(), stack_frames = character(),
     dataset_rows = NULL, output_previews = NULL)
@@ -962,8 +954,8 @@ run_bundle_attempt <- function(
   }, character(1))
 
   logs_dir <- attempt$logs_dir
-  stdout_path <- normalizePath(file.path(logs_dir, "bundle_stdout.log"), winslash = "/", mustWork = FALSE)
-  stderr_path <- normalizePath(file.path(logs_dir, "bundle_stderr.log"), winslash = "/", mustWork = FALSE)
+  stdout_path <- slash_path(file.path(logs_dir, "bundle_stdout.log"))
+  stderr_path <- slash_path(file.path(logs_dir, "bundle_stderr.log"))
 
   bundle_runner_fn <- function(bundle_dir, execution_order, program_files, population_specs, observe_population, format_call_names) {
     execution_env <- new.env(parent = globalenv())
@@ -1087,8 +1079,8 @@ run_bundle_attempt <- function(
 
   status_file <- file.path(bundle_dir, "_sas2r_bundle_progress.json")
   prog_info <- if (file.exists(status_file)) {
-    tryCatch(jsonlite::fromJSON(status_file, simplifyVector = FALSE), error = function(e) NULL)
-  } else NULL
+    or_null(jsonlite::fromJSON(status_file, simplifyVector = FALSE))
+  }
 
   executed_ids <- if (passed) {
     exec_order
@@ -1104,8 +1096,6 @@ run_bundle_attempt <- function(
     } else {
       setdiff(exec_order, executed_ids)[1L]
     }
-  } else {
-    NULL
   }
 
   condition <- NULL

@@ -22,44 +22,69 @@ new_component_binding <- function(
   prompt_skill_hash,
   dependency_closure_hash
 ) {
-  args <- list(
+  payload <- list(
     source_hash = source_hash,
     r_hash = r_hash,
     helper_hash = helper_hash,
     prompt_skill_hash = prompt_skill_hash,
     dependency_closure_hash = dependency_closure_hash
   )
-  for (nm in names(args)) {
-    val <- args[[nm]]
-    if (!is.character(val) || length(val) != 1L || !nzchar(val)) {
-      cli::cli_abort(
-        "{.arg {nm}} must be a non-empty string",
-        class = "sas2r_invalid_argument"
-      )
-    }
+  for (nm in names(payload)) {
+    val <- payload[[nm]]
+    abort_if(!is.character(val) || length(val) != 1L || !nzchar(val),
+      "{.arg {nm}} must be a non-empty string", "sas2r_invalid_argument")
   }
 
-  payload <- list(
-    source_hash = as.character(source_hash),
-    r_hash = as.character(r_hash),
-    helper_hash = as.character(helper_hash),
-    prompt_skill_hash = as.character(prompt_skill_hash),
-    dependency_closure_hash = as.character(dependency_closure_hash)
-  )
+  payload <- lapply(payload, as.character)
   b_hash <- migration_hash(payload)
+  structure(c(payload, binding_hash = b_hash, hash = b_hash),
+            class = "sas2r_component_binding")
+}
 
-  structure(
-    list(
-      source_hash = as.character(source_hash),
-      r_hash = as.character(r_hash),
-      helper_hash = as.character(helper_hash),
-      prompt_skill_hash = as.character(prompt_skill_hash),
-      dependency_closure_hash = as.character(dependency_closure_hash),
-      binding_hash = b_hash,
-      hash = b_hash
-    ),
-    class = "sas2r_component_binding"
+# The checked hash of a binding, and the revision that starts when a component
+# takes it. Both ways of starting a revision go through here.
+checked_binding_hash <- function(binding, .envir = parent.frame()) {
+  abort_if(!inherits(binding, "sas2r_component_binding") && !is.list(binding),
+    "{.arg binding} must be a component binding object", "sas2r_invalid_argument", .envir)
+  b_hash <- binding$binding_hash %||% binding$hash
+  abort_if(is.null(b_hash) || !nzchar(b_hash),
+    "{.arg binding} must contain a valid binding_hash", "sas2r_invalid_argument", .envir)
+  b_hash
+}
+
+started_revision <- function(component_id, binding, b_hash, rev_id, created_at) {
+  list(
+    component_id = component_id,
+    revision_id = rev_id,
+    binding = binding,
+    level = NULL,
+    coverage = character(),
+    basis_ids = character(),
+    blockers = character(),
+    runtime_deferred = NULL,
+    review_unavailable = FALSE,
+    created_at = created_at,
+    events = list(list(
+      type = "binding_activated", revision_id = rev_id,
+      binding_hash = b_hash, created_at = created_at
+    ))
   )
+}
+
+# A rejected repair may be the last revision. Only the active ID identifies
+# the revision whose evidence can be read or updated.
+active_revision_index <- function(history) {
+  active <- which(vapply(history$revisions, function(r) {
+    identical(r$revision_id, history$active_revision_id)
+  }, logical(1)))
+  abort_if(!is_scalar_character(history$active_revision_id) || length(active) != 1L,
+    "Evidence history must identify exactly one active revision", "sas2r_invalid_state")
+  active
+}
+
+add_revision_event <- function(rev, ...) {
+  rev$events <- c(rev$events, list(list(...)))
+  rev
 }
 
 #' Create a new component evidence history record
@@ -76,56 +101,16 @@ new_component_evidence_history <- function(
   schema_version = MIGRATION_SCHEMA_VERSION,
   created_at = NULL
 ) {
-  if (!is.character(component_id) || length(component_id) != 1L || !nzchar(component_id)) {
-    cli::cli_abort(
-      "{.arg component_id} must be a non-empty string",
-      class = "sas2r_invalid_argument"
-    )
-  }
-  if (is.null(created_at)) {
-    created_at <- strftime(as.POSIXlt(Sys.time(), tz = "UTC"), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
-  }
-
+  abort_if(!is.character(component_id) || length(component_id) != 1L || !nzchar(component_id),
+    "{.arg component_id} must be a non-empty string", "sas2r_invalid_argument")
+  created_at <- created_at %||% utc_timestamp()
   revisions <- list()
   active_revision_id <- NULL
 
   if (!is.null(binding)) {
-    if (!inherits(binding, "sas2r_component_binding") && !is.list(binding)) {
-      cli::cli_abort(
-        "{.arg binding} must be a component binding object",
-        class = "sas2r_invalid_argument"
-      )
-    }
-    b_hash <- binding$binding_hash %||% binding$hash
-    if (is.null(b_hash) || !nzchar(b_hash)) {
-      cli::cli_abort(
-        "{.arg binding} must contain a valid binding_hash",
-        class = "sas2r_invalid_argument"
-      )
-    }
-    rev_id <- paste0("rev_", substr(b_hash, 1L, 16L))
-    initial_rev <- list(
-      component_id = component_id,
-      revision_id = rev_id,
-      binding = binding,
-      level = NULL,
-      coverage = character(),
-      basis_ids = character(),
-      blockers = character(),
-      runtime_deferred = NULL,
-      review_unavailable = FALSE,
-      created_at = created_at,
-      events = list(
-        list(
-          type = "binding_activated",
-          revision_id = rev_id,
-          binding_hash = b_hash,
-          created_at = created_at
-        )
-      )
-    )
-    revisions <- list(initial_rev)
-    active_revision_id <- rev_id
+    b_hash <- checked_binding_hash(binding)
+    active_revision_id <- paste0("rev_", substr(b_hash, 1L, 16L))
+    revisions <- list(started_revision(component_id, binding, b_hash, active_revision_id, created_at))
   }
 
   structure(
@@ -149,14 +134,7 @@ current_component_evidence <- function(history) {
   if (is.null(history) || length(history$revisions) == 0L) {
     return(NULL)
   }
-  if (!is.null(history$active_revision_id)) {
-    for (rev in history$revisions) {
-      if (identical(rev$revision_id, history$active_revision_id)) {
-        return(rev)
-      }
-    }
-  }
-  history$revisions[[length(history$revisions)]]
+  history$revisions[[active_revision_index(history)]]
 }
 
 #' Record review unavailable on the active component revision
@@ -170,33 +148,17 @@ current_component_evidence <- function(history) {
 #' @return Updated component evidence history object.
 #' @noRd
 record_review_unavailable <- function(history, reason = "review_unavailable", created_at = NULL) {
-  if (is.null(history) || length(history$revisions) == 0L) {
-    cli::cli_abort("History has no active revision to record review unavailable",
-                   class = "sas2r_invalid_state")
-  }
-  if (is.null(created_at)) {
-    created_at <- strftime(as.POSIXlt(Sys.time(), tz = "UTC"), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
-  }
+  abort_if(is.null(history) || length(history$revisions) == 0L,
+    "History has no active revision to record review unavailable", "sas2r_invalid_state")
   reason_str <- as.character(reason)
-  if (!length(reason_str) || !nzchar(reason_str[1L])) {
-    reason_str <- "review_unavailable"
-  }
+  if (!length(reason_str) || !nzchar(reason_str[1L])) reason_str <- "review_unavailable"
 
-  active_idx <- which(vapply(history$revisions, function(r) {
-    identical(r$revision_id, history$active_revision_id)
-  }, logical(1)))
-  if (length(active_idx) == 0L) active_idx <- length(history$revisions)
-
-  rev <- history$revisions[[active_idx]]
+  idx <- active_revision_index(history)
+  rev <- history$revisions[[idx]]
   rev$review_unavailable <- TRUE
   rev$blockers <- unique(c(rev$blockers, reason_str))
-  rev$events <- c(rev$events, list(list(
-    type = "review_unavailable",
-    reason = reason_str,
-    created_at = created_at
-  )))
-
-  history$revisions[[active_idx]] <- rev
+  history$revisions[[idx]] <- add_revision_event(rev, type = "review_unavailable",
+    reason = reason_str, created_at = created_at %||% utc_timestamp())
   history
 }
 
@@ -210,31 +172,15 @@ record_review_unavailable <- function(history, reason = "review_unavailable", cr
 #' @return Updated component evidence history object.
 #' @noRd
 record_runtime_deferred <- function(history, reason = "execute_disabled", created_at = NULL) {
-  if (is.null(history) || length(history$revisions) == 0L) {
-    return(history)
-  }
-  if (is.null(created_at)) {
-    created_at <- strftime(as.POSIXlt(Sys.time(), tz = "UTC"), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
-  }
+  if (is.null(history) || length(history$revisions) == 0L) return(history)
   reason_str <- as.character(reason)
-  if (!length(reason_str) || !nzchar(reason_str[1L])) {
-    reason_str <- "execute_disabled"
-  }
+  if (!length(reason_str) || !nzchar(reason_str[1L])) reason_str <- "execute_disabled"
 
-  active_idx <- which(vapply(history$revisions, function(r) {
-    identical(r$revision_id, history$active_revision_id)
-  }, logical(1)))
-  if (length(active_idx) == 0L) active_idx <- length(history$revisions)
-
-  rev <- history$revisions[[active_idx]]
+  idx <- active_revision_index(history)
+  rev <- history$revisions[[idx]]
   rev$runtime_deferred <- reason_str
-  rev$events <- c(rev$events, list(list(
-    type = "runtime_deferred",
-    reason = reason_str,
-    created_at = created_at
-  )))
-
-  history$revisions[[active_idx]] <- rev
+  history$revisions[[idx]] <- add_revision_event(rev, type = "runtime_deferred",
+    reason = reason_str, created_at = created_at %||% utc_timestamp())
   history
 }
 
@@ -261,41 +207,25 @@ record_completed_review <- function(
   findings = list(),
   created_at = NULL
 ) {
-  if (is.null(history) || length(history$revisions) == 0L) {
-    cli::cli_abort("History has no active revision to record review",
-                   class = "sas2r_invalid_state")
-  }
-  if (!is.character(verdict) || length(verdict) != 1L) {
-    cli::cli_abort("verdict must be a single string", class = "sas2r_invalid_argument")
-  }
-  if (is.null(created_at)) {
-    created_at <- strftime(as.POSIXlt(Sys.time(), tz = "UTC"), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
-  }
+  abort_if(is.null(history) || length(history$revisions) == 0L,
+    "History has no active revision to record review", "sas2r_invalid_state")
+  abort_if(!is.character(verdict) || length(verdict) != 1L,
+    "verdict must be a single string", "sas2r_invalid_argument")
+  created_at <- created_at %||% utc_timestamp()
 
   if (identical(verdict, "review_unavailable")) {
     return(record_review_unavailable(history, reason = "review_unavailable", created_at = created_at))
   }
 
-  active_idx <- which(vapply(history$revisions, function(r) {
-    identical(r$revision_id, history$active_revision_id)
-  }, logical(1)))
-  if (length(active_idx) == 0L) active_idx <- length(history$revisions)
+  active_idx <- active_revision_index(history)
 
   rev <- history$revisions[[active_idx]]
-  all_basis <- unique(c(rev$basis_ids, basis_id, basis_ids))
-  all_basis <- all_basis[!is.na(all_basis) & nzchar(all_basis)]
+  rev$basis_ids <- nonempty(unique(c(rev$basis_ids, basis_id, basis_ids)))
 
   if (identical(verdict, "repair_required")) {
     rev$blockers <- unique(c(rev$blockers, "repair_required"))
-    rev$basis_ids <- all_basis
-    rev$events <- c(rev$events, list(list(
-      type = "review_completed",
-      verdict = verdict,
-      basis_id = basis_id,
-      findings = as.list(findings),
-      created_at = created_at
-    )))
-    history$revisions[[active_idx]] <- rev
+    history$revisions[[active_idx]] <- add_revision_event(rev, type = "review_completed",
+      verdict = verdict, basis_id = basis_id, findings = as.list(findings), created_at = created_at)
     return(history)
   }
 
@@ -311,16 +241,9 @@ record_completed_review <- function(
     if (!is.null(runtime_deferred) && nzchar(runtime_deferred)) {
       rev$runtime_deferred <- as.character(runtime_deferred)
     }
-    rev$basis_ids <- all_basis
-    rev$events <- c(rev$events, list(list(
-      type = "review_completed",
-      verdict = verdict,
-      runtime_deferred = rev$runtime_deferred,
-      basis_ids = rev$basis_ids,
-      findings = as.list(findings),
-      created_at = created_at
-    )))
-    history$revisions[[active_idx]] <- rev
+    history$revisions[[active_idx]] <- add_revision_event(rev, type = "review_completed",
+      verdict = verdict, runtime_deferred = rev$runtime_deferred, basis_ids = rev$basis_ids,
+      findings = as.list(findings), created_at = created_at)
     return(history)
   }
 
@@ -351,120 +274,56 @@ promote_component_evidence <- function(
   basis_id = NULL,
   created_at = NULL
 ) {
-  if (is.null(history) || length(history$revisions) == 0L) {
-    cli::cli_abort("History has no active revision to promote",
-                   class = "sas2r_invalid_state")
-  }
-  if (!is.character(target_level) || length(target_level) != 1L || !target_level %in% COMPONENT_EVIDENCE_LEVELS) {
-    cli::cli_abort(
-      "invalid target evidence level: {.val {target_level}}; must be one of {.val {COMPONENT_EVIDENCE_LEVELS}}",
-      class = "sas2r_invalid_evidence_level"
-    )
-  }
-  if (is.null(created_at)) {
-    created_at <- strftime(as.POSIXlt(Sys.time(), tz = "UTC"), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
-  }
+  abort_if(is.null(history) || length(history$revisions) == 0L,
+    "History has no active revision to promote", "sas2r_invalid_state")
+  abort_if(!is.character(target_level) || length(target_level) != 1L ||
+             !target_level %in% COMPONENT_EVIDENCE_LEVELS,
+    "invalid target evidence level: {.val {target_level}}; must be one of {.val {COMPONENT_EVIDENCE_LEVELS}}",
+    "sas2r_invalid_evidence_level")
 
-  active_idx <- which(vapply(history$revisions, function(r) {
-    identical(r$revision_id, history$active_revision_id)
-  }, logical(1)))
-  if (length(active_idx) == 0L) active_idx <- length(history$revisions)
-
+  active_idx <- active_revision_index(history)
   rev <- history$revisions[[active_idx]]
   curr_level <- rev$level
-
-  if (isTRUE(rev$review_unavailable)) {
-    cli::cli_abort(
-      "Cannot promote component evidence while review is unavailable",
-      class = "sas2r_invalid_evidence_promotion"
-    )
-  }
-  if (length(rev$blockers) > 0L) {
-    cli::cli_abort(
-      "Cannot promote component evidence with active blockers: {.val {rev$blockers}}",
-      class = "sas2r_invalid_evidence_promotion"
-    )
+  here <- environment()
+  refuse_if <- function(problem, message) {
+    abort_if(problem, message, "sas2r_invalid_evidence_promotion", here)
   }
 
+  refuse_if(isTRUE(rev$review_unavailable),
+    "Cannot promote component evidence while review is unavailable")
+  refuse_if(length(rev$blockers) > 0L,
+    "Cannot promote component evidence with active blockers: {.val {rev$blockers}}")
   curr_rank <- if (!is.null(curr_level)) match(curr_level, COMPONENT_EVIDENCE_LEVELS) else 0L
   target_rank <- match(target_level, COMPONENT_EVIDENCE_LEVELS)
+  refuse_if(target_rank < curr_rank,
+    "Cannot demote component evidence from {.val {curr_level}} to {.val {target_level}}")
 
-  if (target_rank < curr_rank) {
-    cli::cli_abort(
-      "Cannot demote component evidence from {.val {curr_level}} to {.val {target_level}}",
-      class = "sas2r_invalid_evidence_promotion"
-    )
-  }
+  supplied_basis <- nonempty(unique(c(basis_id, basis_ids)))
+  cov_vec <- nonempty(unique(as.character(coverage)))
 
-  supplied_basis <- unique(c(basis_id, basis_ids))
-  supplied_basis <- supplied_basis[!is.na(supplied_basis) & nzchar(supplied_basis)]
-  cov_vec <- if (!is.null(coverage)) unique(as.character(coverage)) else character()
-  cov_vec <- cov_vec[!is.na(cov_vec) & nzchar(cov_vec)]
-
-  is_advancement <- is.null(curr_level) || !identical(curr_level, target_level)
-
-  # Monotonic ladder verification
-  if (identical(target_level, "reviewed_only")) {
-    if (is.null(curr_level)) {
-      cli::cli_abort(
-        "reviewed_only requires completed review via record_completed_review()",
-        class = "sas2r_invalid_evidence_promotion"
-      )
-    }
-  } else if (identical(target_level, "runtime_verified")) {
-    if (is.null(curr_level) || !curr_level %in% c("reviewed_only", "runtime_verified", "output_verified", "reference_validated")) {
-      cli::cli_abort(
-        "runtime_verified requires completed review (reviewed_only); current level is {.val {curr_level %||% 'none'}}",
-        class = "sas2r_invalid_evidence_promotion"
-      )
-    }
-    if (is_advancement && length(cov_vec) == 0L && length(supplied_basis) == 0L) {
-      cli::cli_abort(
-        "runtime_verified requires non-empty execution coverage",
-        class = "sas2r_invalid_evidence_promotion"
-      )
-    }
-  } else if (identical(target_level, "output_verified")) {
-    if (is.null(curr_level) || !curr_level %in% c("runtime_verified", "output_verified", "reference_validated")) {
-      cli::cli_abort(
-        "output_verified requires prior runtime_verified level; current level is {.val {curr_level %||% 'none'}}",
-        class = "sas2r_invalid_evidence_promotion"
-      )
-    }
-    if (is_advancement && length(cov_vec) == 0L && length(supplied_basis) == 0L) {
-      cli::cli_abort(
-        "output_verified requires output coverage or basis identifier",
-        class = "sas2r_invalid_evidence_promotion"
-      )
-    }
-  } else if (identical(target_level, "reference_validated")) {
-    if (is.null(curr_level) || !curr_level %in% c("output_verified", "reference_validated")) {
-      cli::cli_abort(
-        "reference_validated requires prior output_verified level; current level is {.val {curr_level %||% 'none'}}",
-        class = "sas2r_invalid_evidence_promotion"
-      )
-    }
-    if (is_advancement && length(supplied_basis) == 0L) {
-      cli::cli_abort(
-        "reference_validated requires reference comparison basis identifiers",
-        class = "sas2r_invalid_evidence_promotion"
-      )
-    }
+  # Each level follows the one before it, and reaching it takes evidence of its
+  # own: what must have come first, then what must be supplied.
+  needs <- switch(target_level,
+    runtime_verified = c("completed review (reviewed_only)", "non-empty execution coverage"),
+    output_verified = c("prior runtime_verified level", "output coverage or basis identifier"),
+    reference_validated = c("prior output_verified level", "reference comparison basis identifiers"))
+  if (is.null(needs)) {
+    refuse_if(is.null(curr_level),
+      "reviewed_only requires completed review via record_completed_review()")
+  } else {
+    refuse_if(curr_rank < target_rank - 1L,
+      "{target_level} requires {needs[[1L]]}; current level is {.val {curr_level %||% 'none'}}")
+    supplied <- c(supplied_basis, if (!identical(target_level, "reference_validated")) cov_vec)
+    refuse_if(!identical(curr_level, target_level) && length(supplied) == 0L,
+      "{target_level} requires {needs[[2L]]}")
   }
 
   rev$level <- target_level
   rev$coverage <- unique(c(rev$coverage, cov_vec))
   rev$basis_ids <- unique(c(rev$basis_ids, supplied_basis))
-  rev$events <- c(rev$events, list(list(
-    type = "evidence_promoted",
-    from_level = curr_level,
-    to_level = target_level,
-    coverage = rev$coverage,
-    basis_ids = rev$basis_ids,
-    created_at = created_at
-  )))
-
-  history$revisions[[active_idx]] <- rev
+  history$revisions[[active_idx]] <- add_revision_event(rev, type = "evidence_promoted",
+    from_level = curr_level, to_level = target_level, coverage = rev$coverage,
+    basis_ids = rev$basis_ids, created_at = created_at %||% utc_timestamp())
   history
 }
 
@@ -479,53 +338,15 @@ promote_component_evidence <- function(
 #' @return Updated component evidence history object with new active revision.
 #' @noRd
 activate_component_binding <- function(history, binding, created_at = NULL) {
-  if (is.null(history) || !inherits(history, "sas2r_component_evidence_history") && !is.list(history)) {
-    cli::cli_abort("{.arg history} must be a component evidence history object",
-                   class = "sas2r_invalid_argument")
+  abort_if(is.null(history) || !inherits(history, "sas2r_component_evidence_history") && !is.list(history),
+    "{.arg history} must be a component evidence history object", "sas2r_invalid_argument")
+  b_hash <- checked_binding_hash(binding)
+  rev_id <- paste0("rev_", substr(b_hash, 1L, 16L))
+  if (rev_id %in% vapply(history$revisions, function(r) r$revision_id, character(1))) {
+    rev_id <- paste0(rev_id, "_", length(history$revisions) + 1L)
   }
-  if (!inherits(binding, "sas2r_component_binding") && !is.list(binding)) {
-    cli::cli_abort("{.arg binding} must be a component binding object",
-                   class = "sas2r_invalid_argument")
-  }
-  b_hash <- binding$binding_hash %||% binding$hash
-  if (is.null(b_hash) || !nzchar(b_hash)) {
-    cli::cli_abort("{.arg binding} must contain a valid binding_hash",
-                   class = "sas2r_invalid_argument")
-  }
-  if (is.null(created_at)) {
-    created_at <- strftime(as.POSIXlt(Sys.time(), tz = "UTC"), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
-  }
-
-  rev_num <- length(history$revisions) + 1L
-  base_rev_id <- paste0("rev_", substr(b_hash, 1L, 16L))
-  existing_ids <- vapply(history$revisions, function(r) r$revision_id, character(1))
-  rev_id <- base_rev_id
-  if (rev_id %in% existing_ids) {
-    rev_id <- paste0(base_rev_id, "_", rev_num)
-  }
-
-  new_rev <- list(
-    component_id = history$component_id,
-    revision_id = rev_id,
-    binding = binding,
-    level = NULL,
-    coverage = character(),
-    basis_ids = character(),
-    blockers = character(),
-    runtime_deferred = NULL,
-    review_unavailable = FALSE,
-    created_at = created_at,
-    events = list(
-      list(
-        type = "binding_activated",
-        revision_id = rev_id,
-        binding_hash = b_hash,
-        created_at = created_at
-      )
-    )
-  )
-
-  history$revisions <- c(history$revisions, list(new_rev))
+  history$revisions <- c(history$revisions, list(started_revision(
+    history$component_id, binding, b_hash, rev_id, created_at %||% utc_timestamp())))
   history$active_revision_id <- rev_id
   history
 }
@@ -554,10 +375,8 @@ activate_component_binding <- function(history, binding, created_at = NULL) {
 #'   }
 #' @noRd
 evidence_for_output_lineage <- function(graph, histories, target_id) {
-  if (is.null(target_id) || !is.character(target_id) || length(target_id) != 1L || !nzchar(target_id)) {
-    cli::cli_abort("{.arg target_id} must be a non-empty string",
-                   class = "sas2r_invalid_argument")
-  }
+  abort_if(!is.character(target_id) || length(target_id) != 1L || !nzchar(target_id),
+    "{.arg target_id} must be a non-empty string", "sas2r_invalid_argument")
 
   nodes <- if (is.list(graph) && !is.null(graph$nodes)) graph$nodes else tibble::tibble()
   edges <- if (is.list(graph) && !is.null(graph$edges)) graph$edges else tibble::tibble()
@@ -648,7 +467,7 @@ evidence_for_output_lineage <- function(graph, histories, target_id) {
 
   # Stable order if graph schedule is available
   if (is.list(graph) && !is.null(graph$nodes) && nrow(graph$nodes) > 0L) {
-    sched <- tryCatch(stable_dependency_schedule(graph), error = function(e) NULL)
+    sched <- or_null(stable_dependency_schedule(graph))
     if (!is.null(sched) && nrow(sched) > 0L) {
       ordered_cids <- sched$component_id[sched$component_id %in% upstream_cids]
       remaining <- setdiff(upstream_cids, ordered_cids)
@@ -666,53 +485,25 @@ evidence_for_output_lineage <- function(graph, histories, target_id) {
 
   for (cid in upstream_cids) {
     h <- hist_map[[cid]]
-    if (is.null(h)) {
+    ev <- if (!is.null(h)) current_component_evidence(h)
+    if (is.null(ev)) {
       ev <- list(
         component_id = cid,
         revision_id = NA_character_,
         level = NULL,
         coverage = character(),
         basis_ids = character(),
-        blockers = "missing_evidence_history",
+        blockers = if (is.null(h)) "missing_evidence_history" else "no_revisions",
         runtime_deferred = NULL,
         review_unavailable = TRUE
       )
-      has_review_unavail <- TRUE
-      has_unreviewed <- TRUE
-      all_blockers <- unique(c(all_blockers, "missing_evidence_history"))
-    } else {
-      ev <- current_component_evidence(h)
-      if (is.null(ev)) {
-        ev <- list(
-          component_id = cid,
-          revision_id = NA_character_,
-          level = NULL,
-          coverage = character(),
-          basis_ids = character(),
-          blockers = "no_revisions",
-          runtime_deferred = NULL,
-          review_unavailable = TRUE
-        )
-        has_review_unavail <- TRUE
-        has_unreviewed <- TRUE
-        all_blockers <- unique(c(all_blockers, "no_revisions"))
-      } else {
-        if (isTRUE(ev$review_unavailable)) {
-          has_review_unavail <- TRUE
-        }
-        if (length(ev$blockers) > 0L) {
-          all_blockers <- unique(c(all_blockers, ev$blockers))
-        }
-        if (!is.null(ev$runtime_deferred) && nzchar(ev$runtime_deferred)) {
-          all_deferred[[cid]] <- ev$runtime_deferred
-        }
-        if (is.null(ev$level)) {
-          has_unreviewed <- TRUE
-        } else {
-          levels <- c(levels, ev$level)
-        }
-      }
     }
+    if (isTRUE(ev$review_unavailable)) has_review_unavail <- TRUE
+    if (length(ev$blockers) > 0L) all_blockers <- unique(c(all_blockers, ev$blockers))
+    if (!is.null(ev$runtime_deferred) && nzchar(ev$runtime_deferred)) {
+      all_deferred[[cid]] <- ev$runtime_deferred
+    }
+    if (is.null(ev$level)) has_unreviewed <- TRUE else levels <- c(levels, ev$level)
     comp_ev_map[[cid]] <- ev
   }
 
@@ -744,8 +535,7 @@ evidence_for_output_lineage <- function(graph, histories, target_id) {
 
 # Keep the mechanical gate attached to the revision that was checked.
 record_program_checks <- function(history, checks) {
-  idx <- match(history$active_revision_id,
-               vapply(history$revisions, `[[`, character(1), "revision_id"))
+  idx <- active_revision_index(history)
   history$revisions[[idx]]$mechanical_check <- list(check_id = checks$check_id, pass = isTRUE(checks$pass))
   history$revisions[[idx]]$blockers <- unique(c(
     setdiff(history$revisions[[idx]]$blockers, "mechanical_checks_failed"),
@@ -757,11 +547,10 @@ record_program_checks <- function(history, checks) {
 # Record execution independently of review completion. A passed smoke run is
 # still observable when an unavailable review prevents evidence promotion.
 record_program_smoke <- function(history, result) {
-  idx <- match(history$active_revision_id,
-               vapply(history$revisions, `[[`, character(1), "revision_id"))
+  idx <- active_revision_index(history)
   rev <- history$revisions[[idx]]
   rev$runtime_deferred <- NULL
-  rev$events <- c(rev$events, list(list(
+  rev <- add_revision_event(rev,
     type = "program_smoke",
     record_path = result$record_path,
     raw_output_retention = result$raw_output_retention,
@@ -771,8 +560,8 @@ record_program_smoke <- function(history, result) {
     population_checks = result$population_checks,
     log_notes = result$log_notes,
     execution_id = result$execution_id,
-    created_at = strftime(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
-  )))
+    created_at = utc_timestamp()
+  )
   rev$blockers <- rev$blockers[rev$blockers != "smoke_failed" & !startsWith(rev$blockers, "blocked_by:")]
   if (!is.null(result$blocked_by)) {
     rev$blockers <- c(rev$blockers, paste0("blocked_by:", result$blocked_by))
@@ -799,14 +588,12 @@ record_bundle_execution <- function(history, attempt) {
   record_path <- file.path(attempt$attempt_dir, "record.json")
   recorded <- any(vapply(rev$events, function(e)
     identical(e$type, "bundle_execution") && identical(e$record_path, record_path), logical(1)))
-  if (!recorded) rev$events <- c(rev$events, list(list(
+  if (!recorded) rev <- add_revision_event(rev,
     type = "bundle_execution", status = "passed", attempt_id = attempt$attempt_id,
     binding_hash = binding, record_path = record_path,
     created_at = attempt$completed_at
-  )))
-  idx <- match(history$active_revision_id,
-    vapply(history$revisions, `[[`, character(1), "revision_id"))
-  history$revisions[[idx]] <- rev
+  )
+  history$revisions[[active_revision_index(history)]] <- rev
   if (identical(rev$level, "reviewed_only") && !isTRUE(rev$review_unavailable) && !length(rev$blockers)) {
     history <- promote_component_evidence(history, "runtime_verified",
       coverage = paste0("call:", cid), basis_id = attempt$attempt_id)

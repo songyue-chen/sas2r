@@ -7,8 +7,23 @@ semantic_registry_abort <- function(message) {
   cli::cli_abort(message, class = "sas2r_semantic_registry_error")
 }
 
+semantic_registry_abort_if <- function(problem, message) if (problem) semantic_registry_abort(message)
+
+# Stop unless `x` is a mapping of distinct named fields: all of `required`, and
+# nothing beyond those and `optional`.
+check_semantic_fields <- function(x, label, required, optional = character()) {
+  semantic_registry_abort_if(!is_named_list(x), sprintf("%s must be a named mapping.", label))
+  semantic_registry_abort_if(anyDuplicated(names(x)), sprintf("%s has a duplicate field.", label))
+  missing <- setdiff(required, names(x))
+  semantic_registry_abort_if(length(missing),
+    sprintf("%s is missing field(s): %s.", label, paste(missing, collapse = ", ")))
+  unknown <- setdiff(names(x), c(required, optional))
+  semantic_registry_abort_if(length(unknown),
+    sprintf("%s has unknown field(s): %s.", label, paste(unknown, collapse = ", ")))
+}
+
 semantic_registry_scalar <- function(x) {
-  is.character(x) && length(x) == 1L && !is.na(x) && nzchar(trimws(x))
+  is_scalar_character(x, TRUE) && nzchar(trimws(x))
 }
 
 semantic_registry_date <- function(x) {
@@ -25,13 +40,10 @@ semantic_executable_rule_ids <- function() {
     return(.semantic_registry_env$executable_ids)
   }
   dir <- system.file("rulebook", package = "sas2r")
-  functions <- yaml::read_yaml(
-    file.path(dir, "functions.yml"), eval.expr = FALSE
-  )
-  operators <- yaml::read_yaml(
-    file.path(dir, "operators.yml"), eval.expr = FALSE
-  )
-  procs <- yaml::read_yaml(file.path(dir, "procs.yml"), eval.expr = FALSE)
+  rules <- function(name) yaml::read_yaml(file.path(dir, paste0(name, ".yml")), eval.expr = FALSE)
+  functions <- rules("functions")
+  operators <- rules("operators")
+  procs <- rules("procs")
   proc_names <- names(Filter(
     function(entry) entry$status %in% c("supported", "partial"),
     procs
@@ -50,66 +62,24 @@ semantic_executable_rule_ids <- function() {
 
 validate_semantic_source <- function(source, owner, index) {
   label <- sprintf("%s source %d", owner, index)
-  if (!is.list(source) || is.null(names(source)) || any(!nzchar(names(source)))) {
-    semantic_registry_abort(sprintf("%s must be a named mapping.", label))
-  }
-  if (anyDuplicated(names(source))) {
-    semantic_registry_abort(sprintf("%s has a duplicate field.", label))
-  }
-  required <- c("url", "accessed")
-  allowed <- c(required, "version")
-  missing <- setdiff(required, names(source))
-  unknown <- setdiff(names(source), allowed)
-  if (length(missing)) {
-    semantic_registry_abort(sprintf(
-      "%s is missing field(s): %s.", label, paste(missing, collapse = ", ")
-    ))
-  }
-  if (length(unknown)) {
-    semantic_registry_abort(sprintf(
-      "%s has unknown field(s): %s.", label, paste(unknown, collapse = ", ")
-    ))
-  }
-  if (!semantic_registry_scalar(source$url) ||
-      !grepl("^https://[^[:space:]]+$", source$url)) {
-    semantic_registry_abort(sprintf("%s url must be a non-empty HTTPS URL.", label))
-  }
-  if (!semantic_registry_date(source$accessed)) {
-    semantic_registry_abort(sprintf(
+  check_semantic_fields(source, label, c("url", "accessed"), "version")
+  semantic_registry_abort_if(!semantic_registry_scalar(source$url) ||
+      !grepl("^https://[^[:space:]]+$", source$url),
+    sprintf("%s url must be a non-empty HTTPS URL.", label))
+  semantic_registry_abort_if(!semantic_registry_date(source$accessed),
+    sprintf(
       "%s accessed must be a valid YYYY-MM-DD date.", label
     ))
-  }
-  if (!is.null(source$version) && !semantic_registry_scalar(source$version)) {
-    semantic_registry_abort(sprintf("%s version must be a non-empty string.", label))
-  }
+  semantic_registry_abort_if(!is.null(source$version) && !semantic_registry_scalar(source$version),
+    sprintf("%s version must be a non-empty string.", label))
   invisible(source)
 }
 
 validate_semantic_entry <- function(entry, id) {
-  if (!is.list(entry) || is.null(names(entry)) || any(!nzchar(names(entry)))) {
-    semantic_registry_abort(sprintf("Semantic entry %s must be a named mapping.", id))
-  }
-  if (anyDuplicated(names(entry))) {
-    semantic_registry_abort(sprintf("Semantic entry %s has a duplicate field.", id))
-  }
-  required <- c(
+  check_semantic_fields(entry, paste("Semantic entry", id), c(
     "classification", "sas_default", "r_default", "strategy",
     "implementation_status", "risk", "scope", "sources", "edge_cases"
-  )
-  missing <- setdiff(required, names(entry))
-  unknown <- setdiff(names(entry), required)
-  if (length(missing)) {
-    semantic_registry_abort(sprintf(
-      "Semantic entry %s is missing field(s): %s.",
-      id, paste(missing, collapse = ", ")
-    ))
-  }
-  if (length(unknown)) {
-    semantic_registry_abort(sprintf(
-      "Semantic entry %s has unknown field(s): %s.",
-      id, paste(unknown, collapse = ", ")
-    ))
-  }
+  ))
 
   enums <- list(
     classification = c("equivalent", "adapter_required", "known_divergence", "unsupported"),
@@ -117,133 +87,93 @@ validate_semantic_entry <- function(entry, id) {
     risk = c("low", "medium", "high")
   )
   for (field in names(enums)) {
-    if (!semantic_registry_scalar(entry[[field]]) ||
-        !entry[[field]] %in% enums[[field]]) {
-      semantic_registry_abort(sprintf(
+    semantic_registry_abort_if(!semantic_registry_scalar(entry[[field]]) ||
+        !entry[[field]] %in% enums[[field]],
+      sprintf(
         "Semantic entry %s has invalid %s.", id, field
       ))
-    }
   }
-  if (identical(entry$implementation_status, "verified")) {
-    semantic_registry_abort(sprintf(
+  semantic_registry_abort_if(identical(entry$implementation_status, "verified"),
+    sprintf(
       paste0(
         "Semantic entry %s cannot be verified in schema version 1 ",
         "without machine-checkable fixture provenance."
       ),
       id
     ))
-  }
   for (field in c("sas_default", "r_default", "strategy", "scope")) {
-    if (!semantic_registry_scalar(entry[[field]])) {
-      semantic_registry_abort(sprintf(
+    semantic_registry_abort_if(!semantic_registry_scalar(entry[[field]]),
+      sprintf(
         "Semantic entry %s field %s must be a non-empty string.", id, field
       ))
-    }
   }
-  if (!is.list(entry$sources) || length(entry$sources) == 0L) {
-    semantic_registry_abort(sprintf(
+  semantic_registry_abort_if(!is.list(entry$sources) || length(entry$sources) == 0L,
+    sprintf(
       "Semantic entry %s sources must be a non-empty list.", id
     ))
-  }
   for (index in seq_along(entry$sources)) {
     validate_semantic_source(entry$sources[[index]], id, index)
   }
-  if (!is.character(entry$edge_cases) || length(entry$edge_cases) == 0L ||
+  semantic_registry_abort_if(!is.character(entry$edge_cases) || length(entry$edge_cases) == 0L ||
       anyNA(entry$edge_cases) || any(!nzchar(entry$edge_cases)) ||
       any(!grepl("^[a-z][a-z0-9_]*$", entry$edge_cases)) ||
-      anyDuplicated(entry$edge_cases)) {
-    semantic_registry_abort(sprintf(
+      anyDuplicated(entry$edge_cases),
+    sprintf(
       "Semantic entry %s edge_cases must be unique non-empty identifiers.", id
     ))
-  }
-  if (identical(entry$classification, "unsupported") &&
-      !identical(entry$implementation_status, "deferred")) {
-    semantic_registry_abort(sprintf(
+  semantic_registry_abort_if(identical(entry$classification, "unsupported") &&
+      !identical(entry$implementation_status, "deferred"),
+    sprintf(
       "Unsupported semantic entry %s must be deferred.", id
     ))
-  }
   invisible(entry)
 }
 
 validate_semantic_registry <- function(registry, enforce_surface = TRUE) {
-  if (!is.list(registry) || is.null(names(registry))) {
-    semantic_registry_abort("Semantic registry must be a named mapping.")
-  }
-  if (anyDuplicated(names(registry))) {
-    semantic_registry_abort("Semantic registry has a duplicate field.")
-  }
-  required <- c("schema_version", "rules", "known_domains")
-  missing <- setdiff(required, names(registry))
-  unknown <- setdiff(names(registry), required)
-  if (length(missing)) {
-    semantic_registry_abort(sprintf(
-      "Semantic registry is missing field(s): %s.", paste(missing, collapse = ", ")
-    ))
-  }
-  if (length(unknown)) {
-    semantic_registry_abort(sprintf(
-      "Semantic registry has unknown field(s): %s.", paste(unknown, collapse = ", ")
-    ))
-  }
-  if (!is.integer(registry$schema_version) ||
-      !identical(registry$schema_version, 1L)) {
-    semantic_registry_abort("Semantic registry schema_version must be integer 1.")
-  }
+  check_semantic_fields(registry, "Semantic registry", c("schema_version", "rules", "known_domains"))
+  semantic_registry_abort_if(!is.integer(registry$schema_version) ||
+      !identical(registry$schema_version, 1L),
+    "Semantic registry schema_version must be integer 1.")
   for (field in c("rules", "known_domains")) {
     entries <- registry[[field]]
-    if (!is.list(entries) || length(entries) == 0L || is.null(names(entries)) ||
-        any(!nzchar(names(entries))) || anyDuplicated(names(entries))) {
-      semantic_registry_abort(sprintf(
+    semantic_registry_abort_if(!is_named_list(entries) || length(entries) == 0L || anyDuplicated(names(entries)),
+      sprintf(
         "Semantic registry %s must be a non-empty uniquely named mapping.", field
       ))
-    }
   }
   rule_ids <- names(registry$rules)
   valid_rule_ids <- vapply(rule_ids, function(id) {
     if (!identical(id, tolower(id))) return(FALSE)
-    if (startsWith(id, "functions.")) {
-      return(grepl("^[a-z][a-z0-9_]*$", sub("^functions\\.", "", id)))
-    }
-    if (startsWith(id, "operators.")) {
-      name <- sub("^operators\\.", "", id)
-      return(grepl("^[a-z][a-z0-9_]*$", name) ||
-               name %in% c("=", "^=", "~=", "||", "**"))
-    }
-    if (startsWith(id, "procs.")) {
-      return(grepl("^[a-z][a-z0-9_]*$", sub("^procs\\.", "", id)))
-    }
-    FALSE
+    name <- sub("^(functions|operators|procs)\\.", "", id)
+    name != id && (grepl("^[a-z][a-z0-9_]*$", name) ||
+      startsWith(id, "operators.") && name %in% c("=", "^=", "~=", "||", "**"))
   }, logical(1))
-  if (!all(valid_rule_ids)) {
-    semantic_registry_abort(sprintf(
+  semantic_registry_abort_if(!all(valid_rule_ids),
+    sprintf(
       "Semantic registry has invalid rule id(s): %s.",
       paste(rule_ids[!valid_rule_ids], collapse = ", ")
     ))
-  }
   if (isTRUE(enforce_surface)) {
     absent <- setdiff(rule_ids, semantic_executable_rule_ids())
-    if (length(absent)) {
-      semantic_registry_abort(sprintf(
+    semantic_registry_abort_if(length(absent),
+      sprintf(
         "Semantic rule id(s) absent from executable surface: %s.",
         paste(absent, collapse = ", ")
       ))
-    }
   }
   domain_ids <- names(registry$known_domains)
-  if (any(!grepl("^[a-z][a-z0-9_]*$", domain_ids))) {
-    semantic_registry_abort(sprintf(
+  semantic_registry_abort_if(any(!grepl("^[a-z][a-z0-9_]*$", domain_ids)),
+    sprintf(
       "Semantic registry has invalid known domain id(s): %s.",
       paste(domain_ids[!grepl("^[a-z][a-z0-9_]*$", domain_ids)], collapse = ", ")
     ))
-  }
   for (id in rule_ids) validate_semantic_entry(registry$rules[[id]], id)
   for (id in domain_ids) {
     validate_semantic_entry(registry$known_domains[[id]], paste0("known_domains.", id))
-    if (!identical(registry$known_domains[[id]]$implementation_status, "deferred")) {
-      semantic_registry_abort(sprintf(
+    semantic_registry_abort_if(!identical(registry$known_domains[[id]]$implementation_status, "deferred"),
+      sprintf(
         "Known domain %s must have implementation_status deferred.", id
       ))
-    }
   }
   registry
 }
@@ -256,11 +186,10 @@ load_semantic_registry <- function(path = NULL) {
   if (is.null(path)) {
     path <- file.path(system.file("rulebook", package = "sas2r"), "semantics.yml")
   }
-  if (!semantic_registry_scalar(path) || !file.exists(path)) {
-    semantic_registry_abort(sprintf(
+  semantic_registry_abort_if(!semantic_registry_scalar(path) || !file.exists(path),
+    sprintf(
       "Semantic registry file does not exist: %s.", paste(path, collapse = ", ")
     ))
-  }
   registry <- tryCatch(
     yaml::read_yaml(path, eval.expr = FALSE),
     error = function(e) semantic_registry_abort(sprintf(
@@ -273,9 +202,8 @@ load_semantic_registry <- function(path = NULL) {
 }
 
 semantic_rule <- function(id, registry = load_semantic_registry()) {
-  if (!semantic_registry_scalar(id)) {
-    semantic_registry_abort("Semantic rule id must be a non-empty string.")
-  }
+  semantic_registry_abort_if(!semantic_registry_scalar(id),
+    "Semantic rule id must be a non-empty string.")
   if (startsWith(id, "known_domains.")) {
     return(registry$known_domains[[sub("^known_domains\\.", "", id)]])
   }
@@ -289,7 +217,7 @@ semantic_data_step_expressions <- function(project) {
   expressions <- character()
   for (id in ids[!is.na(ids)]) {
     unit <- project$statements[project$statements$unit_id == id, ]
-    ir <- tryCatch(parse_data_step(unit), error = function(e) NULL)
+    ir <- or_null(parse_data_step(unit))
     if (is.null(ir) || !length(ir$steps)) next
     for (step in ir$steps) {
       for (field in intersect(c("cond", "expr"), names(step))) {

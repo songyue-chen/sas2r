@@ -36,3 +36,27 @@ path_is_absolute_or_escaping <- function(path) {
   !length(components) || any(!nzchar(components)) ||
     any(components %in% c(".", ".."))
 }
+
+# Stop with a classed error when `problem` is TRUE. The message is filled in
+# from the calling function, which is also the one the error names.
+abort_if <- function(problem, message, class, .envir = parent.frame()) {
+  if (problem) cli::cli_abort(message, class = class, call = .envir, .envir = .envir)
+}
+
+# The value of an expression, or NULL when it raises an error.
+or_null <- function(expr) tryCatch(expr, error = function(e) NULL)
+
+# The entries that are neither missing nor empty text.
+nonempty <- function(x) x[!is.na(x) & nzchar(x)]
+
+# A list in which every entry has a name.
+is_named_list <- function(x) {
+  is.list(x) && !is.null(names(x)) && all(nzchar(names(x)))
+}
+
+# A full path written with forward slashes, whether or not it is there.
+slash_path <- function(path) normalizePath(path, winslash = "/", mustWork = FALSE)
+
+utc_timestamp <- function(time = Sys.time()) {
+  strftime(time, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+}

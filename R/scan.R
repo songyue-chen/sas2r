@@ -1,7 +1,9 @@
 read_sas_source <- function(path) {
   text <- readLines(path, warn = FALSE, encoding = "UTF-8")
   valid <- iconv(text, from = "UTF-8", to = "UTF-8")
-  if (anyNA(valid)) cli::cli_abort("Source {.path {path}} has invalid UTF-8 at line {which(is.na(valid))[1L]}; convert it from its original encoding to UTF-8 before translation", class = "sas2r_source_encoding_error")
+  abort_if(anyNA(valid),
+    "Source {.path {path}} has invalid UTF-8 at line {which(is.na(valid))[1L]}; convert it from its original encoding to UTF-8 before translation",
+    "sas2r_source_encoding_error")
   if (length(valid)) valid[1L] <- sub("^\ufeff", "", valid[1L])
   valid
 }
@@ -609,7 +611,7 @@ sas_statements <- function(text, source_file = NULL) {
 #' @return Length-1 character string of formatted SAS statements.
 #' @noRd
 format_sas_statements <- function(text) {
-  if (is.null(text) || !length(text)) return("")
+  if (!length(text)) return("")
   text <- as.character(text)
   text <- text[!is.na(text) & nzchar(trimws(text))]
   if (!length(text)) return("")

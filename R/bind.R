@@ -7,7 +7,7 @@
 fast_bind <- function(lst, default_tibble) {
   if (!length(lst)) return(default_tibble)
   cols <- names(default_tibble)
-  if (is.null(cols) || length(cols) == 0L) {
+  if (length(cols) == 0L) {
     return(tibble::as_tibble(lst[[1]]))
   }
   non_empty <- lst[vapply(lst, function(x) nrow(x) > 0L, logical(1))]
@@ -17,10 +17,10 @@ fast_bind <- function(lst, default_tibble) {
   for (nm in cols) {
     proto_val <- default_tibble[[nm]]
     col_vals <- lapply(non_empty, function(x) {
-      if (is.null(x[[nm]])) rep(proto_val[NA_integer_], nrow(x)) else x[[nm]]
+      x[[nm]] %||% rep(proto_val[NA_integer_], nrow(x))
     })
     val <- unlist(col_vals, use.names = FALSE)
-    res[[nm]] <- if (is.null(val)) default_tibble[[nm]] else val
+    res[[nm]] <- val %||% default_tibble[[nm]]
   }
   tibble::as_tibble(res)
 }

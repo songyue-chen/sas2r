@@ -139,8 +139,7 @@ print.sas2r_profile <- function(x, ...) {
 
 
 validate_comparison_profile <- function(profile) {
-  if (!inherits(profile, "sas2r_profile")) {
-    cli::cli_abort("profile must be created by compare_profile().", class = "sas2r_invalid_argument")
-  }
+  abort_if(!inherits(profile, "sas2r_profile"),
+    "profile must be created by compare_profile().", "sas2r_invalid_argument")
   invisible(profile)
 }

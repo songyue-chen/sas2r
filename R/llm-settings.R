@@ -19,8 +19,7 @@ llm_settings_key <- function(llm, capabilities, parameters) {
   as.character(cli::hash_sha256(jsonlite::toJSON(list(
     provider = llm$provider, endpoint = llm$endpoint,
     model = capabilities$model %||% llm$model, api_version = llm$api_version,
-    connector_version = if (isTRUE(attr(llm, "is_ellmer")))
-      as.character(utils::packageVersion("ellmer")) else NULL,
+    connector_version = if (isTRUE(attr(llm, "is_ellmer"))) as.character(utils::packageVersion("ellmer")),
     capability_hash = capabilities$record_hash,
     parameters = parameters[sort(names(parameters))]
   ), auto_unbox = TRUE, null = "null", digits = NA)))
@@ -106,7 +105,7 @@ settings_event <- function(llm, capabilities, parameters, status, log_dir) {
     timestamp = usage_timestamp(), agent = "settings", type = status,
     provider = llm$provider, resolved_model = capabilities$model %||% llm$model,
     requested_parameters = parameters,
-    effective_parameters = if (status %in% c("verified", "cached")) parameters else NULL,
+    effective_parameters = if (status %in% c("verified", "cached")) parameters,
     capability_hash = capabilities$record_hash
   )
   llm_log(entry, dir = log_dir, redactor = llm_audit_redactor(llm))
