@@ -13,13 +13,13 @@
 #' @return A lowercase character vector of proc names, possibly empty.
 #' @noRd
 unit_proc_names <- function(unit_stmts) {
-  if (is.null(unit_stmts) || !is.data.frame(unit_stmts) ||
+  if (!is.data.frame(unit_stmts) ||
       nrow(unit_stmts) == 0L) {
     return(character(0))
   }
   if ("proc" %in% names(unit_stmts)) {
     vals <- trimws(as.character(unit_stmts$proc))
-    vals <- vals[!is.na(vals) & nzchar(vals)]
+    vals <- nonempty(vals)
     if (length(vals)) return(unique(tolower(vals)))
   }
   if (!"text" %in% names(unit_stmts)) return(character(0))
@@ -43,7 +43,6 @@ unit_proc_names <- function(unit_stmts) {
 #' @param context Review context list containing SAS source, contract, interfaces, helper guarantees, etc.
 #' @param llm `sas2r_llm` instance.
 #' @param usage Optional usage budget.
-#' @param limits Optional limits list.
 #' @param history Optional component evidence history object.
 #' @param paths Optional migration paths list.
 #' @param project_dir Optional project directory.
@@ -58,7 +57,6 @@ review_program_revision <- function(
   context,
   llm = NULL,
   usage = NULL,
-  limits = NULL,
   history = NULL,
   paths = NULL,
   project_dir = NULL,
@@ -70,12 +68,12 @@ review_program_revision <- function(
 ) {
   component_id <- revision$component_id %||% context$component_id %||% "unknown"
   revision_id <- revision$revision_id %||% context$revision_id %||% "r1"
-  contract <- revision$contract %||% context$contract %||% context$behavioral_contract %||% NULL
-  binding <- revision$binding %||% contract$binding %||% context$binding %||% NULL
-  binding_hash <- if (!is.null(binding)) binding$binding_hash %||% binding$hash else NULL
+  contract <- revision$contract %||% context$contract %||% context$behavioral_contract
+  binding <- revision$binding %||% contract$binding %||% context$binding
+  binding_hash <- if (!is.null(binding)) binding$binding_hash %||% binding$hash
 
   # Assembled R code
-  r_code <- revision$r_code %||% context$r_code %||% context$staged_r %||% NULL
+  r_code <- revision$r_code %||% context$r_code %||% context$staged_r
   if (is.null(r_code) && !is.null(revision$r_path) && file.exists(revision$r_path)) {
     r_code <- paste(readLines(revision$r_path, warn = FALSE), collapse = "\n")
   }
@@ -129,7 +127,7 @@ review_program_revision <- function(
       context$priority_dependencies %||% review_context_dependencies(history %||% context$history))))
   review_scope <- if (length(context$focus_outputs) && !isTRUE(context$full_review)) "focused" else "full"
   phase <- context$phase %||% "program"
-  diagnostics <- if (!is.null(context$execution)) bounded_agent_diagnostics(context$execution, policy = context$config$agent_evidence %||% "code_only", source_code = r_code) else NULL
+  diagnostics <- if (!is.null(context$execution)) bounded_agent_diagnostics(context$execution, policy = context$config$agent_evidence %||% "code_only", source_code = r_code)
   if (!is.null(diagnostics)) {
     # Static review uses observations, not their per-attempt storage locations.
     # Retain the original records and fixer diagnostics for navigation/debugging.
@@ -204,7 +202,7 @@ review_program_revision <- function(
   # Completed reviews live in the existing evidence history. All entry paths
   # (component, helper consumers, bundle) use the same exact-context identity.
   # Never restore an old history snapshot when reusing a review.
-  history_obj <- history %||% context$history %||% revision$history %||% NULL
+  history_obj <- history %||% context$history %||% revision$history
   review_key <- migration_hash(list(
     prompt = prompt_vars, scope = review_scope, phase = phase,
     focus = sort(unique(context$focus_outputs %||% character())), binding = binding,
@@ -358,7 +356,7 @@ review_program_revision <- function(
         findings = agent_res$rejected$data$findings,
         problem = agent_res$rejected$errors),
       status = if (identical(verdict, "review_unavailable")) "review_unavailable" else "ok",
-      reason = if (identical(verdict, "review_unavailable")) reason else NULL,
+      reason = if (identical(verdict, "review_unavailable")) reason,
       spend_usd = agent_res$spend_usd %||% 0,
       history = history_obj,
       created_at = strftime(as.POSIXlt(Sys.time(), tz = "UTC"), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")

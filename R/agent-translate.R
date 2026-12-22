@@ -2,7 +2,7 @@ render_unit_comment_evidence <- function(project, unit_id) {
   comments <- project$comments
   required <- c("unit_id", "char_start", "file", "line_start", "line_end",
                 "kind", "placement", "text")
-  if (is.null(comments) || !is.data.frame(comments) || !nrow(comments) ||
+  if (!is.data.frame(comments) || !nrow(comments) ||
       !all(required %in% names(comments))) {
     return("(none attached)")
   }
@@ -25,10 +25,8 @@ render_unit_comment_evidence <- function(project, unit_id) {
 #' @return Invisible list containing output directory `dir`, logical `is_fallback`, and character `macro_name`.
 #' @noRd
 emit_macro_artifacts <- function(result, macro_name, out_dir, is_fallback = FALSE) {
-  if (is.null(macro_name) || is.na(macro_name) || !nzchar(macro_name)) {
-    cli::cli_abort("macro name is missing; refusing to write artifacts",
-                   class = "sas2r_macro_name_error")
-  }
+  abort_if(is.null(macro_name) || is.na(macro_name) || !nzchar(macro_name),
+    "macro name is missing; refusing to write artifacts", "sas2r_macro_name_error")
   safe_name <- gsub("[^A-Za-z0-9_]", "_", macro_name)
   if (!nzchar(safe_name) || identical(safe_name, "unnamed_macro")) {
     safe_name <- "unnamed_macro"
@@ -111,7 +109,7 @@ translator_baseline_units <- function(lines) {
 # Packet lines presenting the rule-based output for a component as reference
 # context, or NULL when there is nothing to show.
 render_translator_baseline <- function(baseline_code, limit = TRANSLATOR_BASELINE_LIMIT) {
-  if (is.null(baseline_code) || !length(baseline_code)) return(NULL)
+  if (!length(baseline_code)) return(NULL)
   baseline_code <- translator_baseline_units(baseline_code)
   if (!length(baseline_code)) return(NULL)
   size <- nchar(paste(baseline_code, collapse = "\n"), type = "bytes")
@@ -155,7 +153,7 @@ build_translator_context <- function(
   selected_revisions = list(),
   baseline_code = NULL
 ) {
-  comp_nodes <- if (!is.null(graph$nodes)) graph$nodes[graph$nodes$component_id == component_id, , drop = FALSE] else NULL
+  comp_nodes <- if (!is.null(graph$nodes)) graph$nodes[graph$nodes$component_id == component_id, , drop = FALSE]
   src_files <- if (!is.null(comp_nodes) && nrow(comp_nodes) > 0L) {
     unique(comp_nodes$source_file[!is.na(comp_nodes$source_file)])
   } else {
@@ -210,7 +208,7 @@ build_translator_context <- function(
   call_sites <- list()
   if (!is.null(graph$edges) && nrow(graph$edges) > 0L && !is.null(comp_nodes) && nrow(comp_nodes) > 0L) {
     c_edges <- graph$edges[graph$edges$to %in% comp_nodes$node_id | graph$edges$from %in% comp_nodes$node_id, , drop = FALSE]
-    call_edges <- c_edges[c_edges$type %in% c("calls_macro", "uses_function", "uses_format", "includes"), , drop = FALSE]
+    call_edges <- c_edges[c_edges$type %in% c("calls_macro", "uses_format", "includes"), , drop = FALSE]
     if (nrow(call_edges) > 0L) {
       call_sites <- lapply(seq_len(nrow(call_edges)), function(idx) {
         list(
@@ -309,9 +307,7 @@ build_translator_context <- function(
 #'
 #' @param component_id Component identifier.
 #' @param project `sas2r_project` object.
-#' @param baseline `sas2r_transpilation` baseline.
 #' @param graph Dependency graph.
-#' @param schedule Dependency schedule.
 #' @param outputs Inferred/declared output contracts.
 #' @param r_code_text Generated R source code string.
 #' @param tr_data Optional structured translator output conforming to `program_translation_v1`.
@@ -325,9 +321,7 @@ build_translator_context <- function(
 build_behavioral_contract <- function(
   component_id,
   project,
-  baseline = NULL,
   graph = NULL,
-  schedule = NULL,
   outputs = NULL,
   r_code_text = "",
   tr_data = NULL,
@@ -337,7 +331,7 @@ build_behavioral_contract <- function(
   macro_contract = component_macro_contract(project, graph, component_id),
   allowlist = project$config$allowlist
 ) {
-  comp_nodes <- if (!is.null(graph$nodes)) graph$nodes[graph$nodes$component_id == component_id, , drop = FALSE] else NULL
+  comp_nodes <- if (!is.null(graph$nodes)) graph$nodes[graph$nodes$component_id == component_id, , drop = FALSE]
   uids <- if (!is.null(comp_nodes) && nrow(comp_nodes) > 0L) comp_nodes$original_index[!is.na(comp_nodes$original_index)] else integer()
 
   det_reads <- character()
@@ -349,8 +343,8 @@ build_behavioral_contract <- function(
 
   reads <- unique(c(det_reads, unlist(tr_data$reads %||% character())))
   writes <- unique(c(det_writes, unlist(tr_data$writes %||% character())))
-  reads <- reads[!is.na(reads) & nzchar(reads)]
-  writes <- writes[!is.na(writes) & nzchar(writes)]
+  reads <- nonempty(reads)
+  writes <- nonempty(writes)
 
   params <- list()
   defaults <- structure(list(), names = character(0))
@@ -362,7 +356,7 @@ build_behavioral_contract <- function(
         name = mp$name[i],
         type = if (identical(mp$default_status[i], "known") && is.numeric(mp$r_default[[i]])) "numeric" else "character",
         required = identical(mp$default_status[i], "unresolved") && !nzchar(mp$sas_default[i]),
-        default = if (mp$default_status[i] == "known") mp$r_default[[i]] else NULL
+        default = if (mp$default_status[i] == "known") mp$r_default[[i]]
       )
     })
     known_i <- which(mp$default_status == "known")
@@ -371,7 +365,7 @@ build_behavioral_contract <- function(
     }
   }
 
-  if (is.null(macro_contract_obj) && length(params) == 0L && !is.null(tr_data$parameters) && length(tr_data$parameters) > 0L) {
+  if (is.null(macro_contract_obj) && length(params) == 0L && length(tr_data$parameters) > 0L) {
     params <- as.list(tr_data$parameters)
     if (!is.null(tr_data$defaults)) defaults <- tr_data$defaults
   }
@@ -383,7 +377,7 @@ build_behavioral_contract <- function(
   if (!is.null(graph$edges) && nrow(graph$edges) > 0L && !is.null(comp_nodes) && nrow(comp_nodes) > 0L) {
     c_edges <- graph$edges[graph$edges$from %in% comp_nodes$node_id | graph$edges$to %in% comp_nodes$node_id, , drop = FALSE]
     if (nrow(c_edges) > 0L) {
-      call_types <- c("calls_macro", "uses_function", "uses_format", "includes")
+      call_types <- c("calls_macro", "uses_format", "includes")
       call_edges <- c_edges[c_edges$type %in% call_types, , drop = FALSE]
       if (nrow(call_edges) > 0L) {
         known_call_sites <- lapply(seq_len(nrow(call_edges)), function(idx) {
@@ -404,7 +398,7 @@ build_behavioral_contract <- function(
 
   dependency_functions <- character()
   if (length(known_call_sites)) {
-    incoming <- Filter(function(site) site$type %in% c("calls_macro", "uses_function") &&
+    incoming <- Filter(function(site) identical(site$type, "calls_macro") &&
       identical(site$resolution, "resolved") && site$to %in% comp_nodes$node_id,
       known_call_sites)
     dependency_functions <- unique(vapply(incoming, function(site) site$detail, character(1)))
@@ -420,7 +414,7 @@ build_behavioral_contract <- function(
       suspected_deps <- unique(c(suspected_deps, susp_edges$detail[nzchar(susp_edges$detail)]))
     }
   }
-  suspected_deps <- suspected_deps[!is.na(suspected_deps) & nzchar(suspected_deps)]
+  suspected_deps <- nonempty(suspected_deps)
 
   affected_outputs <- unique(unlist(tr_data$affected_outputs %||% character()))
   if (!is.null(outputs) && nrow(outputs) > 0L) {
@@ -429,7 +423,7 @@ build_behavioral_contract <- function(
                                       tolower(outputs$target_key) %in% tolower(writes)]
     affected_outputs <- unique(c(affected_outputs, out_matches))
   }
-  affected_outputs <- affected_outputs[!is.na(affected_outputs) & nzchar(affected_outputs)]
+  affected_outputs <- nonempty(affected_outputs)
 
   side_effects <- unique(unlist(tr_data$side_effects %||% character()))
   if (any(grepl("lib_write\\(", r_code_text))) {
@@ -438,7 +432,7 @@ build_behavioral_contract <- function(
   if (any(grepl("apply_format|format", r_code_text))) {
     side_effects <- unique(c(side_effects, "format_use"))
   }
-  side_effects <- side_effects[!is.na(side_effects) & nzchar(side_effects)]
+  side_effects <- nonempty(side_effects)
 
   uncertainty <- tr_data$uncertainty %||% list()
 
@@ -537,7 +531,7 @@ generate_program_revision <- function(
   helper_code = NULL,
   ...
 ) {
-  comp_nodes <- if (!is.null(graph$nodes)) graph$nodes[graph$nodes$component_id == component_id, , drop = FALSE] else NULL
+  comp_nodes <- if (!is.null(graph$nodes)) graph$nodes[graph$nodes$component_id == component_id, , drop = FALSE]
   src_files <- if (!is.null(comp_nodes) && nrow(comp_nodes) > 0L) {
     unique(comp_nodes$source_file[!is.na(comp_nodes$source_file)])
   } else {
@@ -565,11 +559,11 @@ generate_program_revision <- function(
 
   comp_units <- if (!is.null(baseline$manifest) && nrow(baseline$manifest) > 0L) {
     baseline$manifest[baseline$manifest$staged_file == staged_rel, , drop = FALSE]
-  } else NULL
+  }
 
   stubs <- if (!is.null(comp_units) && nrow(comp_units) > 0L) {
     comp_units[comp_units$tier == "stub" & !(comp_units$reason %in% "include_site_not_emitted"), , drop = FALSE]
-  } else NULL
+  }
 
   needs_agent <- !is.null(stubs) && nrow(stubs) > 0L && !is.null(llm)
 
@@ -635,8 +629,6 @@ generate_program_revision <- function(
     uids <- comp_nodes$original_index[!is.na(comp_nodes$original_index)]
     unit_stmts <- if (!is.null(project$statements) && length(uids)) {
       project$statements[project$statements$unit_id %in% uids, , drop = FALSE]
-    } else {
-      NULL
     }
     macro_idx <- project_macro_index(project, config)
     tool_ctx <- list(
@@ -675,8 +667,7 @@ generate_program_revision <- function(
         body <- drop_module_bootstrap(parsed_chk)
         if (length(body) < length(parsed_chk)) lint_code <- deparse_expressions(body)
       }
-      lint_chk <- if (!inherits(parsed_chk, "error"))
-        lint_for_component(lint_r_code(lint_code, allowlist = config$allowlist), project, component_id) else NULL
+      lint_chk <- if (!inherits(parsed_chk, "error")) lint_for_component(lint_r_code(lint_code, allowlist = config$allowlist), project, component_id)
       has_lint_err <- !is.null(lint_chk) && any(lint_chk$level == "error")
       binding_errors <- c(check_component_library_assignments(tr_data$r_code, project, component_id),
         check_declared_date_formats(tr_data$r_code, project),
@@ -711,7 +702,7 @@ generate_program_revision <- function(
 
       # Attach the bootstrap unless the program already carries it, as its
       # comment or as the call itself.
-      final_parsed <- tryCatch(parse(text = tr_data$r_code), error = function(e) NULL)
+      final_parsed <- or_null(parse(text = tr_data$r_code))
       carries_bootstrap <- any(grepl("sas2r bootstrap", tr_data$r_code)) ||
         (!is.null(final_parsed) && length(drop_module_bootstrap(final_parsed)) < length(final_parsed))
       staged_lines <- if (is_entry && !carries_bootstrap) {
@@ -739,9 +730,7 @@ generate_program_revision <- function(
   contract <- build_behavioral_contract(
     component_id = component_id,
     project = project,
-    baseline = baseline,
     graph = graph,
-    schedule = schedule,
     outputs = outputs,
     r_code_text = final_r_code_text,
     tr_data = tr_data,

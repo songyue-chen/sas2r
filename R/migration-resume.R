@@ -64,7 +64,7 @@ restore_migration_checkpoint <- function(state, fingerprint) {
       class = "sas2r_resume_invalidated")
     state
   }
-  checkpoint <- tryCatch(readRDS(path), error = function(e) NULL)
+  checkpoint <- or_null(readRDS(path))
   if (is.null(checkpoint)) return(invalidate("checkpoint is unreadable"))
   legacy <- identical(checkpoint$version, 8L)
   if (!legacy && !identical(checkpoint$version, RESUME_CHECKPOINT_VERSION)) return(invalidate("checkpoint uses an older planning policy"))

@@ -90,7 +90,7 @@ check_program_revision <- function(r_path, contract = NULL, registry = NULL, hel
   }
 
   # 3. Helper name check
-  if (!is.null(contract) && !is.null(contract$helper_use) && length(contract$helper_use) > 0L) {
+  if (!is.null(contract) && length(contract$helper_use) > 0L) {
     helpers_used <- reconcile_helper_use(code_text, contract$helper_use, contract$dependency_functions,
       allowlist = allowlist)
     custom_helpers <- tryCatch(names(helper_definitions(helper_patch$content %||% "")), error = function(e) character())

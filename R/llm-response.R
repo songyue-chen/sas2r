@@ -1,15 +1,12 @@
 strict_json_list <- function(value, strip_markdown_fences = FALSE) {
   if (is.list(value)) return(value)
-  if (!is.character(value) || length(value) != 1L || is.na(value)) return(NULL)
+  if (!is_scalar_character(value, TRUE)) return(NULL)
   text <- if (strip_markdown_fences) strip_fences(value) else trimws(value)
   # Model text is parsed as JSON text only: fromJSON() would fetch a URL or
   # read a file named by a short non-JSON string.
   if (!substr(text, 1L, 1L) %in% c("{", "[")) return(NULL)
-  parsed <- tryCatch(
-    jsonlite::parse_json(text, simplifyVector = FALSE),
-    error = function(error) NULL
-  )
-  if (is.list(parsed)) parsed else NULL
+  parsed <- or_null(jsonlite::parse_json(text, simplifyVector = FALSE))
+  if (is.list(parsed)) parsed
 }
 
 scalar_number_or_na <- function(value) {
@@ -30,7 +27,7 @@ normalized_usage <- function(raw) {
     is.list(usage_metadata) && length(usage_metadata)
   if (metadata_usage) usage <- usage_metadata
   if (is.null(usage)) usage <- attr(raw, "usage", exact = TRUE)
-  if (is.null(usage) || !is.list(usage)) usage <- list()
+  if (!is.list(usage)) usage <- list()
   input_details <- usage$input_tokens_details %||%
     usage$prompt_tokens_details %||% list()
   output_details <- usage$output_tokens_details %||%
@@ -270,8 +267,7 @@ normalized_cost <- function(raw) {
   supplied_status <- attr(raw, "cost_status", exact = TRUE)
   status <- if (is.null(supplied_status)) {
     if (is.na(amount)) "unknown" else "catalog_estimate"
-  } else if (is.character(supplied_status) && length(supplied_status) == 1L &&
-             !is.na(supplied_status) && supplied_status %in% USAGE_COST_STATES) {
+  } else if (is_scalar_character(supplied_status, TRUE) && supplied_status %in% USAGE_COST_STATES) {
     supplied_status
   } else {
     "unknown"
@@ -280,8 +276,7 @@ normalized_cost <- function(raw) {
   currency <- attr(raw, "cost_currency", exact = TRUE) %||%
     if (is.na(amount)) NULL else "USD"
   if (!is.na(amount) &&
-      (!is.character(currency) || length(currency) != 1L ||
-       is.na(currency) || !identical(toupper(currency), "USD"))) {
+      (!is_scalar_character(currency, TRUE) || !identical(toupper(currency), "USD"))) {
     status <- "unknown"
   }
   if (identical(status, "unknown")) amount <- NA_real_
@@ -298,9 +293,18 @@ normalized_cost <- function(raw) {
   )
 }
 
+# The class an unfinished answer carries, by outcome.
+LLM_OUTCOME_CLASSES <- c(refused = "sas2r_llm_refused",
+                         incomplete = "sas2r_llm_incomplete")
+
+# The per-call token counts every audit entry records, in their logged order.
+LLM_USAGE_FIELDS <- c(
+  "input_tokens", "output_tokens", "total_input_tokens", "total_output_tokens",
+  "total_tokens", "cached_input_tokens", "cache_write_tokens", "reasoning_tokens"
+)
+
 terminal_finish_outcome <- function(finish_reason) {
-  if (!is.character(finish_reason) || length(finish_reason) != 1L ||
-      is.na(finish_reason)) return(NULL)
+  if (!is_scalar_character(finish_reason, TRUE)) return(NULL)
   reason <- tolower(gsub("[ -]+", "_", finish_reason))
   if (reason %in% c(
     "max_tokens", "max_output_tokens", "context_window", "length",
@@ -322,30 +326,23 @@ apply_terminal_finish <- function(response) {
   response$status <- outcome
   response$action <- "none"
   response$data <- NULL
-  extra <- if (identical(outcome, "refused")) {
-    "sas2r_llm_refused"
-  } else {
-    "sas2r_llm_incomplete"
-  }
-  class(response) <- unique(c(extra, class(response)))
+  class(response) <- unique(c(LLM_OUTCOME_CLASSES[[outcome]], class(response)))
   response
+}
+
+# A response built from a provider's own record: its usage and cost with it.
+raw_llm_response <- function(raw, request, provider, ...) {
+  new_llm_response(..., request = request, usage = normalized_usage(raw),
+                   cost = normalized_cost(raw), provider = provider)
 }
 
 terminal_response_from_reason <- function(finish_reason, raw, request,
                                           provider, resolved_model = NULL) {
   outcome <- terminal_finish_outcome(finish_reason)
   if (is.null(outcome)) return(NULL)
-  new_llm_response(
-    status = outcome, action = "none", finish_reason = finish_reason,
-    request = request, resolved_model = resolved_model,
-    usage = normalized_usage(raw), cost = normalized_cost(raw),
-    provider = provider,
-    extra_class = if (identical(outcome, "refused")) {
-      "sas2r_llm_refused"
-    } else {
-      "sas2r_llm_incomplete"
-    }
-  )
+  raw_llm_response(raw, request, provider, status = outcome,
+    finish_reason = finish_reason, resolved_model = resolved_model,
+    extra_class = LLM_OUTCOME_CLASSES[[outcome]])
 }
 
 condition_status_code <- function(error) {
@@ -353,8 +350,8 @@ condition_status_code <- function(error) {
   response <- error$response %||% error$resp
   if (!is.null(response)) {
     candidates <- c(candidates, list(
-      tryCatch(response$status_code, error = function(e) NULL),
-      tryCatch(response$status, error = function(e) NULL)
+      or_null(response$status_code),
+      or_null(response$status)
     ))
   }
   class_status <- sub(
@@ -381,20 +378,15 @@ failure_class <- function(error) {
     "sas2r_llm_timeout", "sas2r_llm_invalid_schema",
     "sas2r_llm_transport_error", "sas2r_llm_optional_parameter_error"
   )
-  hit <- known[vapply(known, function(class) inherits(error, class), logical(1))]
+  hit <- intersect(known, class(error))
   if (length(hit)) return(hit[[1]])
 
   status_code <- condition_status_code(error)
   message <- tolower(conditionMessage(error))
-  if (!is.na(status_code) && status_code == 401L) {
-    return("sas2r_llm_authentication_error")
-  }
-  if (!is.na(status_code) && status_code == 403L) {
-    return("sas2r_llm_permission_denied")
-  }
-  if (!is.na(status_code) && status_code == 429L) {
-    return("sas2r_llm_rate_limit")
-  }
+  by_status <- c("401" = "sas2r_llm_authentication_error",
+                 "403" = "sas2r_llm_permission_denied",
+                 "429" = "sas2r_llm_rate_limit")[as.character(status_code)]
+  if (!is.na(by_status)) return(unname(by_status))
   if (grepl("timed? out|timeout", message)) return("sas2r_llm_timeout")
   if (grepl("invalid.{0,40}schema|schema.{0,40}invalid", message)) {
     return("sas2r_llm_invalid_schema")
@@ -415,17 +407,13 @@ new_llm_response <- function(status, action = "none", data = NULL,
                              schema_version = NULL, capability_hash = NULL,
                              conversation = NULL, extra_class = NULL) {
   if (is.null(usage)) {
-    usage <- list(
-      input_tokens = NA_real_, output_tokens = NA_real_,
-      total_input_tokens = NA_real_, total_output_tokens = NA_real_,
-      total_tokens = NA_real_,
-      cached_input_tokens = NA_real_, cache_write_tokens = NA_real_,
-      reasoning_tokens = NA_real_, tool_charges = NA_real_
-    )
+    fields <- c(LLM_USAGE_FIELDS, "tool_charges")
+    usage <- stats::setNames(rep(list(NA_real_), length(fields)), fields)
   }
   if (is.null(cost)) {
     cost <- list(amount_usd = NA_real_, status = "unknown", source = NULL)
   }
+  asked <- if (inherits(request, "sas2r_llm_request")) request
   response <- list(
     status = status,
     action = action,
@@ -435,17 +423,14 @@ new_llm_response <- function(status, action = "none", data = NULL,
     tool_call_id = tool_call_id,
     finish_reason = finish_reason,
     response_id = response_id,
-    request_id = if (inherits(request, "sas2r_llm_request")) request$request_id else NULL,
-    requested_model = requested_model %||%
-      if (inherits(request, "sas2r_llm_request")) request$model else NULL,
+    request_id = asked$request_id,
+    requested_model = requested_model %||% asked$model,
     resolved_model = resolved_model,
     usage = usage,
     cost = cost,
     provider = provider,
-    schema_mode = schema_mode %||%
-      if (inherits(request, "sas2r_llm_request")) request$schema_mode else NULL,
-    schema_version = schema_version %||%
-      if (inherits(request, "sas2r_llm_request")) request$schema_version else NULL,
+    schema_mode = schema_mode %||% asked$schema_mode,
+    schema_version = schema_version %||% asked$schema_version,
     capability_hash = capability_hash,
     conversation = conversation,
     error = error
@@ -457,36 +442,33 @@ new_llm_response <- function(status, action = "none", data = NULL,
   response
 }
 
+# Give every named field that is absent a default, in the order named.
+fill_absent <- function(data, fields, value = list()) {
+  for (field in fields) if (is.null(data[[field]])) data[[field]] <- value
+  data
+}
+
 normalize_legacy_response <- function(raw, request, provider) {
   type <- raw$type %||% ""
   if (identical(type, "tool") || identical(raw$action, "tool_call")) {
-    return(new_llm_response(
-      status = "completed", action = "tool_call",
+    return(raw_llm_response(raw, request, provider, status = "completed", action = "tool_call",
       tool_name = raw$tool %||% raw$tool_name,
       tool_arguments = raw$args %||% raw$tool_arguments %||% list(),
       tool_call_id = raw$tool_call_id, finish_reason = raw$finish_reason,
-      response_id = raw$id, request = request,
-      resolved_model = raw$model, usage = normalized_usage(raw),
-      cost = normalized_cost(raw), provider = provider
-    ))
+      response_id = raw$id,
+      resolved_model = raw$model))
   }
   if (identical(type, "refusal") || identical(raw$status, "refused")) {
-    return(new_llm_response(
-      status = "refused", action = "none",
+    return(raw_llm_response(raw, request, provider, status = "refused",
       finish_reason = raw$finish_reason %||% "refusal",
-      response_id = raw$id, request = request, usage = normalized_usage(raw),
-      cost = normalized_cost(raw), provider = provider,
-      extra_class = "sas2r_llm_refused"
-    ))
+      response_id = raw$id,
+      extra_class = "sas2r_llm_refused"))
   }
   if (identical(type, "incomplete") || identical(raw$status, "incomplete")) {
-    return(new_llm_response(
-      status = "incomplete", action = "none",
+    return(raw_llm_response(raw, request, provider, status = "incomplete",
       finish_reason = raw$finish_reason %||% "incomplete",
-      response_id = raw$id, request = request, usage = normalized_usage(raw),
-      cost = normalized_cost(raw), provider = provider,
-      extra_class = "sas2r_llm_incomplete"
-    ))
+      response_id = raw$id,
+      extra_class = "sas2r_llm_incomplete"))
   }
   data <- raw$data
   if (identical(provider, "mock") && is.list(data) && inherits(request, "sas2r_llm_request") && !is.null(request$schema_name)) {
@@ -549,9 +531,7 @@ normalize_legacy_response <- function(raw, request, provider) {
         )
         data$unresolved_dependencies <- list()
       }
-      if (is.null(data$unresolved_dependencies)) {
-        data$unresolved_dependencies <- list()
-      }
+      data <- fill_absent(data, "unresolved_dependencies")
       if (is.null(data$findings)) {
         data$findings <- list()
       } else if (is.list(data$findings)) {
@@ -570,109 +550,42 @@ normalize_legacy_response <- function(raw, request, provider) {
         data$static_runnability <- if (identical(data$verdict, "reviewed_no_material_finding")) "looks_runnable" else "unknown"
       }
     } else if (identical(request$schema_name, "program_translation_v1")) {
-      if (is.null(data$parameters)) data$parameters <- list()
-      if (is.null(data$defaults)) data$defaults <- structure(list(), names = character(0))
-      if (is.null(data$reads)) data$reads <- list()
-      if (is.null(data$writes)) data$writes <- list()
-      if (is.null(data$side_effects)) data$side_effects <- list()
-      if (is.null(data$helper_use)) data$helper_use <- list()
-      if (is.null(data$discovered_dependencies)) data$discovered_dependencies <- list()
-      if (is.null(data$suspected_dependencies)) data$suspected_dependencies <- list()
-      if (is.null(data$affected_outputs)) data$affected_outputs <- list()
-      if (is.null(data$uncertainty)) data$uncertainty <- list()
+      data <- fill_absent(data, "parameters")
+      data <- fill_absent(data, "defaults", structure(list(), names = character(0)))
+      data <- fill_absent(data, c("reads", "writes", "side_effects", "helper_use",
+        "discovered_dependencies", "suspected_dependencies", "affected_outputs", "uncertainty"))
     } else if (identical(request$schema_name, "program_fix_v1")) {
-      if (is.null(data$evidence_ids)) data$evidence_ids <- list()
-      if (is.null(data$changed_interfaces)) data$changed_interfaces <- list()
-      if (is.null(data$affected_outputs)) data$affected_outputs <- list()
-      if (is.null(data$remaining_uncertainty)) data$remaining_uncertainty <- list()
+      data <- fill_absent(data, c("evidence_ids", "changed_interfaces", "affected_outputs",
+                                  "remaining_uncertainty"))
       if (!"bundle_helper_patch" %in% names(data) || is.null(data$bundle_helper_patch)) {
         data["bundle_helper_patch"] <- list(NULL)
       }
-    } else if (identical(request$schema_name, "reviewer_output_v1") && is.null(data$status) && !is.null(data$verdict)) {
-      status_val <- switch(data$verdict,
-        reviewed_no_material_finding = "no_issue",
-        repair_required = "issue_found",
-        review_unavailable = "uncertain",
-        "uncertain"
-      )
-      action_val <- attr(data, "mock_action", exact = TRUE) %||% switch(data$verdict,
-        reviewed_no_material_finding = "keep",
-        repair_required = "repair",
-        review_unavailable = "human_review",
-        "human_review"
-      )
-      issue_codes <- character(0)
-      explanation_val <- attr(data, "mock_explanation", exact = TRUE) %||% data$explanation %||% ""
-      conf_val <- attr(data, "mock_confidence", exact = TRUE) %||% 0.9
-      if (length(data$findings) > 0L) {
-        issue_codes <- unique(vapply(data$findings, function(f) f$r_evidence %||% f$severity %||% "material", character(1)))
-        if (!nzchar(explanation_val)) {
-          explanation_val <- paste(vapply(data$findings, function(f) f$sas_evidence %||% "", character(1)), collapse = "; ")
-        }
-        if (is.null(attr(data, "mock_confidence", exact = TRUE))) {
-          conf_val <- max(vapply(data$findings, function(f) f$confidence %||% 0.9, numeric(1)))
-        }
-      }
-      data <- list(
-        status = status_val,
-        issue_codes = as.list(issue_codes),
-        explanation = explanation_val,
-        recommended_action = action_val,
-        confidence = conf_val
-      )
-    } else if (identical(request$schema_name, "translation") && is.null(data$assumptions) && !is.null(data$r_code)) {
-      assump_src <- data$diagnosis %||% data$summary %||% "repaired logic"
-      flags_src <- if (length(data$flags)) {
-        data$flags
-      } else if (length(data$remaining_uncertainty)) {
-        data$remaining_uncertainty
-      } else if (length(data$uncertainty) && is.list(data$uncertainty)) {
-        vapply(data$uncertainty, function(u) if (is.list(u)) u$claim %||% "" else as.character(u), character(1))
-      } else {
-        list()
-      }
-      data <- list(
-        r_code = data$r_code,
-        assumptions = as.list(unlist(assump_src)),
-        confidence = data$confidence %||% 0.9,
-        flags = as.list(unlist(flags_src))
-      )
     }
   }
-  new_llm_response(
-    status = raw$status %||% "completed",
+  raw_llm_response(raw, request, provider, status = raw$status %||% "completed",
     action = raw$action %||% "final",
     data = data,
-    finish_reason = raw$finish_reason, response_id = raw$id,
-    request = request, resolved_model = raw$model,
-    usage = normalized_usage(raw), cost = normalized_cost(raw), provider = provider,
-    conversation = raw$conversation
-  )
+    finish_reason = raw$finish_reason, response_id = raw$id, resolved_model = raw$model,
+    conversation = raw$conversation)
 }
 
 normalize_openai_response <- function(raw, request, provider) {
   if (identical(raw$status, "incomplete")) {
-    return(new_llm_response(
-      status = "incomplete", action = "none",
+    return(raw_llm_response(raw, request, provider, status = "incomplete",
       finish_reason = raw$incomplete_details$reason %||% "incomplete",
-      response_id = raw$id, request = request,
-      resolved_model = raw$model, usage = normalized_usage(raw),
-      cost = normalized_cost(raw), provider = provider,
-      extra_class = "sas2r_llm_incomplete"
-    ))
+      response_id = raw$id,
+      resolved_model = raw$model,
+      extra_class = "sas2r_llm_incomplete"))
   }
   output <- raw$output %||% list()
   for (item in output) {
     if (identical(item$type, "function_call")) {
-      return(new_llm_response(
-        status = "completed", action = "tool_call",
+      return(raw_llm_response(raw, request, provider, status = "completed", action = "tool_call",
         tool_name = item$name,
         tool_arguments = strict_json_list(item$arguments) %||% item$arguments %||% list(),
         tool_call_id = item$call_id %||% item$id,
         finish_reason = item$status %||% raw$finish_reason,
-        response_id = raw$id, request = request, resolved_model = raw$model,
-        usage = normalized_usage(raw), cost = normalized_cost(raw), provider = provider
-      ))
+        response_id = raw$id, resolved_model = raw$model))
     }
   }
   for (item in rev(output)) {
@@ -680,12 +593,9 @@ normalize_openai_response <- function(raw, request, provider) {
     content <- item$content %||% list()
     refusals <- Filter(function(part) identical(part$type, "refusal"), content)
     if (length(refusals)) {
-      return(new_llm_response(
-        status = "refused", action = "none", finish_reason = "refusal",
-        response_id = raw$id, request = request, resolved_model = raw$model,
-        usage = normalized_usage(raw), cost = normalized_cost(raw), provider = provider,
-        extra_class = "sas2r_llm_refused"
-      ))
+      return(raw_llm_response(raw, request, provider, status = "refused", finish_reason = "refusal",
+        response_id = raw$id, resolved_model = raw$model,
+        extra_class = "sas2r_llm_refused"))
     }
     for (part in rev(content)) {
       data <- part$json %||% part$parsed %||% part$data
@@ -693,20 +603,14 @@ normalize_openai_response <- function(raw, request, provider) {
         data <- strict_json_list(part$text)
       }
       if (!is.null(data)) {
-        return(new_llm_response(
-          status = "completed", action = "final", data = data,
+        return(raw_llm_response(raw, request, provider, status = "completed", action = "final", data = data,
           finish_reason = raw$finish_reason %||% item$status,
-          response_id = raw$id, request = request, resolved_model = raw$model,
-          usage = normalized_usage(raw), cost = normalized_cost(raw), provider = provider
-        ))
+          response_id = raw$id, resolved_model = raw$model))
       }
     }
   }
-  new_llm_response(
-    status = "completed", action = "none", finish_reason = raw$finish_reason,
-    response_id = raw$id, request = request, resolved_model = raw$model,
-    usage = normalized_usage(raw), cost = normalized_cost(raw), provider = provider
-  )
+  raw_llm_response(raw, request, provider, status = "completed", finish_reason = raw$finish_reason,
+    response_id = raw$id, resolved_model = raw$model)
 }
 
 normalize_bedrock_response <- function(raw, request, provider) {
@@ -718,13 +622,10 @@ normalize_bedrock_response <- function(raw, request, provider) {
   for (part in content) {
     tool <- part$toolUse
     if (!is.null(tool)) {
-      return(new_llm_response(
-        status = "completed", action = "tool_call", tool_name = tool$name,
+      return(raw_llm_response(raw, request, provider, status = "completed", action = "tool_call", tool_name = tool$name,
         tool_arguments = tool$input %||% list(), tool_call_id = tool$toolUseId,
-        finish_reason = raw$stopReason, request = request,
-        resolved_model = raw$model, usage = normalized_usage(raw),
-        cost = normalized_cost(raw), provider = provider
-      ))
+        finish_reason = raw$stopReason,
+        resolved_model = raw$model))
     }
   }
   data <- NULL
@@ -732,12 +633,9 @@ normalize_bedrock_response <- function(raw, request, provider) {
     data <- part$json %||% strict_json_list(part$text)
     if (!is.null(data)) break
   }
-  new_llm_response(
-    status = "completed", action = if (is.null(data)) "none" else "final",
-    data = data, finish_reason = raw$stopReason, request = request,
-    resolved_model = raw$model, usage = normalized_usage(raw),
-    cost = normalized_cost(raw), provider = provider
-  )
+  raw_llm_response(raw, request, provider, status = "completed", action = if (is.null(data)) "none" else "final",
+    data = data, finish_reason = raw$stopReason,
+    resolved_model = raw$model)
 }
 
 normalize_vertex_response <- function(raw, request, provider) {
@@ -751,13 +649,10 @@ normalize_vertex_response <- function(raw, request, provider) {
   for (part in parts) {
     call <- part$functionCall
     if (!is.null(call)) {
-      return(new_llm_response(
-        status = "completed", action = "tool_call", tool_name = call$name,
+      return(raw_llm_response(raw, request, provider, status = "completed", action = "tool_call", tool_name = call$name,
         tool_arguments = call$args %||% list(), tool_call_id = call$id,
-        finish_reason = candidate$finishReason, request = request,
-        resolved_model = raw$modelVersion %||% raw$model,
-        usage = normalized_usage(raw), cost = normalized_cost(raw), provider = provider
-      ))
+        finish_reason = candidate$finishReason,
+        resolved_model = raw$modelVersion %||% raw$model))
     }
   }
   data <- NULL
@@ -765,35 +660,25 @@ normalize_vertex_response <- function(raw, request, provider) {
     data <- part$structured_output %||% part$json %||% strict_json_list(part$text)
     if (!is.null(data)) break
   }
-  new_llm_response(
-    status = "completed",
+  raw_llm_response(raw, request, provider, status = "completed",
     action = if (is.null(data)) "none" else "final", data = data,
-    finish_reason = candidate$finishReason, request = request,
-    resolved_model = raw$modelVersion %||% raw$model,
-    usage = normalized_usage(raw), cost = normalized_cost(raw), provider = provider
-  )
+    finish_reason = candidate$finishReason,
+    resolved_model = raw$modelVersion %||% raw$model)
 }
 
 normalize_ollama_response <- function(raw, request, provider) {
   calls <- raw$message$tool_calls %||% list()
   if (length(calls)) {
     call <- calls[[1]]$`function` %||% calls[[1]]
-    return(new_llm_response(
-      status = "completed", action = "tool_call", tool_name = call$name,
+    return(raw_llm_response(raw, request, provider, status = "completed", action = "tool_call", tool_name = call$name,
       tool_arguments = strict_json_list(call$arguments) %||% call$arguments %||% list(),
-      tool_call_id = calls[[1]]$id, finish_reason = raw$done_reason,
-      request = request, resolved_model = raw$model,
-      usage = normalized_usage(raw), cost = normalized_cost(raw), provider = provider
-    ))
+      tool_call_id = calls[[1]]$id, finish_reason = raw$done_reason, resolved_model = raw$model))
   }
   data <- raw$message$structured_output %||% strict_json_list(raw$message$content)
-  new_llm_response(
-    status = if (isFALSE(raw$done)) "incomplete" else "completed",
+  raw_llm_response(raw, request, provider, status = if (isFALSE(raw$done)) "incomplete" else "completed",
     action = if (is.null(data)) "none" else "final", data = data,
-    finish_reason = raw$done_reason, request = request, resolved_model = raw$model,
-    usage = normalized_usage(raw), cost = normalized_cost(raw), provider = provider,
-    extra_class = if (isFALSE(raw$done)) "sas2r_llm_incomplete" else NULL
-  )
+    finish_reason = raw$done_reason, resolved_model = raw$model,
+    extra_class = if (isFALSE(raw$done)) "sas2r_llm_incomplete")
 }
 
 #' Normalize all provider and adapter outcomes to sas2r's transport contract
@@ -834,7 +719,7 @@ normalize_provider_response <- function(raw, request = NULL, provider = NULL) {
     error <- simpleError(as.character(message)[1])
     error$status_code <- if (is.list(error_payload)) {
       error_payload$status_code %||% error_payload$code
-    } else NULL
+    }
     return(normalize_provider_response(error, request = request, provider = provider))
   }
   if (!is.null(raw$type)) return(normalize_legacy_response(raw, request, provider))

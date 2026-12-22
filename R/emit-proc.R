@@ -56,7 +56,7 @@ emit_proc_sort <- function(stmts) {
   desc_indices <- which(desc_next) + 1L
   desc_indices <- desc_indices[desc_indices <= length(toks)]
   descending <- tolower(toks[desc_indices])
-  descending <- descending[!is.na(descending) & nzchar(descending)]
+  descending <- nonempty(descending)
 
   src <- split_ds(norm_ds(data_in[1]))
   target <- if (length(out) && nzchar(out[1])) split_ds(norm_ds(out[1])) else src
@@ -172,7 +172,7 @@ compile_format_catalog <- function(project) {
           vapply(ranges, `[[`, numeric(1), "lo"), vapply(ranges, `[[`, numeric(1), "hi"))]
         definition <- list(
           values = if (length(values)) values else c(),
-          ranges = if (length(ranges)) ranges else NULL,
+          ranges = if (length(ranges)) ranges,
           other = other
         )
         definition_units[[nm]] <- unique(c(definition_units[[nm]], uid))

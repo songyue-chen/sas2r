@@ -58,8 +58,7 @@ late_default_calls <- function(project, site, dataset) {
   defs <- project$macros$defs
   def <- defs[defs$unit_id == site$unit_id, ]
   if (nrow(def) != 1L || sum(defs$name == def$name) != 1L) return(NULL)
-  params <- tryCatch(parse_macro_contract(def$name, def$params)$parameters,
-    error = function(e) NULL)
+  params <- or_null(parse_macro_contract(def$name, def$params)$parameters)
   keywords <- tolower(params$name[tolower(params$sas_default) == dataset])
   if (!length(keywords)) return(NULL)
   code <- project$statements
@@ -78,8 +77,7 @@ late_default_calls <- function(project, site, dataset) {
     if (start < 0L || !endsWith(text, ")")) return(FALSE)
     args <- substr(text, start + 1L, nchar(text) - 1L)
     scan <- sas_scan(args)
-    ranges <- tryCatch(macro_parameter_ranges(args, scan$chars, scan$mask),
-      error = function(e) NULL)
+    ranges <- or_null(macro_parameter_ranges(args, scan$chars, scan$mask))
     if (is.null(ranges)) return(FALSE)
     supplied <- vapply(seq_len(nrow(ranges)), function(i) {
       first <- ranges[i, "start"]
@@ -191,8 +189,8 @@ late_dataset_availability <- function(project, component_id, datasets) {
         if (length(same)) source <- writer_evidence(site, dataset, binding$selected_path, same)
       }
       if ("external_seed" %in% source) {
-        target <- tryCatch(sas2r_lib_member_file(list(read_path = binding$selected_path),
-          parts[["member"]]), error = function(e) NULL)
+        target <- or_null(sas2r_lib_member_file(list(read_path = binding$selected_path),
+          parts[["member"]]))
         source[source == "external_seed"] <- if (!is.null(target) && file.access(target$path, 4L) == 0L)
           "available_in_bound_library" else "member_unavailable_in_bound_library"
       }
@@ -233,7 +231,7 @@ source_macro_variable_names <- function(text) {
 # Names built from other macro variables (%global &sym) stay unresolved.
 project_macro_variable_definitions <- function(project) {
   stmts <- project$statements
-  if (is.null(stmts) || !is.data.frame(stmts) || !nrow(stmts)) return(character())
+  if (!is.data.frame(stmts) || !nrow(stmts)) return(character())
   text <- tolower(stmts$text[stmts$type == "code"])
   capture <- function(pattern, x = text) {
     unlist(lapply(regmatches(x, gregexec(pattern, x, perl = TRUE)), function(m)

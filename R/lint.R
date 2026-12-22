@@ -105,7 +105,7 @@ lib_call_misuse <- function(e, fname) {
       args[["libref"]]
     } else {
       idx <- if (identical(fname, "lib_read")) 1L else 2L
-      if (length(positional) >= idx) positional[[idx]] else NULL
+      if (length(positional) >= idx) positional[[idx]]
     }
     if (!is.null(libref_arg) && is_str(libref_arg) && grepl(".", libref_arg, fixed = TRUE)) {
       return(sprintf('%s() does not accept combined "lib.member" references; use %s',
@@ -142,7 +142,7 @@ normalize_package_allowlist <- function(allowlist = NULL) {
   if (is.null(allowlist)) return(c("base", "dplyr", "tidyr", "ggplot2", "stringr", "forcats", "purrr",
     "lubridate", "tibble", "haven", "stats", "utils", "graphics", "grDevices", "grid"))
   packages <- trimws(unlist(strsplit(as.character(unlist(allowlist)), ",", fixed = TRUE)))
-  unique(packages[!is.na(packages) & nzchar(packages)])
+  unique(nonempty(packages))
 }
 
 # Inspect literal base-regex patterns only; do not evaluate model expressions
@@ -153,7 +153,7 @@ regex_bracket_escape_notice <- function(call, name) {
   if (is.null(args) || (!is.null(args$perl) && !isFALSE(args$perl)) ||
       (!is.null(args$fixed) && !isFALSE(args$fixed))) return(FALSE)
   pattern <- args$pattern
-  if (!is.character(pattern) || length(pattern) != 1L || is.na(pattern)) return(FALSE)
+  if (!is_scalar_character(pattern, TRUE)) return(FALSE)
   classes <- regmatches(pattern, gregexpr("\\[[^]]*\\]", pattern, perl = TRUE))[[1L]]
   any(grepl("\\\\[A-Za-z]", classes, perl = TRUE))
 }
@@ -257,7 +257,7 @@ lint_r_code <- function(code,
     global_target <- plain %in% c("<-", "=") && length(e) == 3L &&
       is.call(e[[2L]]) && as.character(e[[2L]][[1L]])[1L] %in% c("$", "[[", "[") &&
       global_env(e[[2L]][[2L]])
-    assign_call <- if (plain == "assign") tryCatch(match.call(base::assign, e), error = function(err) NULL) else NULL
+    assign_call <- if (plain == "assign") tryCatch(match.call(base::assign, e), error = function(err) NULL)
     assign_global <- !is.null(assign_call$envir) && global_env(assign_call$envir)
     if (plain == "<<-" || global_target || assign_global) {
       add("warn", "nonlocal_assignment", paste0(paste(deparse(e), collapse = " "),
@@ -268,7 +268,7 @@ lint_r_code <- function(code,
     }
     if (plain %in% SAS2R_HELPER_NAMES &&
         (!grepl("::", fname) || startsWith(fname, "sas2r::"))) {
-      misuse <- if (plain %in% c("lib_read", "lib_write")) lib_call_misuse(e, plain) else NULL
+      misuse <- if (plain %in% c("lib_read", "lib_write")) lib_call_misuse(e, plain)
       if (is.null(misuse)) misuse <- helper_call_misuse(e, plain, helper_docs)
       if (!is.null(misuse)) add("error", "helper_misuse", misuse)
     }
@@ -287,8 +287,8 @@ lint_r_code <- function(code,
       cur_isna_vars <- unique(c(parent_isna_vars, unlist(lapply(e[-1], find_isna_vars))))
     }
     if (plain %in% c("<", ">", "<=", ">=")) {
-      v1 <- if (is.name(e[[2]])) as.character(e[[2]]) else NULL
-      v2 <- if (length(e) > 2L && is.name(e[[3]])) as.character(e[[3]]) else NULL
+      v1 <- if (is.name(e[[2]])) as.character(e[[2]])
+      v2 <- if (length(e) > 2L && is.name(e[[3]])) as.character(e[[3]])
       vars <- c(v1, v2)
       txt <- paste(deparse(e), collapse = " ")
       if (length(vars) > 0L && !any(vars %in% cur_isna_vars)) {
@@ -300,10 +300,7 @@ lint_r_code <- function(code,
       # blank in x[, 1] or df[1, ] -- to a variable makes any later use of that
       # variable raise "argument is missing, with no default", so the emptiness
       # check has to happen before the binding, not after it.
-      element <- tryCatch(
-        if (identical(e[[i]], quote(expr = ))) NULL else list(e[[i]]),
-        error = function(err) NULL
-      )
+      element <- or_null(if (identical(e[[i]], quote(expr = ))) NULL else list(e[[i]]))
       if (!is.null(element)) {
         walk(element[[1L]], parent_isna_vars = cur_isna_vars)
       }
@@ -323,7 +320,7 @@ lint_r_code <- function(code,
 # the package-produced runtime retain trusted low-level implementation details.
 # Modified definitions are checked as a whole; a familiar name grants nothing.
 lint_helper_patch <- function(content, allowlist = NULL) {
-  parsed <- tryCatch(parse(text = content, keep.source = FALSE), error = function(e) NULL)
+  parsed <- or_null(parse(text = content, keep.source = FALSE))
   if (is.null(parsed)) return(lint_r_code(content, allowlist = allowlist))
   template <- system.file("templates", "sas2r-helpers.R", package = "sas2r")
   trusted <- parse(file = template, keep.source = FALSE)

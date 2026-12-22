@@ -15,7 +15,7 @@ component_library_bindings <- function(project, component_id) {
 }
 
 check_component_library_assignments <- function(code, project, component_id) {
-  expressions <- tryCatch(parse(text = code), error = function(e) NULL)
+  expressions <- or_null(parse(text = code))
   if (is.null(expressions)) return(character())
   statements <- component_statements(project, component_id)
   nodes <- project$graph$nodes
@@ -39,7 +39,7 @@ check_component_library_assignments <- function(code, project, component_id) {
     if (is.call(expr) && (identical(expr[[1L]], as.name("sas2r_libname_assign")) ||
         identical(expr[[1L]], quote(sas2r::sas2r_libname_assign)))) {
       call <- tryCatch(match.call(sas2r_libname_assign, expr), error = function(e) NULL)
-      literal <- function(x) is.character(x) && length(x) == 1L && !is.na(x)
+      literal <- function(x) is_scalar_character(x, TRUE)
       direct <<- direct + 1L
       if (literal(call$libref)) assigned <<- c(assigned, tolower(call$libref)) else undecided <<- TRUE
       if (literal(call$libref) && literal(call$read_path)) {
@@ -96,7 +96,7 @@ check_component_library_assignments <- function(code, project, component_id) {
 # each call stands among the steps that read the library.
 library_rebinding_errors <- function(expressions, rows, env, seed) {
   helpers <- c("sas2r_libname_assign", "sas2r_libname_clear")
-  literal <- function(x) is.character(x) && length(x) == 1L && !is.na(x)
+  literal <- function(x) is_scalar_character(x, TRUE)
   operations <- lapply(as.list(expressions), function(expr) {
     if (!is.call(expr)) return(NULL)
     name <- if (is.name(expr[[1L]])) as.character(expr[[1L]]) else

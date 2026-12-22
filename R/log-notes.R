@@ -242,9 +242,9 @@ check_uninitialized_names <- function(code, project) {
   if (is.null(known)) return(character())
   code <- paste(code %||% "", collapse = "\n")
   exprs <- if (grepl("sas_uninitialized", code, fixed = TRUE))
-    tryCatch(parse(text = code, keep.source = FALSE), error = function(e) NULL)
+    or_null(parse(text = code, keep.source = FALSE))
   if (is.null(exprs)) return(character())
-  string <- function(x) is.character(x) && length(x) == 1L && !is.na(x)
+  string <- function(x) is_scalar_character(x, TRUE)
   written <- function(value) {
     if (string(value)) return(value)
     if (is.call(value) && identical(value[[1L]], quote(c))) {

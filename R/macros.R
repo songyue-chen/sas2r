@@ -159,7 +159,8 @@ extract_macro_defs <- function(units) {
           if (depth == 0L) { close <- j; break }
         }
       }
-      if (is.na(close)) abort_macro_contract(paste0(
+      abort_macro_contract_if(is.na(close),
+        paste0(
         "Unterminated parameter list for macro ", m[2], " at ",
         if (has_file) paste0(file_col[idx[k]], ":") else "line ",
         units$line_start[idx[k]], "; check parentheses and quotation marks."
@@ -174,7 +175,7 @@ extract_macro_defs <- function(units) {
          file = file_val,
          unit_id = as.integer(uid_vec[k]))
   })
-  rows <- rows[!vapply(rows, is.null, logical(1))]
+  rows <- compact_non_null(rows)
   if (length(rows) == 0L) {
     return(tibble::tibble(name = character(), params = character(),
                           line_start = integer(), line_end = integer(),
@@ -227,8 +228,6 @@ extract_macro_calls <- function(units, scan = NULL) {
   line_vec <- units$line_start[idx]
   has_file <- "file" %in% names(units)
   file_col <- if (has_file) units$file else character(nrow(units))
-  has_unit_id <- "unit_id" %in% names(units)
-  unit_id_col <- if (has_unit_id) units$unit_id else integer(nrow(units))
 
   rows <- list()
   for (k in seq_along(idx)) {
@@ -418,5 +417,5 @@ resolve_macro_calls <- function(calls, defs, config, project_dir = ".") {
   })
 
   out <- do.call(rbind, rows)
-  if (is.null(out)) empty else out
+  out %||% empty
 }

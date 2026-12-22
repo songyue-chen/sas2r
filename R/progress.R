@@ -143,8 +143,8 @@ signal_bundle_event <- function(
       event = as.character(event),
       phase = "bundle",
       attempt_id = attempt_id,
-      round = if (!is.null(round)) as.integer(round) else NULL,
-      status = if (!is.null(status)) as.character(status) else NULL,
+      round = if (!is.null(round)) as.integer(round),
+      status = if (!is.null(status)) as.character(status),
       path = path,
       reason = reason,
       cost = cost,
@@ -238,7 +238,7 @@ progress_target <- function(progress) {
 #' A reason, folded to one trimmed line for the console
 #' @noRd
 progress_reason <- function(reason, width = 100L) {
-  if (is.null(reason) || !length(reason)) return("")
+  if (!length(reason)) return("")
   text <- trimws(strsplit(paste(as.character(reason), collapse = " "), "\n", fixed = TRUE)[[1]][1])
   if (is.na(text) || !nzchar(text)) return("")
   if (nchar(text) > width) text <- paste0(substr(text, 1L, width - 3L), "...")
@@ -254,7 +254,7 @@ progress_reason <- function(reason, width = 100L) {
 #' @noRd
 format_sas2r_progress <- function(progress) {
   event <- progress$event
-  if (is.null(event) || !length(event)) return(NULL)
+  if (!length(event)) return(NULL)
   target <- progress_target(progress) %||% "?"
   switch(
     progress$phase %||% "",

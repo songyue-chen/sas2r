@@ -32,13 +32,11 @@ load_agent_specs <- function(project_dir = NULL) {
       ov_file <- file.path(project_dir, ".sas2r", "agents", paste0(nm, ".yml"))
       if (file.exists(ov_file)) {
         ov <- yaml::read_yaml(ov_file)
-        if (!is.null(ov$on_budget_exhausted) &&
-            !identical(ov$on_budget_exhausted, "downgrade"))
-          cli::cli_abort("on_budget_exhausted is immutable (always 'downgrade')",
-                         class = "sas2r_agent_spec_error")
-        if (isTRUE(ov$tools$search_docs$enabled))
-          cli::cli_abort("search_docs can only be enabled via project config, not agent override",
-                         class = "sas2r_agent_spec_error")
+        abort_if(!is.null(ov$on_budget_exhausted) &&
+            !identical(ov$on_budget_exhausted, "downgrade"),
+          "on_budget_exhausted is immutable (always 'downgrade')", "sas2r_agent_spec_error")
+        abort_if(isTRUE(ov$tools$search_docs$enabled),
+          "search_docs can only be enabled via project config, not agent override", "sas2r_agent_spec_error")
         specs[[nm]] <- deep_merge(specs[[nm]], ov)
       }
       # Check project_dir/.sas2r/prompts for prompt override
@@ -62,17 +60,14 @@ load_agent_specs <- function(project_dir = NULL) {
   for (nm in names(specs)) {
     sp <- specs[[nm]]
     miss <- setdiff(AGENT_REQUIRED, names(sp))
-    if (length(miss))
-      cli::cli_abort("agent {.val {nm}} missing field{?s} {.field {miss}}",
-                     class = "sas2r_agent_spec_error")
-    if (grepl("[/\\]", sp$prompt) && !is_abs_prompt_path(sp$prompt)) {
-      cli::cli_abort("prompt {.val {sp$prompt}} in agent {.val {nm}} must be a bare filename or absolute path",
-                     class = "sas2r_agent_spec_error")
-    }
-    if (!is.null(sp$prompt_macro) && grepl("[/\\]", sp$prompt_macro) && !is_abs_prompt_path(sp$prompt_macro)) {
-      cli::cli_abort("prompt_macro {.val {sp$prompt_macro}} in agent {.val {nm}} must be a bare filename or absolute path",
-                     class = "sas2r_agent_spec_error")
-    }
+    abort_if(length(miss),
+      "agent {.val {nm}} missing field{?s} {.field {miss}}", "sas2r_agent_spec_error")
+    abort_if(grepl("[/\\]", sp$prompt) && !is_abs_prompt_path(sp$prompt),
+      "prompt {.val {sp$prompt}} in agent {.val {nm}} must be a bare filename or absolute path",
+      "sas2r_agent_spec_error")
+    abort_if(!is.null(sp$prompt_macro) && grepl("[/\\]", sp$prompt_macro) && !is_abs_prompt_path(sp$prompt_macro),
+      "prompt_macro {.val {sp$prompt_macro}} in agent {.val {nm}} must be a bare filename or absolute path",
+      "sas2r_agent_spec_error")
     keep <- vapply(names(sp$tools), function(t_name) {
       t <- sp$tools[[t_name]]
       !isFALSE(t$enabled) || t_name == "search_docs"
@@ -112,9 +107,7 @@ migration_agent_names <- function() {
 #' @noRd
 worker_prompt_hash <- function(role, project_dir = NULL, prompt = NULL, schema = NULL) {
   specs <- load_agent_specs(project_dir = project_dir)
-  if (!role %in% names(specs)) {
-    cli::cli_abort("unknown worker role {.val {role}}", class = "sas2r_agent_spec_error")
-  }
+  abort_if(!role %in% names(specs), "unknown worker role {.val {role}}", "sas2r_agent_spec_error")
   spec <- specs[[role]]
 
   # 1. Role YAML content
@@ -158,7 +151,7 @@ worker_prompt_hash <- function(role, project_dir = NULL, prompt = NULL, schema =
       macro_path <- spec$prompt_macro
       if (!file.exists(macro_path)) macro_path <- system.file("prompts", macro_path, package = "sas2r")
       if (file.exists(macro_path)) paste(readLines(macro_path, warn = FALSE), collapse = "\n") else ""
-    } else NULL,
+    },
     schema = schema_obj
   ))
 }
@@ -183,4 +176,3 @@ worker_binding_hash <- function(role, skills = list(), project_dir = NULL, promp
     guidance_policy = agent_guidance_policy()
   ))
 }
-

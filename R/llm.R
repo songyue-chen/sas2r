@@ -12,10 +12,8 @@ new_llm_audit_redactor <- function(redaction_secrets = character()) {
 }
 
 sanitize_llm_public <- function(value, redactor = redact_llm_secrets) {
-  if (!is.function(redactor)) {
-    cli::cli_abort("LLM public redactor must be a function",
-                   class = "sas2r_llm_redaction_error")
-  }
+  abort_if(!is.function(redactor),
+    "LLM public redactor must be a function", "sas2r_llm_redaction_error")
   public_value <- value
   if (inherits(value, "condition")) {
     allowed <- c(
@@ -29,21 +27,7 @@ sanitize_llm_public <- function(value, redactor = redact_llm_secrets) {
   sanitized <- redactor(public_value)
   if (is.null(sanitized)) return(NULL)
   if (is.object(value)) class(sanitized) <- class(value)
-  original_usage <- attr(value, "usage", exact = TRUE)
-  if (!is.null(original_usage)) {
-    attr(sanitized, "usage") <- closed_llm_failure_usage(original_usage)
-  }
-  original_cost <- attr(value, "cost_usd", exact = TRUE)
-  if (!is.null(original_cost)) {
-    attr(sanitized, "cost_usd") <- scalar_number_or_na(original_cost)
-  }
-  for (attribute in c(
-    "cost_status", "cost_currency", "cost_source", "cost_source_version",
-    "cost_effective_date", "cost_rate_dimensions", "cost_provenance"
-  )) {
-    attribute_value <- attr(value, attribute, exact = TRUE)
-    if (!is.null(attribute_value)) attr(sanitized, attribute) <- attribute_value
-  }
+  sanitized <- copy_llm_failure_metrics(value, sanitized)
   if (inherits(value, "condition") && is.list(sanitized)) {
     sanitized$call <- NULL
   }
@@ -79,9 +63,8 @@ LLM_FAILURE_DIAGNOSTIC_FIELDS <- c(
 )
 
 recognized_llm_failure_class <- function(error) {
-  reason <- error$reason %||% NULL
-  if (!is.character(reason) || length(reason) != 1L || is.na(reason) ||
-      !nzchar(reason)) {
+  reason <- error$reason
+  if (!is_scalar_character(reason)) {
     return(NULL)
   }
   classes <- intersect(class(error), names(LLM_FAILURE_REASONS))
@@ -122,24 +105,28 @@ normalized_llm_failure_metadata <- function(error, failure_class) {
 }
 
 llm_failure_reason <- function(error, fallback = "failed") {
-  reason <- error$reason %||% NULL
-  if (is.character(reason) && length(reason) == 1L && !is.na(reason) &&
-      nzchar(reason)) {
+  reason <- error$reason
+  if (is_scalar_character(reason)) {
     return(reason)
   }
   classes <- intersect(class(error), names(LLM_FAILURE_REASONS))
   if (length(classes)) LLM_FAILURE_REASONS[[classes[[1]]]][[1]] else fallback
 }
 
+# Attributes that carry a cost record, and the record's own field for each.
+LLM_COST_ATTRIBUTES <- c(
+  cost_status = "status", cost_currency = "currency",
+  cost_source = "source", cost_source_version = "source_version",
+  cost_effective_date = "effective_date",
+  cost_rate_dimensions = "rate_dimensions", cost_provenance = "provenance"
+)
+
 copy_llm_failure_metrics <- function(source, target) {
   usage <- attr(source, "usage", exact = TRUE)
   if (!is.null(usage)) attr(target, "usage") <- closed_llm_failure_usage(usage)
   cost <- attr(source, "cost_usd", exact = TRUE)
   if (!is.null(cost)) attr(target, "cost_usd") <- scalar_number_or_na(cost)
-  for (attribute in c(
-    "cost_status", "cost_currency", "cost_source", "cost_source_version",
-    "cost_effective_date", "cost_rate_dimensions", "cost_provenance"
-  )) {
+  for (attribute in names(LLM_COST_ATTRIBUTES)) {
     attribute_value <- attr(source, attribute, exact = TRUE)
     if (!is.null(attribute_value)) attr(target, attribute) <- attribute_value
   }
@@ -152,59 +139,28 @@ LLM_REQUEST_POLICY_FIELDS <- c(
 
 normalize_llm_request_policy <- function(policy = list()) {
   if (is.null(policy)) return(list())
-  if (!is.list(policy) ||
-      (length(policy) &&
-       (is.null(names(policy)) || any(!nzchar(names(policy))) ||
-        anyDuplicated(names(policy))))) {
-    cli::cli_abort(
-      "LLM request policy must be a named mapping",
-      class = "sas2r_llm_error"
-    )
+  check <- function(ok, message, .envir = parent.frame()) {
+    abort_if(!ok, message, "sas2r_llm_error", .envir)
   }
+  positive <- function(x) is.numeric(x) && length(x) == 1L && is.finite(x) && x > 0
+  check(is.list(policy) && (!length(policy) ||
+    !(is.null(names(policy)) || any(!nzchar(names(policy))) || anyDuplicated(names(policy)))),
+    "LLM request policy must be a named mapping")
   unknown <- setdiff(names(policy), LLM_REQUEST_POLICY_FIELDS)
-  if (length(unknown)) {
-    cli::cli_abort(
-      "Unknown LLM request policy field{?s}: {.field {unknown}}",
-      class = "sas2r_llm_error"
-    )
-  }
-  if (length(policy) &&
-      !setequal(names(policy), LLM_REQUEST_POLICY_FIELDS)) {
-    cli::cli_abort(
-      "A non-empty LLM request policy must define every policy field",
-      class = "sas2r_llm_error"
-    )
-  }
-  if (length(policy) &&
-      !identical(policy$timeout_scope, "http_attempt_absolute")) {
-    cli::cli_abort(
-      "LLM timeout_scope must be http_attempt_absolute",
-      class = "sas2r_llm_error"
-    )
-  }
-  if (length(policy) &&
-      (!is.numeric(policy$timeout_seconds) ||
-       length(policy$timeout_seconds) != 1L ||
-       is.na(policy$timeout_seconds) ||
-       !is.finite(policy$timeout_seconds) ||
-       policy$timeout_seconds <= 0)) {
-    cli::cli_abort("invalid LLM request-policy timeout", class = "sas2r_llm_error")
-  }
-  if (length(policy) &&
-      (!is.numeric(policy$transport_max_tries) ||
-       length(policy$transport_max_tries) != 1L ||
-       is.na(policy$transport_max_tries) ||
-       !is.finite(policy$transport_max_tries) ||
-       policy$transport_max_tries < 1 ||
-       policy$transport_max_tries != round(policy$transport_max_tries) ||
-       policy$transport_max_tries > .Machine$integer.max)) {
-    cli::cli_abort("invalid LLM request-policy tries", class = "sas2r_llm_error")
-  }
+  check(!length(unknown), "Unknown LLM request policy field{?s}: {.field {unknown}}")
   if (!length(policy)) return(list())
+  check(setequal(names(policy), LLM_REQUEST_POLICY_FIELDS),
+    "A non-empty LLM request policy must define every policy field")
+  check(identical(policy$timeout_scope, "http_attempt_absolute"),
+    "LLM timeout_scope must be http_attempt_absolute")
+  check(positive(policy$timeout_seconds), "invalid LLM request-policy timeout")
+  tries <- policy$transport_max_tries
+  check(positive(tries) && tries == round(tries) && tries <= .Machine$integer.max,
+    "invalid LLM request-policy tries")
   list(
     timeout_scope = policy$timeout_scope,
     timeout_seconds = as.numeric(policy$timeout_seconds),
-    transport_max_tries = as.integer(policy$transport_max_tries)
+    transport_max_tries = as.integer(tries)
   )
 }
 
@@ -213,10 +169,7 @@ new_llm <- function(request, provider, capabilities = NULL, model = NULL,
                     capabilities_for = NULL, redaction_secrets = character(),
                     model_parameters = list(), request_policy = list(),
                     transport_constraints = list()) {
-  if (!is.function(request)) {
-    cli::cli_abort("LLM transport must be a request function",
-                   class = "sas2r_llm_error")
-  }
+  abort_if(!is.function(request), "LLM transport must be a request function", "sas2r_llm_error")
   if (is.null(capabilities)) {
     capabilities <- if (identical(provider, "mock")) {
       do.call(llm_capabilities, c(
@@ -260,7 +213,7 @@ llm_role_identity <- function(llm, roles, project_dir = NULL,
   specs <- tryCatch(load_agent_specs(project_dir = project_dir), error = function(e) list())
   models <- lapply(stats::setNames(roles, roles), function(role) {
     tier <- specs[[role]]$tier %||% "frontier"
-    tryCatch(llm_capabilities_for(llm, tier = tier)$model, error = function(e) NULL) %||% llm$model
+    or_null(llm_capabilities_for(llm, tier = tier)$model) %||% llm$model
   })
   identity <- llm[fields]
   identity["model"] <- list(if (length(unique(models)) == 1L) models[[1L]] else models)
@@ -278,12 +231,8 @@ llm_capabilities_for <- function(llm, tier = "frontier", model = NULL) {
   } else {
     llm$capabilities %||% llm_capabilities()
   }
-  if (!inherits(capabilities, "sas2r_llm_capabilities")) {
-    cli::cli_abort(
-      "LLM capability resolver must return a sas2r_llm_capabilities record",
-      class = "sas2r_llm_capability_error"
-    )
-  }
+  abort_if(!inherits(capabilities, "sas2r_llm_capabilities"),
+    "LLM capability resolver must return a sas2r_llm_capabilities record", "sas2r_llm_capability_error")
   apply_transport_constraints(
     capabilities, llm$transport_constraints %||% list()
   )
@@ -294,17 +243,11 @@ llm_capabilities_for <- function(llm, tier = "frontier", model = NULL) {
 mock_llm <- function(responses, capabilities = NULL) {
   i <- 0L
   new_llm(function(request) {
-    if (!inherits(request, "sas2r_llm_request")) {
-      cli::cli_abort("mock_llm requires a sas2r_llm_request",
-                     class = "sas2r_llm_request_error")
-    }
+    abort_if(!inherits(request, "sas2r_llm_request"),
+      "mock_llm requires a sas2r_llm_request", "sas2r_llm_request_error")
     i <<- i + 1L
-    if (i > length(responses)) {
-      cli::cli_abort(
-        "mock_llm exhausted after {length(responses)} response{?s}",
-        class = "sas2r_llm_error"
-      )
-    }
+    abort_if(i > length(responses),
+      "mock_llm exhausted after {length(responses)} response{?s}", "sas2r_llm_error")
     normalize_provider_response(
       responses[[i]], request = request, provider = "mock"
     )
@@ -336,10 +279,8 @@ selected_llm_model <- function(cfg, request) {
   } else {
     request$model %||% cfg$model
   }
-  if (!is.character(model) || length(model) != 1L || is.na(model) || !nzchar(model)) {
-    cli::cli_abort("an explicit LLM model or tier mapping is required",
-                   class = "sas2r_llm_model_required")
-  }
+  abort_if(!is_scalar_character(model),
+    "an explicit LLM model or tier mapping is required", "sas2r_llm_model_required")
   model
 }
 
@@ -424,16 +365,8 @@ normalize_strict_output_objects <- function(schema) {
   if (!is.list(schema)) return(schema)
   # Strict schema dialects reject document fragment identifiers, schema refs,
   # and validation keywords unsupported by strict grammar parsers.
-  schema$`$id` <- NULL
-  schema$`$schema` <- NULL
-  schema$`x-sas2r-schema-version` <- NULL
-  schema$uniqueItems <- NULL
-  schema$minLength <- NULL
-  schema$maxLength <- NULL
-  schema$minimum <- NULL
-  schema$maximum <- NULL
-  schema$pattern <- NULL
-  schema$format <- NULL
+  schema[c("$id", "$schema", "x-sas2r-schema-version", "uniqueItems", "minLength",
+           "maxLength", "minimum", "maximum", "pattern", "format")] <- NULL
 
   # Strict dialects require anyOf instead of oneOf
   if (!is.null(schema$oneOf)) {
@@ -450,15 +383,11 @@ normalize_strict_output_objects <- function(schema) {
 
   # Empty schemas without a type must declare permissive union types
   if (length(schema) == 0L) {
-    return(list(anyOf = list(
-      list(type = "string"),
-      list(type = "number"),
-      list(type = "boolean"),
-      list(type = "null")
-    )))
+    return(list(anyOf = lapply(c("string", "number", "boolean", "null"),
+                               function(type) list(type = type))))
   }
 
-  type <- schema$type %||% NULL
+  type <- schema$type
   if (is.character(type) && length(type) == 1L && "object" %in% type) {
     if (is.null(schema$properties)) {
       schema$properties <- structure(list(), names = character(0))
@@ -493,6 +422,12 @@ ellmer_output_type <- function(cfg, schema) {
   )
 }
 
+# One ellmer Content object, or a list holding nothing else.
+is_ellmer_content <- function(value) {
+  inherits(value, "ellmer::Content") || (is.list(value) && length(value) > 0L &&
+    all(vapply(value, inherits, logical(1), "ellmer::Content")))
+}
+
 # Results cross into ellmer as JSON text sas2r encodes itself. ellmer used to
 # do this encoding on the tool's behalf (`to_json`, jsonlite::toJSON with
 # auto_unbox = TRUE, identical in 0.4.2 and 0.5.0) and from 0.5.0 warns that
@@ -500,11 +435,7 @@ ellmer_output_type <- function(cfg, schema) {
 # owning the contract. Character and Content results are ellmer's to handle.
 ellmer_tool_result <- function(value) {
   if (is.character(value) || inherits(value, "json")) return(value)
-  if (inherits(value, "ellmer::Content")) return(value)
-  if (is.list(value) && length(value) > 0L &&
-      all(vapply(value, inherits, logical(1), "ellmer::Content"))) {
-    return(value)
-  }
+  if (is_ellmer_content(value)) return(value)
   jsonlite::toJSON(value, auto_unbox = TRUE)
 }
 
@@ -514,12 +445,7 @@ ellmer_tool_result <- function(value) {
 # Content, data-frame and unnamed list results keep their exact shape.
 ellmer_tool_allowance <- function(value, state) {
   if (!is.environment(state)) return(value)
-  if (inherits(value, "json") || inherits(value, "ellmer::Content") ||
-      is.data.frame(value)) return(value)
-  if (is.list(value) && length(value) > 0L &&
-      all(vapply(value, inherits, logical(1), "ellmer::Content"))) {
-    return(value)
-  }
+  if (inherits(value, "json") || is.data.frame(value) || is_ellmer_content(value)) return(value)
   note <- agent_tool_allowance_message(state)
   if (is.list(value) && (length(value) == 0L || !is.null(names(value)))) {
     value$tool_allowance <- note
@@ -549,7 +475,7 @@ ellmer_tool_function <- function(tool) {
   )
   body(fn) <- quote({
     args <- mget(.argument_names, envir = environment(), inherits = FALSE)
-    args <- args[!vapply(args, is.null, logical(1))]
+    args <- compact_non_null(args)
     ellmer_tool_result(ellmer_tool_allowance(.tool$call(args), .tool$budget_state))
   })
   fn
@@ -582,24 +508,12 @@ ellmer_tool_request <- function(call) {
 
 ellmer_turn_from_message <- function(message, tool_request = NULL) {
   role <- message$role
-  if (identical(role, "system")) {
-    return(ellmer_content(
-      "SystemTurn",
-      contents = list(ellmer_content("ContentText", text = message$content %||% ""))
-    ))
-  }
-  if (identical(role, "user")) {
-    return(ellmer_content(
-      "UserTurn",
-      contents = list(ellmer_content("ContentText", text = message$content %||% ""))
-    ))
-  }
+  text <- function() ellmer_content("ContentText", text = message$content %||% "")
+  if (identical(role, "system")) return(ellmer_content("SystemTurn", contents = list(text())))
+  if (identical(role, "user")) return(ellmer_content("UserTurn", contents = list(text())))
   if (identical(role, "assistant")) {
-    content <- if (!is.null(message$tool_call)) {
+    content <- if (is.null(message$tool_call)) text() else
       tool_request %||% ellmer_tool_request(message$tool_call)
-    } else {
-      ellmer_content("ContentText", text = message$content %||% "")
-    }
     return(ellmer_content(
       "AssistantTurn", contents = list(content),
       finish_reason = if (is.null(message$tool_call)) "stop" else "tool"
@@ -658,20 +572,14 @@ ellmer_has_request_callbacks <- function() {
 
 ellmer_prepare_conversation <- function(chat, messages) {
   current <- messages[[length(messages)]]
-  if (!identical(current$role, "user")) {
-    cli::cli_abort(
-      "ellmer requests must end with a current user message",
-      class = "sas2r_llm_request_error"
-    )
-  }
+  abort_if(!identical(current$role, "user"),
+    "ellmer requests must end with a current user message", "sas2r_llm_request_error")
   history <- messages[-length(messages)]
   if (length(history)) {
-    if (is.null(chat$set_turns) || !is.function(chat$set_turns)) {
-      cli::cli_abort("ellmer chat does not expose public turn history",
-                     class = "sas2r_llm_transport_error")
-    }
+    abort_if(!is.function(chat$set_turns),
+      "ellmer chat does not expose public turn history", "sas2r_llm_transport_error")
     retained <- .ellmer_invocation$current
-    native <- if (!is.null(retained)) retained$turns else NULL
+    native <- if (!is.null(retained)) retained$turns
     if (!is.null(native)) {
       # Keep the current system instructions and tool allowance without flattening native
       # assistant/tool history (reasoning, signatures and result grouping).
@@ -697,6 +605,16 @@ ellmer_public_prop <- function(object, name) {
   getExportedValue("S7", "prop")(object, name)
 }
 
+ellmer_prop_or_null <- function(object, name) {
+  or_null(ellmer_public_prop(object, name))
+}
+
+# The chat's last turn, or NULL when the object cannot give one.
+ellmer_last_turn <- function(chat) {
+  if (!is.function(chat$last_turn)) return(NULL)
+  or_null(chat$last_turn())
+}
+
 ellmer_result_content <- function(result) {
   error <- ellmer_public_prop(result, "error")
   value <- if (is.null(error)) ellmer_public_prop(result, "value") else list(
@@ -707,11 +625,8 @@ ellmer_result_content <- function(result) {
 }
 
 ellmer_conversation_messages <- function(chat) {
-  if (is.null(chat$get_turns) || !is.function(chat$get_turns)) return(NULL)
-  turns <- tryCatch(
-    chat$get_turns(include_system_prompt = TRUE),
-    error = function(error) NULL
-  )
+  if (!is.function(chat$get_turns)) return(NULL)
+  turns <- or_null(chat$get_turns(include_system_prompt = TRUE))
   if (!is.list(turns) || !length(turns)) return(NULL)
   ellmer_messages_from_turns(turns)
 }
@@ -722,13 +637,12 @@ ellmer_messages_from_turns <- function(turns) {
     messages[[length(messages) + 1L]] <<- message
   }
   for (turn in turns) {
-    contents <- tryCatch(
-      ellmer_public_prop(turn, "contents"), error = function(error) list()
-    )
+    contents <- ellmer_prop_or_null(turn, "contents")
+    text_message <- function(role) append_message(list(
+      role = role, content = getExportedValue("ellmer", "contents_text")(turn)
+    ))
     if (ellmer_is_public(turn, "SystemTurn")) {
-      append_message(list(
-        role = "system", content = getExportedValue("ellmer", "contents_text")(turn)
-      ))
+      text_message("system")
     } else if (ellmer_is_public(turn, "AssistantTurn")) {
       requests <- Filter(
         function(content) ellmer_is_public(content, "ContentToolRequest"),
@@ -746,10 +660,7 @@ ellmer_messages_from_turns <- function(turns) {
           ))
         }
       } else {
-        append_message(list(
-          role = "assistant",
-          content = getExportedValue("ellmer", "contents_text")(turn)
-        ))
+        text_message("assistant")
       }
     } else if (ellmer_is_public(turn, "UserTurn")) {
       results <- Filter(
@@ -770,9 +681,7 @@ ellmer_messages_from_turns <- function(turns) {
           ))
         }
       } else {
-        append_message(list(
-          role = "user", content = getExportedValue("ellmer", "contents_text")(turn)
-        ))
+        text_message("user")
       }
     }
   }
@@ -887,10 +796,7 @@ ELLMER_COST_PROVENANCE <- "ellmer public Turn@cost (new complete turns)"
 # `c(input =, output =, cached_input =)`. Without the name guard an unpopulated
 # default would be read positionally.
 ellmer_turn_token_record <- function(turn) {
-  tokens <- tryCatch(
-    getExportedValue("S7", "prop")(turn, "tokens"),
-    error = function(error) NULL
-  )
+  tokens <- ellmer_prop_or_null(turn, "tokens")
   if (!is.numeric(tokens) || is.null(names(tokens))) return(NULL)
   tokens
 }
@@ -899,25 +805,14 @@ ellmer_turn_token_record <- function(turn) {
 # (non-partial) assistant turn of the conversation. A user turn carries a tool
 # result and never a token record.
 ellmer_counted_turns <- function(chat) {
-  turns <- if (is.null(chat$get_turns) || !is.function(chat$get_turns)) {
-    NULL
-  } else {
-    tryCatch(chat$get_turns(), error = function(error) NULL)
-  }
+  turns <- if (is.function(chat$get_turns)) or_null(chat$get_turns())
   if (!is.list(turns) || !length(turns)) {
     # An object without the public `get_turns()` still exposes the last turn.
-    turn <- if (is.null(chat$last_turn) || !is.function(chat$last_turn)) {
-      NULL
-    } else {
-      tryCatch(chat$last_turn(), error = function(error) NULL)
-    }
+    turn <- ellmer_last_turn(chat)
     return(if (is.null(turn)) list() else list(turn))
   }
   Filter(function(turn) {
-    role <- tryCatch(
-      getExportedValue("S7", "prop")(turn, "role"),
-      error = function(error) NULL
-    )
+    role <- ellmer_prop_or_null(turn, "role")
     identical(role, "assistant") &&
       !any(grepl("AssistantPartialTurn", class(turn), fixed = TRUE))
   }, turns)
@@ -947,18 +842,10 @@ ellmer_turn_tokens <- function(chat) {
 }
 
 ellmer_turn_json_usage_record <- function(turn) {
-  json <- tryCatch(
-    getExportedValue("S7", "prop")(turn, "json"),
-    error = function(error) NULL
-  )
+  json <- ellmer_prop_or_null(turn, "json")
   if (!is.list(json) || !length(json)) return(NULL)
   usage <- normalized_usage(json)
-  measured <- c(
-    usage$input_tokens, usage$output_tokens, usage$total_input_tokens,
-    usage$total_output_tokens, usage$total_tokens, usage$cached_input_tokens,
-    usage$cache_write_tokens, usage$reasoning_tokens
-  )
-  if (all(is.na(measured))) NULL else usage
+  if (ellmer_usage_has_tokens(usage)) usage
 }
 
 ellmer_turn_json_usage <- function(chat) {
@@ -975,45 +862,29 @@ ellmer_turn_json_usage <- function(chat) {
     if (all(is.na(values)) || anyNA(values)) NA_real_ else sum(values)
   })
   names(usage) <- fields
-  aggregate_accounting <- function(status_attribute, delta_attribute) {
+  for (kind in c("input", "total")) {
+    status_attribute <- paste0(kind, "_accounting_status")
+    delta_attribute <- paste0(kind, "_accounting_delta_tokens")
     statuses <- vapply(records, function(record) {
       attr(record, status_attribute, exact = TRUE) %||% "unavailable"
     }, character(1))
-    status <- if (any(statuses == "mismatch")) {
+    deltas <- vapply(records, function(record) {
+      scalar_number_or_na(attr(record, delta_attribute, exact = TRUE))
+    }, numeric(1))
+    attr(usage, status_attribute) <- if (any(statuses == "mismatch")) {
       "mismatch"
     } else if (all(statuses == "consistent")) {
       "consistent"
     } else {
       "unavailable"
     }
-    deltas <- vapply(records, function(record) {
-      scalar_number_or_na(attr(record, delta_attribute, exact = TRUE))
-    }, numeric(1))
-    list(
-      status = status,
-      delta = if (anyNA(deltas)) NA_real_ else sum(deltas)
-    )
+    attr(usage, delta_attribute) <- if (anyNA(deltas)) NA_real_ else sum(deltas)
   }
-  input_accounting <- aggregate_accounting(
-    "input_accounting_status", "input_accounting_delta_tokens"
-  )
-  total_accounting <- aggregate_accounting(
-    "total_accounting_status", "total_accounting_delta_tokens"
-  )
-  attr(usage, "input_accounting_status") <- input_accounting$status
-  attr(usage, "input_accounting_delta_tokens") <- input_accounting$delta
-  attr(usage, "total_accounting_status") <- total_accounting$status
-  attr(usage, "total_accounting_delta_tokens") <- total_accounting$delta
   usage
 }
 
 ellmer_usage_has_tokens <- function(usage) {
-  fields <- c(
-    "input_tokens", "output_tokens", "total_input_tokens",
-    "total_output_tokens", "total_tokens", "cached_input_tokens",
-    "cache_write_tokens", "reasoning_tokens"
-  )
-  any(vapply(fields, function(field) {
+  any(vapply(LLM_USAGE_FIELDS, function(field) {
     !is.na(nonnegative_number_or_na(usage[[field]]))
   }, logical(1)))
 }
@@ -1024,11 +895,7 @@ ellmer_usage <- function(chat) {
     attr(usage, "token_provenance") <- ELLMER_TURN_JSON_USAGE_PROVENANCE
     return(usage)
   }
-  tokens <- if (is.null(chat$get_tokens) || !is.function(chat$get_tokens)) {
-    NULL
-  } else {
-    tryCatch(chat$get_tokens(), error = function(error) NULL)
-  }
+  tokens <- if (is.function(chat$get_tokens)) or_null(chat$get_tokens())
   usage <- ellmer_token_totals(tokens)
   provenance <- ELLMER_TABULATED_TOKEN_PROVENANCE
   if (!ellmer_usage_has_tokens(usage)) {
@@ -1060,25 +927,24 @@ ellmer_cost <- function(chat) {
   if (anyNA(values)) NA_real_ else sum(values)
 }
 
+# A cost ellmer worked out is an estimate from its price catalog.
+with_ellmer_cost <- function(raw, cost) {
+  if (is.na(cost)) return(raw)
+  structure(raw, cost_usd = cost, cost_status = "catalog_estimate",
+            cost_currency = "USD", cost_source = "ellmer / LiteLLM catalog")
+}
+
 ellmer_finish_reason <- function(chat) {
-  if (is.null(chat$last_turn) || !is.function(chat$last_turn)) return(NULL)
-  turn <- tryCatch(chat$last_turn(), error = function(error) NULL)
+  turn <- ellmer_last_turn(chat)
   if (is.null(turn)) return(NULL)
-  value <- tryCatch(
-    getExportedValue("S7", "prop")(turn, "finish_reason"),
-    error = function(error) NULL
-  )
-  if (is.character(value) && length(value) == 1L) value else NULL
+  value <- ellmer_prop_or_null(turn, "finish_reason")
+  if (is.character(value) && length(value) == 1L) value
 }
 
 ellmer_last_text <- function(chat, fallback = NULL) {
-  if (is.null(chat$last_turn) || !is.function(chat$last_turn)) return(fallback)
-  turn <- tryCatch(chat$last_turn(), error = function(error) NULL)
+  turn <- ellmer_last_turn(chat)
   if (is.null(turn)) return(fallback)
-  value <- tryCatch(
-    getExportedValue("ellmer", "contents_text")(turn),
-    error = function(error) NULL
-  )
+  value <- or_null(getExportedValue("ellmer", "contents_text")(turn))
   if (is.character(value) && length(value) == 1L) value else fallback
 }
 
@@ -1161,7 +1027,7 @@ ellmer_send_text <- function(chat, prompt, stream = FALSE) {
 # stop while leaving its internal tool loop running. Public callbacks preserve
 # the last result even when ellmer has not appended the whole parallel batch.
 ellmer_gather_tools <- function(chat, prompt, tools, stream = FALSE) {
-  state <- if (length(tools)) tools[[1L]]$budget_state else NULL
+  state <- if (length(tools)) tools[[1L]]$budget_state
   if (!is.environment(state) || !is.function(chat$on_tool_result) ||
       !is.function(chat$set_tools)) return(ellmer_send_text(chat, prompt, stream))
   seen <- native_results <- list()
@@ -1183,12 +1049,12 @@ ellmer_gather_tools <- function(chat, prompt, tools, stream = FALSE) {
   })
   tryCatch(ellmer_send_text(chat, prompt, stream), sas2r_tools_closed = function(error) {
     messages <- ellmer_conversation_messages(chat)
-    result_ids <- vapply(Filter(function(m) identical(m$role, "tool"), messages),
-                         function(m) m$tool_call_id %||% "", character(1))
-    native_result_ids <- result_ids
-    messages <- c(messages, Filter(function(m) !m$tool_call_id %in% result_ids, seen))
-    result_ids <- vapply(Filter(function(m) identical(m$role, "tool"), messages),
-                         function(m) m$tool_call_id %||% "", character(1))
+    answered <- function(messages) vapply(
+      Filter(function(m) identical(m$role, "tool"), messages),
+      function(m) m$tool_call_id %||% "", character(1))
+    native_result_ids <- answered(messages)
+    messages <- c(messages, Filter(function(m) !m$tool_call_id %in% native_result_ids, seen))
+    result_ids <- answered(messages)
     pending <- Filter(function(m) identical(m$role, "assistant") && !is.null(m$tool_call) &&
                         !m$tool_call$id %in% result_ids, messages)
     for (message in pending) {
@@ -1215,20 +1081,12 @@ ellmer_gather_tools <- function(chat, prompt, tools, stream = FALSE) {
 }
 
 ellmer_transport_request <- function(cfg, request, model, params) {
-  if (length(request$tools) && !is.null(request$output_schema)) {
-    cli::cli_abort(
-      "ellmer transport cannot combine registered tools with structured output",
-      class = "sas2r_llm_capability_error"
-    )
-  }
+  abort_if(length(request$tools) && !is.null(request$output_schema),
+    "ellmer transport cannot combine registered tools with structured output", "sas2r_llm_capability_error")
   constructor <- getExportedValue("ellmer", ellmer_constructor(cfg$provider))
-  if (length(params) &&
-      !exists("params", asNamespace("ellmer"), mode = "function", inherits = FALSE)) {
-    cli::cli_abort(
-      "ellmer::params is required for supported optional model parameters",
-      class = "sas2r_llm_transport_error"
-    )
-  }
+  abort_if(length(params) &&
+      !exists("params", asNamespace("ellmer"), mode = "function", inherits = FALSE),
+    "ellmer::params is required for supported optional model parameters", "sas2r_llm_transport_error")
   constructor_args <- ellmer_constructor_args(cfg, model, params)
   chat <- do.call(constructor, constructor_args)
   prompt <- ellmer_prepare_conversation(chat, request$messages)
@@ -1247,20 +1105,14 @@ ellmer_transport_request <- function(cfg, request, model, params) {
       # Count provider-native history too when enforcing request/input limits.
       # This is local accounting material, never a prompt or a public log field.
       pending$native_history <- lapply(turns, function(turn)
-        if (ellmer_is_public(turn, "AssistantTurn")) ellmer_public_prop(turn, "json") else NULL)
+        if (ellmer_is_public(turn, "AssistantTurn")) ellmer_public_prop(turn, "json"))
       meter$start(pending)
     }
     end_request <- function(turn) {
       raw <- list(type = "final", data = list())
-      attr(raw, "usage") <- ellmer_usage(list(get_turns = function() list(turn)))
-      cost <- ellmer_cost(list(get_turns = function() list(turn)))
-      if (!is.na(cost)) {
-        attr(raw, "cost_usd") <- cost
-        attr(raw, "cost_status") <- "catalog_estimate"
-        attr(raw, "cost_currency") <- "USD"
-        attr(raw, "cost_source") <- "ellmer / LiteLLM catalog"
-      }
-      meter$end(raw)
+      one_turn <- list(get_turns = function() list(turn))
+      attr(raw, "usage") <- ellmer_usage(one_turn)
+      meter$end(with_ellmer_cost(raw, ellmer_cost(one_turn)))
     }
     if (!structured) {
       chat$on_request_start(start_request)
@@ -1268,18 +1120,14 @@ ellmer_transport_request <- function(cfg, request, model, params) {
     }
   }
   if (length(request$tools)) {
-    if (is.null(chat$register_tool) || !is.function(chat$register_tool)) {
-      cli::cli_abort("ellmer chat does not expose native tool registration",
-                     class = "sas2r_llm_transport_error")
-    }
+    abort_if(!is.function(chat$register_tool),
+      "ellmer chat does not expose native tool registration", "sas2r_llm_transport_error")
     for (tool in request$tools) chat$register_tool(ellmer_tool_contract(tool))
   }
 
   raw <- if (structured) {
-    if (is.null(chat$chat_structured) || !is.function(chat$chat_structured)) {
-      cli::cli_abort("ellmer chat does not expose native structured output",
-                     class = "sas2r_llm_invalid_schema")
-    }
+    abort_if(!is.function(chat$chat_structured),
+      "ellmer chat does not expose native structured output", "sas2r_llm_invalid_schema")
     # ellmer 0.5.0's single structured request bypasses its request callbacks.
     # Admit it explicitly; only the native tool loop uses the hooks above.
     output_type <- ellmer_output_type(cfg, request$output_schema)
@@ -1315,14 +1163,9 @@ ellmer_transport_request <- function(cfg, request, model, params) {
     .ellmer_invocation$current$turns <- chat$get_turns(include_system_prompt = TRUE)
   attr(raw, "usage") <- usage
   cost <- ellmer_cost(list(get_turns = function() turns[seq_along(turns) > before_cost_turns]))
+  raw <- with_ellmer_cost(raw, cost)
   if (!is.na(cost)) {
-    attr(raw, "cost_usd") <- cost
-    attr(raw, "cost_status") <- "catalog_estimate"
-    attr(raw, "cost_currency") <- "USD"
-    attr(raw, "cost_source") <- "ellmer / LiteLLM catalog"
-    attr(raw, "cost_source_version") <- as.character(
-      utils::packageVersion("ellmer")
-    )
+    attr(raw, "cost_source_version") <- as.character(utils::packageVersion("ellmer"))
   }
   provenance <- ellmer_usage_provenance(usage, cost)
   if (!is.null(provenance)) attr(raw, "cost_provenance") <- provenance
@@ -1333,26 +1176,16 @@ ellmer_transport_request <- function(cfg, request, model, params) {
 #' Construct an LLM adapter backed by ellmer public APIs
 #' @noRd
 ellmer_llm <- function(cfg) {
-  if (is.null(llm_provider_spec_or_null(cfg$provider))) {
-    cli::cli_abort("unknown LLM provider {.val {cfg$provider}}",
-                   class = "sas2r_llm_error")
-  }
+  abort_if(is.null(llm_provider_spec_or_null(cfg$provider)),
+    "unknown LLM provider {.val {cfg$provider}}", "sas2r_llm_error")
   llm_assert_provider_available(cfg$provider)
   cfg <- normalize_llm_config(cfg)
   configured_models <- c(cfg$model, unlist(cfg$tiers, use.names = FALSE))
-  configured_models <- configured_models[
-    !is.na(configured_models) & nzchar(configured_models)
-  ]
-  if (!length(configured_models)) {
-    cli::cli_abort("an explicit LLM model or tier mapping is required",
-                   class = "sas2r_llm_model_required")
-  }
-  if (!requireNamespace("ellmer", quietly = TRUE)) {
-    cli::cli_abort(
-      "agents need the {.pkg ellmer} package; deterministic mode works without it",
-      class = "sas2r_llm_unavailable"
-    )
-  }
+  configured_models <- nonempty(configured_models)
+  abort_if(!length(configured_models),
+    "an explicit LLM model or tier mapping is required", "sas2r_llm_model_required")
+  abort_if(!requireNamespace("ellmer", quietly = TRUE),
+    "agents need the {.pkg ellmer} package; deterministic mode works without it", "sas2r_llm_unavailable")
   base_model <- configured_models[[1]]
   endpoint_identity <- ellmer_endpoint_identity(cfg)
   api_version_identity <- ellmer_api_version_identity(cfg)
@@ -1370,10 +1203,8 @@ ellmer_llm <- function(cfg) {
     )
   }
   adapter <- new_llm(function(request) {
-    if (!inherits(request, "sas2r_llm_request")) {
-      cli::cli_abort("ellmer adapter requires a sas2r_llm_request",
-                     class = "sas2r_llm_request_error")
-    }
+    abort_if(!inherits(request, "sas2r_llm_request"),
+      "ellmer adapter requires a sas2r_llm_request", "sas2r_llm_request_error")
     model <- selected_llm_model(cfg, request)
     capabilities <- llm_request_capabilities(adapter, request)
     response <- invoke_with_capability_retry(
@@ -1444,9 +1275,7 @@ ellmer_llm <- function(cfg) {
 #' @export
 sas_llm <- function(config) {
   config <- normalize_llm_config(config)
-  if (is.null(config)) {
-    llm_config_abort("LLM configuration is required to construct an adapter")
-  }
+  llm_config_abort_if(is.null(config), "LLM configuration is required to construct an adapter")
   ellmer_llm(config)
 }
 
@@ -1457,7 +1286,7 @@ probe_failure_condition <- function(error, auth_context = NULL,
     error <- simpleError(as.character(error)[[1]])
   }
   classes <- class(error)
-  semantic_reason <- error$reason %||% NULL
+  semantic_reason <- error$reason
   access_reclassifiable <- inherits(error, c(
     "sas2r_llm_authentication_error", "sas2r_llm_permission_denied",
     "sas2r_llm_transport_error", "sas2r_llm_error"
@@ -1527,14 +1356,8 @@ llm_condition_from_failure_response <- function(response, auth_context = NULL) {
   attr(error, "usage") <- response$usage %||% attr(response, "usage", exact = TRUE)
   cost <- extract_response_cost(response)
   attr(error, "cost_usd") <- scalar_number_or_na(cost)
-  cost_attributes <- c(
-    cost_status = "status", cost_currency = "currency",
-    cost_source = "source", cost_source_version = "source_version",
-    cost_effective_date = "effective_date",
-    cost_rate_dimensions = "rate_dimensions", cost_provenance = "provenance"
-  )
-  for (attribute in names(cost_attributes)) {
-    value <- response$cost[[cost_attributes[[attribute]]]]
+  for (attribute in names(LLM_COST_ATTRIBUTES)) {
+    value <- response$cost[[LLM_COST_ATTRIBUTES[[attribute]]]]
     if (!is.null(value)) attr(error, attribute) <- value
   }
   error <- probe_failure_condition(error, auth_context, classify_access = TRUE)
@@ -1550,93 +1373,37 @@ llm_failure_metadata <- function(error) {
   )
 }
 
-probe_terminal_audit <- function(error, log_dir, redactor, tier, attempt,
-                                 provider = NULL, requested_model = NULL,
-                                 resolved_model = NULL,
-                                 capability_hash = NULL,
-                                 cumulative_spend = 0,
-                                 fallback_usage = NULL,
-                                 fallback_cost = NA_real_) {
-  if (!is.null(requested_model)) error$requested_model <- requested_model
-  if (!is.null(resolved_model)) error$resolved_model <- resolved_model
-  error <- sanitize_llm_public(error, redactor)
-  terminal_class <- class(error)[[1]]
-  terminal_reason <- llm_failure_reason(error)
-  usage <- closed_llm_failure_usage(
-    attr(error, "usage", exact = TRUE) %||% fallback_usage %||% list()
-  )
-  input_tokens <- scalar_number_or_na(usage$input_tokens)
-  output_tokens <- scalar_number_or_na(usage$output_tokens)
-  cost <- scalar_number_or_na(attr(error, "cost_usd", exact = TRUE))
-  if (is.na(cost)) cost <- scalar_number_or_na(fallback_cost)
-  cost_record <- normalized_cost(error)
-  if (is.na(cost_record$amount_usd) && !is.na(cost)) {
-    cost_record$amount_usd <- cost
-    cost_record$status <- "catalog_estimate"
+# Log a failed probe attempt with what the probe had learned by then, and
+# return the error with its secrets removed. `type` is "terminal_error" for the
+# failure that ends the probe and "error" for one that is tried again.
+probe_failure_audit <- function(error, log_dir, tier, state, type = "terminal_error") {
+  terminal <- identical(type, "terminal_error")
+  if (terminal) {
+    if (!is.null(state$requested_model)) error$requested_model <- state$requested_model
+    if (!is.null(state$resolved_model)) error$resolved_model <- state$resolved_model
   }
-  entry <- list(
-    timestamp = format(Sys.time(), "%Y-%m-%dT%H:%M:%OS3Z", tz = "UTC"),
-    agent = "probe", type = "terminal_error", status = "failed",
-    terminal_class = terminal_class, terminal_reason = terminal_reason,
-    provider = provider, requested_model = requested_model,
-    resolved_model = resolved_model, tier = tier,
-    attempt = attempt,
-    input_tokens = input_tokens, output_tokens = output_tokens,
-    total_input_tokens = scalar_number_or_na(usage$total_input_tokens),
-    total_output_tokens = scalar_number_or_na(usage$total_output_tokens),
-    total_tokens = scalar_number_or_na(usage$total_tokens),
-    cached_input_tokens = scalar_number_or_na(usage$cached_input_tokens),
-    cache_write_tokens = scalar_number_or_na(usage$cache_write_tokens),
-    reasoning_tokens = scalar_number_or_na(usage$reasoning_tokens),
-    cost_usd = cost,
-    cost_status = cost_record$status,
-    cumulative_spend_usd = cumulative_spend,
-    error = llm_failure_metadata(error)
-  )
-  if (!is.null(capability_hash)) {
-    entry <- append(
-      entry, list(capability_hash = capability_hash),
-      after = match("tier", names(entry))
-    )
-  }
-  tryCatch(
-    llm_log(entry, dir = log_dir, redactor = redactor),
-    error = function(audit_error) NULL
-  )
-  error
-}
-
-probe_attempt_failure_audit <- function(error, log_dir, redactor, tier, attempt,
-                                        provider = NULL, requested_model = NULL,
-                                        resolved_model = NULL,
-                                        capability_hash = NULL,
-                                        cumulative_spend = 0) {
-  error <- sanitize_llm_public(error, redactor)
-  usage <- closed_llm_failure_usage(
-    attr(error, "usage", exact = TRUE) %||% list()
-  )
+  error <- sanitize_llm_public(error, state$redactor)
+  usage <- closed_llm_failure_usage(attr(error, "usage", exact = TRUE) %||%
+    (if (terminal) state$usage) %||% list())
   cost <- scalar_number_or_na(attr(error, "cost_usd", exact = TRUE))
-  cost_record <- normalized_cost(error)
-  llm_log(list(
-    timestamp = format(Sys.time(), "%Y-%m-%dT%H:%M:%OS3Z", tz = "UTC"),
-    agent = "probe", type = "error", status = "failed",
-    provider = provider, requested_model = requested_model,
-    resolved_model = resolved_model, tier = tier,
-    capability_hash = capability_hash,
-    attempt = attempt,
-    input_tokens = scalar_number_or_na(usage$input_tokens),
-    output_tokens = scalar_number_or_na(usage$output_tokens),
-    total_input_tokens = scalar_number_or_na(usage$total_input_tokens),
-    total_output_tokens = scalar_number_or_na(usage$total_output_tokens),
-    total_tokens = scalar_number_or_na(usage$total_tokens),
-    cached_input_tokens = scalar_number_or_na(usage$cached_input_tokens),
-    cache_write_tokens = scalar_number_or_na(usage$cache_write_tokens),
-    reasoning_tokens = scalar_number_or_na(usage$reasoning_tokens),
-    cost_usd = cost,
-    cost_status = cost_record$status,
-    cumulative_spend_usd = cumulative_spend,
-    error = llm_failure_metadata(error)
-  ), dir = log_dir, redactor = redactor)
+  if (terminal && is.na(cost)) cost <- scalar_number_or_na(state$cost)
+  recorded <- normalized_cost(error)
+  cost_status <- if (terminal && is.na(recorded$amount_usd) && !is.na(cost)) {
+    "catalog_estimate"
+  } else recorded$status
+  entry <- c(
+    list(timestamp = usage_timestamp(), agent = "probe", type = type, status = "failed"),
+    if (terminal) list(terminal_class = class(error)[[1]],
+                       terminal_reason = llm_failure_reason(error)),
+    list(provider = state$provider, requested_model = state$requested_model,
+         resolved_model = state$resolved_model, tier = tier),
+    if (!is.null(state$capability_hash)) list(capability_hash = state$capability_hash),
+    list(attempt = state$attempt), usage[LLM_USAGE_FIELDS],
+    list(cost_usd = cost, cost_status = cost_status,
+         cumulative_spend_usd = state$cumulative_spend, error = llm_failure_metadata(error))
+  )
+  write <- function() llm_log(entry, dir = log_dir, redactor = state$redactor)
+  if (terminal) or_null(write()) else write()
   invisible(error)
 }
 
@@ -1646,7 +1413,7 @@ probe_tier_model <- function(llm, tier, auth_context = NULL) {
       auth_context, list(tier = tier, model = NULL)
     ))
   }
-  llm$model %||% NULL
+  llm$model
 }
 
 sas_llm_probe_impl <- function(llm, max_retries, log_dir, on_charge, tier,
@@ -1711,7 +1478,7 @@ sas_llm_probe_impl <- function(llm, max_retries, log_dir, on_charge, tier,
     if (is.function(can_attempt) && !isTRUE(can_attempt())) {
       state$stage <- "audit_write"
       llm_log(list(
-        timestamp = format(Sys.time(), "%Y-%m-%dT%H:%M:%OS3Z", tz = "UTC"),
+        timestamp = usage_timestamp(),
         agent = "probe", type = "budget_exhausted", tier = tier, attempt = i,
         capability_hash = state$capability_hash,
         input_tokens = NA_real_, output_tokens = NA_real_, cost_usd = NA_real_,
@@ -1730,8 +1497,7 @@ sas_llm_probe_impl <- function(llm, max_retries, log_dir, on_charge, tier,
       llm$model_parameters$max_output_tokens
     probe_reasoning <- llm$reasoning_effort %||%
       llm$model_parameters$reasoning_effort
-    probe_max_tokens <- if (!is.null(configured_ceiling) &&
-                            is.numeric(configured_ceiling)) {
+    probe_max_tokens <- if (is.numeric(configured_ceiling)) {
       as.integer(configured_ceiling)
     } else if (!is.null(probe_reasoning)) {
       # Extended thinking needs headroom before any answer text emerges.
@@ -1756,7 +1522,7 @@ sas_llm_probe_impl <- function(llm, max_retries, log_dir, on_charge, tier,
     capabilities <- llm_request_capabilities(llm, request)
     state$capability_hash <- capabilities$record_hash
     request$parent_request_id <- state$last_request_id
-    request$retry_of <- if (i > 1L) state$last_request_id else NULL
+    request$retry_of <- if (i > 1L) state$last_request_id
     state$stage <- "provider_request"
     response <- attempt_llm_request(
       request, llm, usage_budget = usage_budget,
@@ -1767,12 +1533,11 @@ sas_llm_probe_impl <- function(llm, max_retries, log_dir, on_charge, tier,
         agent = "probe", purpose = "probe", tier = tier,
         capability_hash = state$capability_hash,
         parent_request_id = state$last_request_id,
-        retry_of = if (i > 1L) state$last_request_id else NULL
+        retry_of = if (i > 1L) state$last_request_id
       ))
     )
     state$last_request_id <- request$request_id
     if (identical(response$status, "budget_exhausted")) return(FALSE)
-    state$stage <- "response_normalization"
     state$stage <- "response_sanitization"
     reason_synthesized <- isTRUE(attr(
       response, "sas2r_private_reason_synthesized"
@@ -1795,7 +1560,7 @@ sas_llm_probe_impl <- function(llm, max_retries, log_dir, on_charge, tier,
       cumulative_spend <- cumulative_spend + call_cost
       state$cumulative_spend <- cumulative_spend
       state$stage <- "on_charge"
-      charged_total <- if (is.function(on_charge)) on_charge(call_cost) else NULL
+      charged_total <- if (is.function(on_charge)) on_charge(call_cost)
       if (is.numeric(charged_total) && length(charged_total) == 1L &&
           !is.na(charged_total) && is.finite(charged_total)) {
         cumulative_spend <- charged_total
@@ -1817,40 +1582,27 @@ sas_llm_probe_impl <- function(llm, max_retries, log_dir, on_charge, tier,
       ))
       if (!retryable || identical(i, max_retries)) stop(last_failure)
       state$stage <- "audit_write"
-      probe_attempt_failure_audit(
-        last_failure, log_dir, state$redactor, tier, i,
-        provider = state$provider,
-        requested_model = state$requested_model,
-        resolved_model = state$resolved_model,
-        capability_hash = state$capability_hash,
-        cumulative_spend = cumulative_spend
-      )
+      probe_failure_audit(last_failure, log_dir, tier, state, type = "error")
       next
     }
 
     state$stage <- "audit_write"
-    audit_entry <- list(
-      timestamp = format(Sys.time(), "%Y-%m-%dT%H:%M:%OS3Z", tz = "UTC"),
+    audit_entry <- c(list(
+      timestamp = usage_timestamp(),
       agent = "probe",
       type = if (identical(response$action, "final")) "final" else response$action,
       status = response$status, provider = state$provider,
       requested_model = state$requested_model,
       resolved_model = state$resolved_model,
       capability_hash = state$capability_hash,
-      tier = tier, attempt = i,
-      input_tokens = usage$input_tokens, output_tokens = usage$output_tokens,
-      total_input_tokens = usage$total_input_tokens,
-      total_output_tokens = usage$total_output_tokens,
-      total_tokens = usage$total_tokens,
-      cached_input_tokens = usage$cached_input_tokens,
-      cache_write_tokens = usage$cache_write_tokens,
-      reasoning_tokens = usage$reasoning_tokens,
+      tier = tier, attempt = i
+    ), usage[LLM_USAGE_FIELDS], list(
       cost_usd = call_cost,
       cost_status = response$cost$status %||%
         if (is.na(call_cost)) "unknown" else "catalog_estimate",
       cumulative_spend_usd = cumulative_spend,
       request_id = response$request_id
-    )
+    ))
     audit_entry$requested_parameters <- request$parameters
     audit_entry$effective_parameters <- response$effective_parameters
     audit_entry$withheld_parameters <- response$withheld_parameters
@@ -1916,37 +1668,22 @@ sas_llm_probe <- function(llm, max_retries = 2L, log_dir = tempdir(),
                           usage_budget = NULL, audit_context = list()) {
   if (is.null(usage_budget)) usage_budget <- new_usage_budget()
   assert_usage_budget(usage_budget)
-  state <- new.env(parent = emptyenv())
-  state$redactor <- redact_llm_secrets
-  state$provider <- NULL
-  state$requested_model <- NULL
-  state$resolved_model <- NULL
-  state$auth_context <- NULL
-  state$stage <- "setup"
-  state$classify_access <- FALSE
-  state$attempt <- 1L
-  state$cumulative_spend <- 0
-  state$usage <- NULL
-  state$cost <- NA_real_
-  state$last_request_id <- NULL
-  state$capability_hash <- NULL
+  # A field not named here reads as NULL until the probe learns it.
+  state <- list2env(list(
+    redactor = redact_llm_secrets, stage = "setup", classify_access = FALSE,
+    attempt = 1L, cumulative_spend = 0, cost = NA_real_
+  ), parent = emptyenv())
 
   tryCatch(
     {
-      state$redactor <- if (inherits(llm, "sas2r_llm")) {
-        llm_audit_redactor(llm)
-      } else {
+      adapter <- inherits(llm, "sas2r_llm")
+      state$redactor <- if (adapter) llm_audit_redactor(llm) else
         new_llm_audit_redactor(llm_config_secret_values(llm))
-      }
-      state$provider <- if (is.list(llm)) llm$provider %||% NULL else NULL
-      state$auth_context <- if (inherits(llm, "sas2r_llm")) {
-        attr(llm, "auth_context", exact = TRUE)
-      } else NULL
-      state$requested_model <- if (inherits(llm, "sas2r_llm")) {
+      state$provider <- if (is.list(llm)) llm$provider
+      state$auth_context <- if (adapter) attr(llm, "auth_context", exact = TRUE)
+      state$requested_model <- if (adapter) {
         probe_tier_model(llm, tier, state$auth_context)
-      } else if (is.list(llm)) {
-        llm$model %||% NULL
-      } else NULL
+      } else if (is.list(llm)) llm$model
       state$resolved_model <- state$requested_model
       sas_llm_probe_impl(
         llm, max_retries, log_dir, on_charge, tier, can_attempt,
@@ -1959,16 +1696,7 @@ sas_llm_probe <- function(llm, max_retries = 2L, log_dir = tempdir(),
         classify_access = state$classify_access,
         local_stage = state$stage
       )
-      error <- probe_terminal_audit(
-        error, log_dir, state$redactor, tier, state$attempt,
-        provider = state$provider,
-        requested_model = state$requested_model,
-        resolved_model = state$resolved_model,
-        capability_hash = state$capability_hash,
-        cumulative_spend = state$cumulative_spend,
-        fallback_usage = state$usage, fallback_cost = state$cost
-      )
-      stop(error)
+      stop(probe_failure_audit(error, log_dir, tier, state))
     }
   )
 }
@@ -1977,10 +1705,8 @@ sas_llm_probe <- function(llm, max_retries = 2L, log_dir = tempdir(),
 #' @noRd
 llm_log <- function(entry, dir = tempdir(), redactor = redact_llm_secrets) {
   dir.create(dir, showWarnings = FALSE, recursive = TRUE)
-  if (!is.function(redactor)) {
-    cli::cli_abort("LLM audit redactor must be a function",
-                   class = "sas2r_llm_redaction_error")
-  }
+  abort_if(!is.function(redactor),
+    "LLM audit redactor must be a function", "sas2r_llm_redaction_error")
   entry <- redactor(entry)
   if (!is.null(.parallel_worker$client)) {
     parallel_rpc("log", list(entry = entry, dir = dir))

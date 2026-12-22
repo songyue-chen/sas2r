@@ -43,7 +43,7 @@ qc_profile <- function(required_columns = NULL, labels = NULL, formats = NULL,
 
 validate_qc_assertions <- function(x, complete = FALSE) {
   x <- unclass(x)
-  x <- x[!vapply(x, is.null, logical(1))]
+  x <- compact_non_null(x)
   fail <- function(field, detail) {
     cli::cli_abort("QC {.field {field}} {detail}", class = "sas2r_output_contract_error")
   }
@@ -103,10 +103,9 @@ validate_qc_assertions <- function(x, complete = FALSE) {
 
 resolve_qc_profiles <- function(overrides) {
   profiles <- overrides$profiles %||% list()
-  if (!is.list(profiles) || (length(profiles) &&
-      (is.null(names(profiles)) || any(!nzchar(names(profiles))) || anyDuplicated(names(profiles))))) {
-    cli::cli_abort("outputs$profiles must be a named list", class = "sas2r_output_contract_error")
-  }
+  abort_if(!is.list(profiles) || (length(profiles) &&
+      (is.null(names(profiles)) || any(!nzchar(names(profiles))) || anyDuplicated(names(profiles)))),
+    "outputs$profiles must be a named list", "sas2r_output_contract_error")
   for (name in names(profiles)) {
     p <- profiles[[name]] %||% list()
     assert_exact_names(p, names(formals(qc_profile)), paste0("outputs.profiles.", name),
@@ -121,13 +120,10 @@ resolve_qc_profiles <- function(overrides) {
                        class = "sas2r_output_contract_error")
     if (!is.null(a$profile)) {
       name <- a$profile
-      if (!is_scalar_character(name) || !name %in% names(profiles)) {
-        cli::cli_abort("Unknown QC profile for {.val {target}}: {.val {name}}",
-                       class = "sas2r_output_contract_error")
-      }
-      if (classify_target_kind(target) != "dataset") {
-        cli::cli_abort("Dataset QC profiles cannot be applied to TLF targets", class = "sas2r_output_contract_error")
-      }
+      abort_if(!is_scalar_character(name) || !name %in% names(profiles),
+        "Unknown QC profile for {.val {target}}: {.val {name}}", "sas2r_output_contract_error")
+      abort_if(classify_target_kind(target) != "dataset",
+        "Dataset QC profiles cannot be applied to TLF targets", "sas2r_output_contract_error")
       # A field is the unit of override; vectors such as column order are not
       # recursively combined. Keep the selected name visible in the contract.
       a <- effective_dataset_policy(profiles[[name]], a)
@@ -213,7 +209,7 @@ check_dataset_qc <- function(data, assertions) {
 
 # Whole fields override global defaults; omitted/NULL fields inherit them.
 effective_dataset_policy <- function(global, assertions) {
-  assertions <- assertions[!vapply(assertions, is.null, logical(1))]
+  assertions <- compact_non_null(assertions)
   # An explicit default replaces both legacy default tolerances. Variable
   # overrides remain a separate inherited field; tolerances=list() clears them.
   if (!is.null(assertions$numeric_tolerance)) {
@@ -245,7 +241,7 @@ normalize_comparison_rules <- function(rules, base = NULL) {
   if (!is.null(rules[["tolerance"]])) cli::cli_warn(
     "comparison_rules$tolerance is ignored; use numeric_tolerance or tolerances.",
     class = "sas2r_unused_tolerance")
-  rules <- rules[!vapply(rules, is.null, logical(1))]
+  rules <- compact_non_null(rules)
   fields <- intersect(names(rules), names(formals(qc_profile)))
   rules[fields] <- validate_qc_assertions(rules[fields])
   if (!is.null(rules$tol_abs) || !is.null(rules$tol_rel)) {
@@ -257,10 +253,8 @@ normalize_comparison_rules <- function(rules, base = NULL) {
   }
   validate_reference_paths(rules$references, "comparison_rules$references")
   if (!is.null(rules$references)) rules$references <- normalize_target_mapping(rules$references, "comparison_rules$references")
-  if (!is.null(rules$reference_path) && !is_scalar_character(rules$reference_path)) {
-    cli::cli_abort("comparison_rules$reference_path must be one nonempty path",
-                   class = "sas2r_output_contract_error")
-  }
+  abort_if(!is.null(rules$reference_path) && !is_scalar_character(rules$reference_path),
+    "comparison_rules$reference_path must be one nonempty path", "sas2r_output_contract_error")
   if (!is.null(base)) {
     if (!is.null(rules$reference_path)) rules$reference_path <- config_anchor_paths(rules$reference_path, base)
     if (length(rules$references)) rules$references <- lapply(rules$references, config_anchor_paths, base = base)
@@ -280,13 +274,11 @@ validate_effective_qc <- function(outputs, rules, contracts = NULL) {
 }
 
 validate_reference_paths <- function(paths, context) {
-  if (is.null(paths) || !length(paths)) return(invisible(NULL))
-  if ((!is.list(paths) && !is.character(paths)) || is.null(names(paths)) ||
+  if (!length(paths)) return(invisible(NULL))
+  abort_if((!is.list(paths) && !is.character(paths)) || is.null(names(paths)) ||
       anyNA(names(paths)) || any(!nzchar(names(paths))) ||
-      any(!vapply(paths, is_scalar_character, logical(1)))) {
-    cli::cli_abort("{.field {context}} must contain one nonempty path per named target",
-                   class = "sas2r_output_contract_error")
-  }
+      any(!vapply(paths, is_scalar_character, logical(1))),
+    "{.field {context}} must contain one nonempty path per named target", "sas2r_output_contract_error")
   normalize_target_mapping(paths, context)
   invisible(NULL)
 }
@@ -298,9 +290,9 @@ normalize_target_mapping <- function(mapping, context) {
   keys <- tolower(gsub("\\\\", "/", trimws(names(mapping))))
   dataset <- vapply(keys, classify_target_kind, character(1)) == "dataset"
   keys[dataset] <- norm_ds(keys[dataset])
-  if (anyDuplicated(keys)) cli::cli_abort(
+  abort_if(anyDuplicated(keys),
     "{.field {context}} names the same target more than once: {.val {keys[duplicated(keys)]}}",
-    class = "sas2r_output_contract_error")
+    "sas2r_output_contract_error")
   stats::setNames(as.list(mapping), keys)
 }
 

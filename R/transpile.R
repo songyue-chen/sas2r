@@ -117,13 +117,10 @@ transpile_staged_modules <- function(project) {
   # Two source files sharing one module path would silently overwrite each
   # other's translation, so the collision is refused rather than resolved.
   dup <- unique(out$staged_file[duplicated(out$staged_file)])
-  if (length(dup)) {
-    cli::cli_abort(
-      c("Two source files stage to the same R module.",
+  abort_if(length(dup),
+    c("Two source files stage to the same R module.",
         "x" = "Colliding module{?s}: {.file {dup}}."),
-      class = "sas2r_staged_path_collision"
-    )
-  }
+    "sas2r_staged_path_collision")
   out
 }
 
@@ -326,7 +323,7 @@ include_resolved_targets <- function(project) {
   occ <- project$include_graph$occurrences
   if (is.null(occ) || !nrow(occ)) return(character())
   tgt <- occ$target_file[occ$status == "resolved"]
-  tgt <- tgt[!is.na(tgt) & nzchar(tgt)]
+  tgt <- nonempty(tgt)
   if (!length(tgt)) return(character())
   unique(include_scan_key(tgt))
 }
@@ -391,14 +388,11 @@ guard_staged_paths_against_sources <- function(project, modules, out_dir) {
                                  canonical_output_path, character(1),
                                  USE.NAMES = FALSE))
   hit <- include_scan_key(src) %in% written_keys
-  if (any(hit)) {
-    cli::cli_abort(
-      c("A file sas2r generates would be written over a scanned source file.",
+  abort_if(any(hit),
+    c("A file sas2r generates would be written over a scanned source file.",
         "x" = "Source{?s} at risk: {.file {src[hit]}}.",
         "i" = "Choose an {.arg out_dir} outside the project, or rename the source."),
-      class = "sas2r_staged_path_overwrites_source"
-    )
-  }
+    "sas2r_staged_path_overwrites_source")
   invisible(NULL)
 }
 
@@ -774,7 +768,7 @@ sas_transpile <- function(project, out_dir) {
       staged_file = modules$staged_file[k], out_dir = out_dir, rulebook = rb,
       include_plan = plan,
       bootstrap = identical(modules$origin[k], "program"),
-      unit_ids = if (modules$origin[k] == "macro_search_path") macros$unit_id[macros$staged_file == modules$staged_file[k]] else NULL,
+      unit_ids = if (modules$origin[k] == "macro_search_path") macros$unit_id[macros$staged_file == modules$staged_file[k]],
       emit_units = emit_units,
       orphan = modules$staged_file[k] %in% reachability$orphan,
       unstaged_parent = modules$staged_file[k] %in% reachability$unstaged_parent,

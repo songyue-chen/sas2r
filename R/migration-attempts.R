@@ -10,19 +10,15 @@
 #' @return Formatted attempt identifier string.
 #' @noRd
 new_attempt_id <- function(kind, sequence) {
-  if (!is.character(kind) || length(kind) != 1L || !nzchar(kind)) {
-    cli::cli_abort(
-      "{.arg kind} must be a non-empty string",
-      class = "sas2r_invalid_argument"
-    )
-  }
-  if (is.null(sequence) || length(sequence) != 1L || is.na(sequence) || as.integer(sequence) < 1L) {
-    cli::cli_abort(
-      "{.arg sequence} must be a positive integer",
-      class = "sas2r_invalid_argument"
-    )
-  }
+  abort_if(!is.character(kind) || length(kind) != 1L || !nzchar(kind),
+    "{.arg kind} must be a non-empty string", "sas2r_invalid_argument")
+  abort_if(is.null(sequence) || length(sequence) != 1L || is.na(sequence) || as.integer(sequence) < 1L,
+    "{.arg sequence} must be a positive integer", "sas2r_invalid_argument")
   sprintf("%s_attempt_%03d", kind, as.integer(sequence))
+}
+
+write_attempt_record <- function(record, path) {
+  jsonlite::write_json(unclass(record), path, auto_unbox = TRUE, pretty = TRUE, null = "null")
 }
 
 #' Initialize an isolated attempt directory and record
@@ -37,19 +33,15 @@ new_attempt_id <- function(kind, sequence) {
 #' @return A named list representing the initialized attempt record.
 #' @noRd
 init_attempt <- function(paths, kind = "smoke", parent_attempt_id = NULL, sequence = NULL) {
-  if (!is.character(kind) || length(kind) != 1L || !nzchar(kind)) {
-    cli::cli_abort(
-      "{.arg kind} must be a non-empty string",
-      class = "sas2r_invalid_argument"
-    )
-  }
+  abort_if(!is.character(kind) || length(kind) != 1L || !nzchar(kind),
+    "{.arg kind} must be a non-empty string", "sas2r_invalid_argument")
 
   if (is.character(paths) && length(paths) == 1L) paths <- migration_paths(paths)
-  if (!is.list(paths)) cli::cli_abort("paths must be a migration_paths object or output directory", class = "sas2r_invalid_argument")
+  abort_if(!is.list(paths),
+    "paths must be a migration_paths object or output directory", "sas2r_invalid_argument")
   attempts_root <- if (identical(kind, "bundle")) paths$bundle_attempts else paths$smoke_tests
-  if (is.null(attempts_root)) {
-    cli::cli_abort("paths must be a migration_paths object or output directory", class = "sas2r_invalid_argument")
-  }
+  abort_if(is.null(attempts_root),
+    "paths must be a migration_paths object or output directory", "sas2r_invalid_argument")
 
   dir.create(attempts_root, recursive = TRUE, showWarnings = FALSE)
 
@@ -57,62 +49,32 @@ init_attempt <- function(paths, kind = "smoke", parent_attempt_id = NULL, sequen
     existing <- list.dirs(attempts_root, full.names = FALSE, recursive = FALSE)
     pattern <- paste0("^", kind, "_attempt_([0-9]+)$")
     matching <- existing[grepl(pattern, existing)]
-    if (length(matching) == 0L) {
-      sequence <- 1L
-    } else {
-      nums <- as.integer(sub(pattern, "\\1", matching))
-      nums <- nums[!is.na(nums)]
-      sequence <- if (length(nums) > 0L) max(nums) + 1L else 1L
-    }
+    sequence <- max(0L, as.integer(sub(pattern, "\\1", matching)), na.rm = TRUE) + 1L
   } else {
-    if (is.na(sequence) || as.integer(sequence) < 1L) {
-      cli::cli_abort(
-        "{.arg sequence} must be a positive integer",
-        class = "sas2r_invalid_argument"
-      )
-    }
+    abort_if(is.na(sequence) || as.integer(sequence) < 1L,
+      "{.arg sequence} must be a positive integer", "sas2r_invalid_argument")
     sequence <- as.integer(sequence)
   }
 
   attempt_id <- new_attempt_id(kind, sequence)
   attempt_dir <- file.path(attempts_root, attempt_id)
-  bundle_dir <- file.path(attempt_dir, "bundle")
-  work_dir <- file.path(attempt_dir, "work")
-  outputs_dir <- file.path(attempt_dir, "outputs")
-  logs_dir <- file.path(attempt_dir, "logs")
+  folders <- stats::setNames(file.path(attempt_dir, c("bundle", "work", "outputs", "logs")),
+                             c("bundle_dir", "work_dir", "outputs_dir", "logs_dir"))
+  for (folder in folders) dir.create(folder, recursive = TRUE, showWarnings = FALSE)
 
-  dir.create(attempt_dir, recursive = TRUE, showWarnings = FALSE)
-  dir.create(bundle_dir, recursive = TRUE, showWarnings = FALSE)
-  dir.create(work_dir, recursive = TRUE, showWarnings = FALSE)
-  dir.create(outputs_dir, recursive = TRUE, showWarnings = FALSE)
-  dir.create(logs_dir, recursive = TRUE, showWarnings = FALSE)
-
-  created_at <- strftime(as.POSIXlt(Sys.time(), tz = "UTC"), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
-
-  record <- list(
+  record <- c(list(
     schema_version = MIGRATION_SCHEMA_VERSION,
     attempt_id = attempt_id,
     run_id = paths$run_id,
     kind = kind,
     sequence = sequence,
-    parent_attempt_id = parent_attempt_id,
-    attempt_dir = normalizePath(attempt_dir, winslash = "/", mustWork = FALSE),
-    bundle_dir = normalizePath(bundle_dir, winslash = "/", mustWork = FALSE),
-    work_dir = normalizePath(work_dir, winslash = "/", mustWork = FALSE),
-    outputs_dir = normalizePath(outputs_dir, winslash = "/", mustWork = FALSE),
-    logs_dir = normalizePath(logs_dir, winslash = "/", mustWork = FALSE),
+    parent_attempt_id = parent_attempt_id
+  ), lapply(c(attempt_dir = attempt_dir, folders), slash_path), list(
     completed = FALSE,
-    created_at = created_at
-  )
+    created_at = strftime(as.POSIXlt(Sys.time(), tz = "UTC"), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+  ))
 
-  rec_path <- file.path(attempt_dir, "record.json")
-  jsonlite::write_json(
-    unclass(record),
-    rec_path,
-    auto_unbox = TRUE,
-    pretty = TRUE,
-    null = "null"
-  )
+  write_attempt_record(record, file.path(attempt_dir, "record.json"))
 
   structure(record, class = "sas2r_migration_attempt")
 }
@@ -127,40 +89,22 @@ init_attempt <- function(paths, kind = "smoke", parent_attempt_id = NULL, sequen
 #' @return Completed attempt record.
 #' @noRd
 complete_attempt <- function(record, ...) {
-  if (!is.list(record) || is.null(record$attempt_id)) {
-    cli::cli_abort(
-      "{.arg record} must be a valid attempt record",
-      class = "sas2r_invalid_argument"
-    )
-  }
+  abort_if(!is.list(record) || is.null(record$attempt_id),
+    "{.arg record} must be a valid attempt record", "sas2r_invalid_argument")
 
-  if (isTRUE(record$completed)) {
-    cli::cli_abort(
-      "Attempt {.val {record$attempt_id}} is already completed and immutable.",
-      class = "sas2r_immutable_attempt"
-    )
-  }
+  abort_if(isTRUE(record$completed),
+    "Attempt {.val {record$attempt_id}} is already completed and immutable.", "sas2r_immutable_attempt")
 
   record$completed <- TRUE
   record$completed_at <- strftime(as.POSIXlt(Sys.time(), tz = "UTC"), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
 
   extra <- list(...)
-  if (length(extra) > 0L) {
-    for (nm in names(extra)) {
-      record[[nm]] <- extra[[nm]]
-    }
-  }
+  for (nm in names(extra)) record[[nm]] <- extra[[nm]]
 
   rec_path <- file.path(record$attempt_dir, "record.json")
   tmp_path <- file.path(record$attempt_dir, paste0("record_", substr(migration_hash(Sys.time()), 1L, 8L), ".tmp"))
 
-  jsonlite::write_json(
-    unclass(record),
-    tmp_path,
-    auto_unbox = TRUE,
-    pretty = TRUE,
-    null = "null"
-  )
+  write_attempt_record(record, tmp_path)
   file.rename(tmp_path, rec_path)
 
   structure(record, class = "sas2r_migration_attempt")
@@ -172,17 +116,14 @@ complete_attempt <- function(record, ...) {
 #' @return Named list representing the attempt record, or NULL if not found.
 #' @noRd
 read_attempt_record <- function(attempt_dir) {
-  if (is.null(attempt_dir) || !is.character(attempt_dir) || length(attempt_dir) != 1L) {
+  if (!is.character(attempt_dir) || length(attempt_dir) != 1L) {
     return(NULL)
   }
   rec_file <- file.path(attempt_dir, "record.json")
   if (!file.exists(rec_file)) {
     return(NULL)
   }
-  tryCatch(
-    jsonlite::fromJSON(rec_file, simplifyVector = TRUE, simplifyDataFrame = FALSE),
-    error = function(e) NULL
-  )
+  or_null(jsonlite::fromJSON(rec_file, simplifyVector = TRUE, simplifyDataFrame = FALSE))
 }
 
 #' Build a hash manifest of configured inputs
@@ -206,7 +147,7 @@ source_bound_input_files <- function(project, effective, lib_roots,
   lineage <- project$lineage
   if (is.null(effective) || is.null(lineage) || !"binding_id" %in% names(lineage)) return(none)
   bindings <- effective$bindings
-  folder <- normalizePath(bindings$selected_path, winslash = "/", mustWork = FALSE)
+  folder <- slash_path(bindings$selected_path)
   # A configured library's own folder needs no lookup: its listing holds every
   # member in it. Any other folder is looked up, and a member counts as
   # covered only when that listing holds the member's own name in its own
@@ -230,17 +171,17 @@ source_bound_input_files <- function(project, effective, lib_roots,
   watched <- list(read = character())
   rows <- lineage$role == "reads" & lineage$binding_id %in% bindings$binding_id[outside]
   if (any(rows)) {
-    inputs <- tryCatch(preflight_inputs(project, effective, rows = rows), error = function(e) NULL)
+    inputs <- or_null(preflight_inputs(project, effective, rows = rows))
     looked <- inputs[inputs$status %in% c("available", "missing", "created_if_missing") &
                        !is.na(inputs$library_path), , drop = FALSE]
     if (length(looked$library_path)) watched$read <- paste(
-      normalizePath(looked$library_path, winslash = "/", mustWork = FALSE),
+      slash_path(looked$library_path),
       tolower(sub("^[^.]+[.]", "", looked$dataset)), sep = "\r")
     inputs <- inputs[inputs$status == "available" & !is.na(inputs$path), , drop = FALSE]
     if (length(inputs$path)) found <- data.frame(
       key = paste0("libname:", tolower(sub("[.].*$", "", inputs$dataset)), "/", basename(inputs$path)),
       libref = tolower(sub("[.].*$", "", inputs$dataset)), place = entry_place(inputs$path),
-      path = normalizePath(inputs$path, winslash = "/", mustWork = FALSE), stringsAsFactors = FALSE)
+      path = slash_path(inputs$path), stringsAsFactors = FALSE)
   }
   named <- source_named_input_files(project, effective, outside, folder)
   watched <- c(watched, attr(named, "watched"))
@@ -352,15 +293,15 @@ source_named_input_files <- function(project, effective, outside, folder) {
   engine <- vapply(rows, function(i) binding_read_engine(bindings[i, ], effective$seed), character(1))
   paths <- vapply(seq_len(nrow(pairs)), function(k) {
     j <- pairs$row[[k]]
-    hit <- tryCatch(sas2r_lib_member_file(list(read_path = folder[rows[[j]]], engine = engine[[j]]),
-      named_member[[pairs$name[[k]]]], list_files = list_once), error = function(e) NULL)
+    hit <- or_null(sas2r_lib_member_file(list(read_path = folder[rows[[j]]], engine = engine[[j]]),
+      named_member[[pairs$name[[k]]]], list_files = list_once))
     hit$path %||% NA_character_
   }, character(1))
   if (all(is.na(paths))) return(finish(none))
   held <- !is.na(paths)
   finish(data.frame(key = paste0("libname:", named_lib[pairs$name[held]], "/", basename(paths[held])),
     libref = named_lib[pairs$name[held]], place = entry_place(paths[held]),
-    path = normalizePath(paths[held], winslash = "/", mustWork = FALSE), stringsAsFactors = FALSE))
+    path = slash_path(paths[held]), stringsAsFactors = FALSE))
 }
 
 # Where the folder of a library leads that the source binds through a link.
@@ -413,7 +354,7 @@ source_library_folder_links <- function(bindings, project_root) {
   # folder before SAS expands it, and neither does a relative path without a
   # root. A slash at the end is dropped: with it, a last part that is a link
   # reads as the folder it leads to.
-  rooted <- is.character(project_root) && length(project_root) == 1L && !is.na(project_root)
+  rooted <- is_scalar_character(project_root, TRUE)
   full <- ifelse(is_abs_path(written), written,
                  if (rooted) file.path(project_root, written) else NA_character_)
   full <- sub("(?<=[^/\\\\])[/\\\\]+$", "", full, perl = TRUE)
@@ -430,14 +371,14 @@ source_library_folder_links <- function(bindings, project_root) {
   } else {
     # Both sides are read the same way, so a folder that is not there yet,
     # which is handed back as it was given, is no link.
-    path_as_written(normalizePath(concrete, winslash = "/", mustWork = FALSE)) !=
+    path_as_written(slash_path(concrete)) !=
       path_as_written(concrete)
   }
   if (!any(through_link)) return(list())
   keys <- paste0("libname:", sub("\r.*$", "", paths), " folder",
                  ifelse(position > 1L, paste0(" #", position), ""))[through_link]
   leads <- paste(INPUT_FOLDER_LEADS_TO,
-                 normalizePath(full[through_link], winslash = "/", mustWork = FALSE))
+                 slash_path(full[through_link]))
   stats::setNames(as.list(leads), keys)[order(keys, method = "radix")]
 }
 
@@ -449,7 +390,7 @@ entry_place <- function(paths) {
   if (!length(paths)) return(character())
   folders <- dirname(paths)
   distinct <- unique(folders)
-  paste0(normalizePath(distinct, winslash = "/", mustWork = FALSE)[match(folders, distinct)],
+  paste0(slash_path(distinct)[match(folders, distinct)],
          "/", basename(paths))
 }
 
@@ -470,6 +411,19 @@ blank_data_strings <- function(text) {
                  blanked, perl = TRUE)
   blanked[taken] <- text[taken]
   blanked
+}
+
+# The folders of the configured libraries that are there, by libref.
+existing_library_roots <- function(libraries) {
+  roots <- list()
+  for (libref in setdiff(names(libraries), "")) {
+    entry <- libraries[[libref]]
+    path <- if (is.character(entry)) entry else entry$path %||% entry$read_path
+    if (tolower(libref) != "work" && !is.null(path) && nzchar(path) && dir.exists(path)) {
+      roots[[tolower(libref)]] <- slash_path(path)
+    }
+  }
+  roots
 }
 
 input_hash_manifest <- function(project, metadata_only = FALSE) {
@@ -494,36 +448,19 @@ input_manifest_scan <- function(project, metadata_only = FALSE) {
   lib_roots <- list()
   eff <- NULL
   if (inherits(p, "sas2r_project") && !is.null(p$libref_registry)) {
-    eff <- tryCatch(effective_librefs(p), error = function(e) NULL)
-    if (!is.null(eff) && !is.null(eff$seed)) {
-      for (nm in names(eff$seed)) {
-        if (tolower(nm) == "work") next
-        entry <- eff$seed[[nm]]
-        pth <- entry$path %||% entry$read_path
-        if (!is.null(pth) && nzchar(pth) && dir.exists(pth)) {
-          lib_roots[[tolower(nm)]] <- normalizePath(pth, winslash = "/", mustWork = FALSE)
-        }
-      }
-    }
+    eff <- or_null(effective_librefs(p))
+    lib_roots <- existing_library_roots(eff$seed)
   }
-
   if (length(lib_roots) == 0L && is.list(p)) {
-    cfg_libs <- p$config$libraries %||% p$libraries %||% list()
-    for (nm in names(cfg_libs)) {
-      if (tolower(nm) == "work") next
-      entry <- cfg_libs[[nm]]
-      pth <- if (is.character(entry)) entry else (entry$path %||% entry$read_path)
-      if (!is.null(pth) && nzchar(pth) && dir.exists(pth)) {
-        lib_roots[[tolower(nm)]] <- normalizePath(pth, winslash = "/", mustWork = FALSE)
-      }
-    }
+    lib_roots <- existing_library_roots(p$config$libraries %||% p$libraries)
   }
 
-  excluded <- normalizePath(if (is.list(p)) p$input_manifest_exclude %||% character() else character(), winslash = "/", mustWork = FALSE)
+  excluded <- slash_path(if (is.list(p)) p$input_manifest_exclude %||% character() else character())
   # A generated output tree may sit below a library, but cannot contain the
   # library itself: excluding that tree would erase all source evidence.
-  for (root in lib_roots) if (length(excluded) && any(root == excluded | startsWith(root, paste0(excluded, "/"))))
-    cli::cli_abort("Input library {.path {root}} lies inside the generated output root; choose a separate output directory", class = "sas2r_config_error")
+  for (root in lib_roots) abort_if(length(excluded) && any(root == excluded | startsWith(root, paste0(excluded, "/"))),
+    "Input library {.path {root}} lies inside the generated output root; choose a separate output directory",
+    "sas2r_config_error")
   manifest <- list()
   in_output <- function(paths) {
     inside <- logical(length(paths))
@@ -553,7 +490,7 @@ input_manifest_scan <- function(project, metadata_only = FALSE) {
     # touching files that parallel workers may already have removed.
     for (exclude in excluded)
       files <- files[files != exclude & !startsWith(files, paste0(exclude, "/"))]
-    resolved <- normalizePath(files, winslash = "/", mustWork = FALSE)
+    resolved <- slash_path(files)
     place <- entry_place(files)
     keys <- paste0(lib, "/", substring(files, nchar(root) + 2L))
     generated <- in_output(resolved)
@@ -603,10 +540,11 @@ input_manifest_scan <- function(project, metadata_only = FALSE) {
   # the generated output root would be left out with them. That is refused,
   # as it is for a configured library.
   inside <- in_output(members$path)
-  if (any(inside))
-    cli::cli_abort(paste("Input file {.path {members$path[inside][[1L]]}}, read through a LIBNAME",
+  abort_if(any(inside),
+    paste("Input file {.path {members$path[inside][[1L]]}}, read through a LIBNAME",
       "statement in the SAS source, lies inside the generated output root;",
-      "choose a separate output directory"), class = "sas2r_config_error")
+      "choose a separate output directory"),
+    "sas2r_config_error")
   # A member takes the value a library or another member has for the same
   # file, whichever of them is the link, and is not hashed again. The
   # listing of the configured libraries above hashes each of its entries.
@@ -659,13 +597,13 @@ untracked_presence_tests <- function(tested, scan, attempt_dir) {
   kind <- vapply(parts, `[[`, character(1), 1L)
   member <- tolower(vapply(parts, `[[`, character(1), 2L))
   noted <- vapply(parts, function(part) paste(part[-(1:2)], collapse = "\t"), character(1))
-  resolved <- normalizePath(noted, winslash = "/", mustWork = FALSE)
+  resolved <- slash_path(noted)
   # A file found is judged at the place of its name, a folder as it resolves.
   at <- ifelse(kind == "found", entry_place(noted), resolved)
   below <- function(paths, folders) vapply(paths, function(path) {
     any(path == folders | startsWith(path, paste0(folders, "/")))
   }, logical(1), USE.NAMES = FALSE)
-  attempt_dir <- normalizePath(attempt_dir, winslash = "/", mustWork = FALSE)
+  attempt_dir <- slash_path(attempt_dir)
   own <- below(at, attempt_dir) & below(resolved, attempt_dir)
   covered <- scan$covered
   listed_in_full <- !below(at, covered$excluded) & vapply(at, function(folder) {
@@ -690,17 +628,16 @@ untracked_presence_tests <- function(tested, scan, attempt_dir) {
 # write folder the generated code names for itself can be any folder.
 untracked_input_reads <- function(read, tracked, attempt_dir) {
   read <- as.character(unlist(read, use.names = FALSE))
-  read <- read[!is.na(read) & nzchar(read)]
+  read <- nonempty(read)
   if (!length(read)) return(character())
   # A file is judged at the place of its name. A member that is a link is
   # tracked only where the manifest holds the link itself: the file it
   # points to can be tracked while the link appears, goes or moves.
   place <- unique(entry_place(read))
-  attempt_dir <- normalizePath(as.character(unlist(attempt_dir, use.names = FALSE)),
-                               winslash = "/", mustWork = FALSE)
+  attempt_dir <- slash_path(as.character(unlist(attempt_dir, use.names = FALSE)))
   inside <- function(paths) startsWith(paths, paste0(attempt_dir[1L], "/"))
   own <- length(attempt_dir) == 1L &
-    inside(place) & inside(normalizePath(place, winslash = "/", mustWork = FALSE))
+    inside(place) & inside(slash_path(place))
   setdiff(place[!own], tracked)
 }
 
@@ -710,9 +647,9 @@ untracked_input_reads <- function(read, tracked, attempt_dir) {
 # there as well, wherever the link itself stands.
 untracked_input_note <- function(untracked, output_root) {
   if (!length(untracked)) return(NULL)
-  root <- normalizePath(output_root %||% "", winslash = "/", mustWork = FALSE)
+  root <- slash_path(output_root %||% "")
   inside <- nzchar(root) & (startsWith(untracked, paste0(root, "/")) |
-    startsWith(normalizePath(untracked, winslash = "/", mustWork = FALSE), paste0(root, "/")))
+    startsWith(slash_path(untracked), paste0(root, "/")))
   paste0("untracked_input: ", paste(untracked, collapse = ", "),
     ". The programs read this input, tested whether it is there or listed its folder, and it ",
     "was not tracked for changes, so a change to it during the run would not have been noticed. ",
@@ -738,14 +675,10 @@ migration_attempt_dirs <- function(paths) {
 #' @return The canonical path to the populated attempt bundle directory.
 #' @noRd
 snapshot_selected_bundle <- function(state, attempt) {
-  if (is.null(state)) {
-    cli::cli_abort("{.arg state} must be provided", class = "sas2r_invalid_argument")
-  }
-  if (is.null(attempt)) {
-    cli::cli_abort("{.arg attempt} must be provided", class = "sas2r_invalid_argument")
-  }
+  abort_if(is.null(state), "{.arg state} must be provided", "sas2r_invalid_argument")
+  abort_if(is.null(attempt), "{.arg attempt} must be provided", "sas2r_invalid_argument")
 
-  attempt_dir <- if (is.list(attempt)) attempt$attempt_dir else normalizePath(attempt, winslash = "/", mustWork = FALSE)
+  attempt_dir <- if (is.list(attempt)) attempt$attempt_dir else slash_path(attempt)
   bundle_dir <- file.path(attempt_dir, "bundle")
   dir.create(bundle_dir, recursive = TRUE, showWarnings = FALSE)
 
@@ -759,16 +692,14 @@ snapshot_selected_bundle <- function(state, attempt) {
   }
 
   # 2. Formats
-  if (!is.null(state$project) && inherits(state$project, "sas2r_project")) {
-    fcat <- tryCatch(compile_format_catalog(state$project), error = function(e) list(catalog = list()))
-    if (!is.null(fcat$catalog)) {
-      # The dates the selected programs declare where they write datasets,
-      # so a program of this bundle run on its own reads them back as numbers.
-      write_formats(fcat$catalog, bundle_dir,
-        output_date_registry(lapply(state$selected_revisions, revision_code)))
-    } else {
-      writeLines(c("# sas2r: no format catalog definitions", ""), file.path(bundle_dir, "_sas2r_formats.R"))
-    }
+  formats <- if (inherits(state$project, "sas2r_project")) {
+    tryCatch(compile_format_catalog(state$project), error = function(e) list(catalog = list()))$catalog
+  }
+  if (!is.null(formats)) {
+    # The dates the selected programs declare where they write datasets,
+    # so a program of this bundle run on its own reads them back as numbers.
+    write_formats(formats, bundle_dir,
+      output_date_registry(lapply(state$selected_revisions, revision_code)))
   } else {
     writeLines(c("# sas2r: no format catalog definitions", ""), file.path(bundle_dir, "_sas2r_formats.R"))
   }
@@ -790,7 +721,7 @@ snapshot_selected_bundle <- function(state, attempt) {
   }
 
   # 4. Active generated programs and contracts
-  if (!is.null(state$selected_revisions) && length(state$selected_revisions) > 0L) {
+  if (length(state$selected_revisions) > 0L) {
     for (cid in names(state$selected_revisions)) {
       rev <- state$selected_revisions[[cid]]
       rel_name <- rev$staged_file %||% rev$contract$staged_file %||% paste0(cid, ".R")
@@ -818,7 +749,7 @@ snapshot_selected_bundle <- function(state, attempt) {
   }
 
   write_bundle_entrypoint(state, bundle_dir)
-  normalizePath(bundle_dir, winslash = "/", mustWork = FALSE)
+  slash_path(bundle_dir)
 }
 
 #' Resume migration attempts from on-disk attempt records
@@ -850,13 +781,11 @@ resume_migration_attempts <- function(paths, run_binding = NULL) {
     }
 
     binding_matches <- TRUE
-    if (!is.null(run_binding) && !is.null(rec$run_binding) && length(rec$run_binding) > 0L) {
+    if (!is.null(run_binding) && length(rec$run_binding) > 0L) {
       if (is.character(run_binding) && is.character(rec$run_binding)) {
         binding_matches <- identical(run_binding, rec$run_binding)
       } else if (is.list(run_binding) && is.list(rec$run_binding)) {
-        h1 <- migration_hash(run_binding)
-        h2 <- migration_hash(rec$run_binding)
-        binding_matches <- identical(h1, h2)
+        binding_matches <- identical(migration_hash(run_binding), migration_hash(rec$run_binding))
       }
     }
 
@@ -896,15 +825,10 @@ resume_migration_attempts <- function(paths, run_binding = NULL) {
 #' @return Selection record.
 #' @noRd
 select_attempt <- function(paths, candidate, assessment, previous = NULL) {
-  if (!is.list(candidate) || is.null(candidate$attempt_id)) {
-    cli::cli_abort("{.arg candidate} must be a valid attempt record", class = "sas2r_invalid_argument")
-  }
-  if (!isTRUE(candidate$completed)) {
-    cli::cli_abort(
-      "Cannot select incomplete attempt {.val {candidate$attempt_id}}",
-      class = "sas2r_incomplete_attempt"
-    )
-  }
+  abort_if(!is.list(candidate) || is.null(candidate$attempt_id),
+    "{.arg candidate} must be a valid attempt record", "sas2r_invalid_argument")
+  abort_if(!isTRUE(candidate$completed),
+    "Cannot select incomplete attempt {.val {candidate$attempt_id}}", "sas2r_incomplete_attempt")
 
   status_str <- if (is.list(assessment)) (assessment$status %||% "blocked") else as.character(assessment)
 
@@ -918,35 +842,29 @@ select_attempt <- function(paths, candidate, assessment, previous = NULL) {
 
   prev_rec <- previous
   if (is.null(prev_rec) && file.exists(sel_path)) {
-    prev_rec <- tryCatch(
-      jsonlite::fromJSON(sel_path, simplifyVector = TRUE, simplifyDataFrame = FALSE),
-      error = function(e) NULL
-    )
+    prev_rec <- or_null(jsonlite::fromJSON(sel_path, simplifyVector = TRUE, simplifyDataFrame = FALSE))
   }
 
   if (!is.null(candidate$run_id) && !identical(prev_rec$run_id, candidate$run_id)) prev_rec <- NULL
   if (!is.null(prev_rec)) {
     reasons <- source_history_regressions(prev_rec$assessment$evidence_histories,
                                            assessment$evidence_histories)
-    if (length(reasons)) cli::cli_abort(paste(reasons, collapse = "; "),
-                                       class = "sas2r_regressive_selection")
+    abort_if(length(reasons), paste(reasons, collapse = "; "), "sas2r_regressive_selection")
 
-    if ((isTRUE(prev_rec$execution_passed) && !isTRUE(candidate$passed)) ||
+    abort_if((isTRUE(prev_rec$execution_passed) && !isTRUE(candidate$passed)) ||
         (identical(candidate$execution_order, prev_rec$execution_order) &&
-         length(setdiff(prev_rec$executed_component_ids, candidate$executed_component_ids)) > 0L)) {
-      cli::cli_abort("Candidate attempt lost previously completed program execution",
-                     class = "sas2r_regressive_selection")
-    }
+         length(setdiff(prev_rec$executed_component_ids, candidate$executed_component_ids)) > 0L),
+      "Candidate attempt lost previously completed program execution", "sas2r_regressive_selection")
 
     components <- unchanged_source_components(prev_rec$assessment$evidence_histories,
                                                assessment$evidence_histories)
     targets <- comparable_output_targets(prev_rec$assessment, assessment, components)
     lost <- setdiff(passed_output_checks(prev_rec$assessment, targets), passed_output_checks(assessment, targets))
     lost_population <- setdiff(passed_population_checks(prev_rec, components), passed_population_checks(candidate, components))
-    if (length(lost) || length(lost_population)) {
-      cli::cli_abort(paste("Candidate lost established non-reference checks:",
-        paste(c(lost, lost_population), collapse = ", ")), class = "sas2r_regressive_selection")
-    }
+    abort_if(length(lost) || length(lost_population),
+      paste("Candidate lost established non-reference checks:",
+        paste(c(lost, lost_population), collapse = ", ")),
+      "sas2r_regressive_selection")
 
   }
 
@@ -1000,10 +918,7 @@ prune_rejected_attempt_outputs <- function(paths, keep_raw = FALSE) {
     ))
   }
 
-  sel <- tryCatch(
-    jsonlite::fromJSON(sel_path, simplifyVector = TRUE, simplifyDataFrame = FALSE),
-    error = function(e) NULL
-  )
+  sel <- or_null(jsonlite::fromJSON(sel_path, simplifyVector = TRUE, simplifyDataFrame = FALSE))
   selected_id <- sel$attempt_id
 
   if (is.character(paths) && length(paths) == 1L) paths <- migration_paths(paths)

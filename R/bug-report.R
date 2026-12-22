@@ -53,35 +53,27 @@
 #' @export
 sas_bug_report <- function(run, file) {
   if (inherits(run, "sas2r_translation")) run <- run$report_json_path
-  if (!is_scalar_character(run)) {
-    cli::cli_abort("{.arg run} must be a translation result or a path to its report.json",
-      class = "sas2r_invalid_argument")
-  }
+  abort_if(!is_scalar_character(run),
+    "{.arg run} must be a translation result or a path to its report.json", "sas2r_invalid_argument")
   if (missing(file) || !is_scalar_character(file) || !endsWith(tolower(file), ".md")) {
     cli::cli_abort("{.arg file} must be an explicit destination ending in .md",
       class = "sas2r_invalid_argument")
   }
-  if (file.exists(file)) {
-    cli::cli_abort("Choose a new destination. {.file {file}} already exists.",
-      class = "sas2r_record_exists")
-  }
+  abort_if(file.exists(file),
+    "Choose a new destination. {.file {file}} already exists.", "sas2r_record_exists")
 
   report <- read_json_record(run, simplifyVector = FALSE)
   diagnosis <- report$package_bug_diagnosis
-  if (is.null(diagnosis) || identical(diagnosis$status, "disabled")) {
-    cli::cli_abort("This run has no beta bug diagnosis. Set migration.bug_reports: true and rerun.",
-      class = "sas2r_bug_diagnosis_disabled")
-  }
-  if (!isTRUE(diagnosis$schema_version == 2L)) {
-    cli::cli_abort("This report predates the current AI beta. Rerun translation to create a draft.",
-      class = "sas2r_bug_diagnosis_unavailable")
-  }
-  if (diagnosis$status %in% c("completed", "not_needed") && !length(diagnosis$findings)) {
-    cli::cli_abort("{diagnosis$reason}", class = "sas2r_no_package_bug_finding")
-  }
-  if (!identical(diagnosis$status, "completed")) {
-    cli::cli_abort("{diagnosis$reason}", class = "sas2r_bug_diagnosis_unavailable")
-  }
+  abort_if(is.null(diagnosis) || identical(diagnosis$status, "disabled"),
+    "This run has no beta bug diagnosis. Set migration.bug_reports: true and rerun.",
+    "sas2r_bug_diagnosis_disabled")
+  abort_if(!isTRUE(diagnosis$schema_version == 2L),
+    "This report predates the current AI beta. Rerun translation to create a draft.",
+    "sas2r_bug_diagnosis_unavailable")
+  abort_if(diagnosis$status %in% c("completed", "not_needed") && !length(diagnosis$findings),
+    "{diagnosis$reason}", "sas2r_no_package_bug_finding")
+  abort_if(!identical(diagnosis$status, "completed"),
+    "{diagnosis$reason}", "sas2r_bug_diagnosis_unavailable")
 
   lines <- c("# Possible sas2r bug", "", bug_report_markdown(bug_report_content(report)))
   atomic_write_file(function(path) writeLines(lines, path, useBytes = TRUE), file,
@@ -262,7 +254,7 @@ bug_report_output_blocks <- function(assessment, target, output) {
   }
   keys <- function(label, x) {
     x <- as.character(unlist(x))
-    x <- x[!is.na(x) & nzchar(x)]
+    x <- nonempty(x)
     if (!length(x)) return(draft_item(label, "none"))
     if (draft_plain_names(x)) draft_item(label, draft_names(x)) else draft_item(label, "not shown")
   }
@@ -289,7 +281,7 @@ bug_report_output_blocks <- function(assessment, target, output) {
         draft_item("Row matching ran to its end", "no, it stopped at a size limit")),
     key_items)
   # The sentence the run report gives for this output, from the same summary.
-  difference <- if (length(metrics)) tryCatch(discrepancy_description(summary), error = function(error) NULL)
+  difference <- if (length(metrics)) or_null(discrepancy_description(summary))
   list(do.call(draft_list, facts), draft_statement("Observed difference", difference, literal = TRUE),
     draft_text(BUG_REPORT_COUNT_LABELS), if (length(key_items)) draft_text(BUG_REPORT_KEY_PAIRS))
 }

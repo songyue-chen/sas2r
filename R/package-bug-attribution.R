@@ -61,7 +61,7 @@ r_column_use <- function(code, columns) {
   record <- function(role) list(role = role, helpers = character())
   use <- stats::setNames(lapply(columns, function(x) record("not_named")), columns)
   code <- paste(code %||% "", collapse = "\n")
-  exprs <- if (nzchar(trimws(code))) tryCatch(parse(text = code, keep.source = FALSE), error = function(e) NULL)
+  exprs <- if (nzchar(trimws(code))) or_null(parse(text = code, keep.source = FALSE))
   if (is.null(exprs)) {
     return(list(columns = lapply(use, function(x) record("unknown")), parsed = FALSE,
       unnamed = FALSE, helpers = character()))
@@ -173,11 +173,11 @@ r_column_use <- function(code, columns) {
     if (nested(e)) {
       parts <- as.list(e)
       kept <- !vapply(seq_along(parts), function(i) identical(parts[[i]], quote(expr = )), logical(1))
-      flags <- if (is.null(child_in_column)) rep(in_column, length(parts)) else child_in_column
+      flags <- child_in_column %||% rep(in_column, length(parts))
       for (i in which(kept)) walk(parts[[i]], isTRUE(flags[[i]]))
     }
   }
-  scanned <- tryCatch({ walk(exprs); words(exprs, argument_names = TRUE) }, error = function(e) NULL)
+  scanned <- or_null({ walk(exprs); words(exprs, argument_names = TRUE) })
   if (is.null(scanned)) {
     return(list(columns = lapply(use, function(x) record("unknown")), parsed = FALSE,
       unnamed = FALSE, helpers = character()))
@@ -308,9 +308,8 @@ target_comparison_policy <- function(state, key) {
 
 read_assessed_dataset <- function(path) {
   if (!is_scalar_character(path) || !file.exists(path)) return(NULL)
-  data <- tryCatch(switch(tolower(tools::file_ext(path)),
-    rds = readRDS(path), xpt = haven::read_xpt(path), sas7bdat = haven::read_sas(path), NULL),
-    error = function(e) NULL)
+  data <- or_null(switch(tolower(tools::file_ext(path)),
+    rds = readRDS(path), xpt = haven::read_xpt(path), sas7bdat = haven::read_sas(path), NULL))
   if (inherits(data, "data.frame")) haven_legacy_attributes(data)
 }
 
@@ -358,7 +357,7 @@ sas_representation_check <- function(state, target, key, columns) {
   for (column in typed) {
     required <- column$required_type
     values <- generated[[column$name]]
-    if (is.null(required) || is.null(values) || !is.numeric(values) || is.object(values)) next
+    if (is.null(required) || !is.numeric(values) || is.object(values)) next
     stored <- typeof(values)
     if (identical(required, "double") && identical(stored, "integer")) {
       result[[column$name]] <- list(representation_only = "yes", conversion = "numeric_storage")
@@ -397,9 +396,9 @@ sas_representation_check <- function(state, target, key, columns) {
   }
   if (!length(rules)) return(result)
   setup <- target_comparison_policy(state, key)
-  again <- tryCatch(compare_datasets_aligned(reference, generated,
+  again <- or_null(compare_datasets_aligned(reference, generated,
     profile = dataset_comparison_profile(setup$policy), keys = setup$policy$keys,
-    context = package_bug_alignment_context(state, setup$logical_name)), error = function(e) NULL)
+    context = package_bug_alignment_context(state, setup$logical_name)))
   if (is.null(again)) return(result)
   for (name in names(rules)) {
     row <- again$vars[again$vars$var == name, , drop = FALSE]
@@ -425,7 +424,7 @@ package_bug_differing_columns <- function(target, summary = NULL, limit = 8L) {
   records <- list()
   add <- function(name, check, difference, ...) {
     name <- tolower(as.character(name %||% ""))
-    for (one in name[!is.na(name) & nzchar(name)]) {
+    for (one in nonempty(name)) {
       if (is.null(records[[one]])) {
         records[[one]] <<- c(list(name = one, checks = check, difference = difference), list(...))
       } else {
@@ -469,7 +468,7 @@ package_bug_differing_columns <- function(target, summary = NULL, limit = 8L) {
   sendable <- records[vapply(records, function(x) grepl(PACKAGE_BUG_NAME, x$name), logical(1))]
   kept <- utils::head(sendable, limit)
   others <- utils::head(setdiff(names(sendable), names(kept)), 12L)
-  list(columns = lapply(unname(kept), function(x) x[!vapply(x, is.null, logical(1))]),
+  list(columns = lapply(unname(kept), function(x) compact_non_null(x)),
     others = others, more = length(kept) + length(others) < length(records))
 }
 
@@ -587,7 +586,7 @@ package_bug_key_origin <- function(state, structure, policy, logical_name) {
   common <- as.character(unlist(structure$common))
   frame <- as.data.frame(stats::setNames(rep(list(logical()), length(common)), common),
     check.names = FALSE, stringsAsFactors = FALSE)
-  context <- tryCatch(package_bug_alignment_context(state, logical_name), error = function(e) NULL) %||%
+  context <- or_null(package_bug_alignment_context(state, logical_name)) %||%
     empty_alignment_context()
   candidates <- tryCatch(infer_alignment_keys(frame, frame, context = context), error = function(e) list())
   origin <- function(keys_of) {
@@ -641,7 +640,7 @@ package_bug_decisions <- function(state, target, key, column_names = character()
       list(keys_configured = configured,
         row_order = if (!isTRUE(order$meaningful)) "not_required" else
           if (isTRUE(order$order_equivalent)) "required_and_same" else "required_and_different"))
-    profile <- tryCatch(dataset_comparison_profile(policy), error = function(e) NULL)
+    profile <- or_null(dataset_comparison_profile(policy))
     if (!is.null(profile)) {
       set <- !is.null(policy$tol_abs) || !is.null(policy$tol_rel) || !is.null(policy$numeric_tolerance)
       decisions$numeric_tolerance <- list(source = if (set) "configured" else "package_default",
@@ -673,7 +672,7 @@ package_bug_date_decisions <- function(record, column_names) {
       # The gate records a format name without its period, such as DATE9.
       format = text(x$format, "^[$]?[A-Za-z_][A-Za-z0-9_]{0,31}([.][0-9]*)?$"),
       reason = text(x$reason, "^[^\r\n/\\\\]*$"))
-    one[!vapply(one, is.null, logical(1))]
+    compact_non_null(one)
   })
   utils::head(Filter(Negate(is.null), records), 8L)
 }
@@ -855,11 +854,11 @@ package_bug_fact_violations <- function(facts, paths = character()) {
 # without them and the omission is recorded. Tests run with the strict option
 # set, so a defect in a constructor fails there instead of dropping facts.
 withhold_package_bug_facts <- function(key, problems, omitted = NULL) {
-  key <- if (is.character(key) && length(key) == 1L && !is.na(key)) key else "unknown"
-  if (isTRUE(getOption("sas2r.strict_discrepancy_summary", FALSE))) {
-    cli::cli_abort(c("The bug triage facts for {.val {key}} are outside their closed format.",
-      "x" = "{problems}"), class = "sas2r_package_bug_fact_violation")
-  }
+  key <- if (is_scalar_character(key, TRUE)) key else "unknown"
+  abort_if(isTRUE(getOption("sas2r.strict_discrepancy_summary", FALSE)),
+    c("The bug triage facts for {.val {key}} are outside their closed format.",
+      "x" = "{problems}"),
+    "sas2r_package_bug_fact_violation")
   if (is.environment(omitted)) {
     omitted$items <- c(omitted$items, list(list(type = "package_bug_facts_omitted",
       target = key, reasons = problems)))

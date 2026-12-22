@@ -76,7 +76,7 @@ extract_librefs <- function(stmts) {
     }
     NULL
   })
-  rows <- rows[!vapply(rows, is.null, logical(1))]
+  rows <- compact_non_null(rows)
   if (length(rows) == 0L) return(empty)
   path_expression <- vapply(rows, `[[`, character(1), "path_expression")
   tibble::tibble(
@@ -282,7 +282,7 @@ extract_dataset_refs <- function(units) {
       proc = rep(proc_name, total_len)
     )
   })
-  rows <- rows[!vapply(rows, is.null, logical(1))]
+  rows <- compact_non_null(rows)
   if (length(rows) == 0L) {
     return(tibble::tibble(unit_id = integer(), dataset = character(),
                           role = character(), line = integer(),
@@ -306,7 +306,7 @@ extract_dataset_refs <- function(units) {
 #' @return Logical scalar.
 #' @noRd
 has_bare_option <- function(stmt, opt) {
-  if (is.null(stmt) || !length(stmt) || is.na(stmt[1])) return(FALSE)
+  if (!length(stmt) || is.na(stmt[1])) return(FALSE)
   clean <- gsub("[A-Za-z_]\\w*\\s*=\\s*\\S+", "", stmt, ignore.case = TRUE)
   grepl(paste0("\\b", opt, "\\b"), clean, ignore.case = TRUE)
 }
@@ -375,7 +375,6 @@ extract_format_defs <- function(units) {
   rows <- list()
   for (i in seq_len(nrow(units))) {
     txt <- units$text[i]
-    tok <- tolower(units$first_token[i])
     u_type <- tolower(units$unit_type[i])
     if (u_type != "proc_step") next
 
@@ -473,59 +472,6 @@ extract_format_uses <- function(units) {
   )
 }
 
-#' Extract function definitions
-#'
-#' @param units A tibble from [sas_units()].
-#' @return A tibble with columns name, line, unit_id, file.
-#' @noRd
-extract_function_defs <- function(units) {
-  empty <- tibble::tibble(
-    name = character(), line = integer(), unit_id = integer(), file = character()
-  )
-  if (is.null(units) || nrow(units) == 0L) return(empty)
-
-  has_file <- "file" %in% names(units)
-  file_col <- if (has_file) units$file else character(nrow(units))
-  has_unit_id <- "unit_id" %in% names(units)
-  unit_id_col <- if (has_unit_id) units$unit_id else integer(nrow(units))
-
-  rows <- list()
-  for (i in seq_len(nrow(units))) {
-    txt <- units$text[i]
-    m <- regmatches(txt, gregexpr("\\bfunction\\s+([A-Za-z_]\\w*)\\s*\\(", txt, ignore.case = TRUE))[[1]]
-    if (length(m) > 0L) {
-      for (fn in m) {
-        fn_name <- tolower(sub("^function\\s+", "", sub("\\s*\\($", "", fn, ignore.case = TRUE), ignore.case = TRUE))
-        src_f <- if (has_file) as.character(file_col[i]) else ""
-        u_id <- if (has_unit_id) as.integer(unit_id_col[i]) else NA_integer_
-        rows[[length(rows) + 1L]] <- list(
-          name = fn_name, line = as.integer(units$line_start[i]),
-          unit_id = u_id, file = src_f
-        )
-      }
-    }
-  }
-  if (length(rows) == 0L) return(empty)
-  tibble::tibble(
-    name = vapply(rows, `[[`, character(1), "name"),
-    line = vapply(rows, `[[`, integer(1), "line"),
-    unit_id = vapply(rows, `[[`, integer(1), "unit_id"),
-    file = vapply(rows, `[[`, character(1), "file")
-  )
-}
-
-#' Extract function uses
-#'
-#' @param units A tibble from [sas_units()].
-#' @return A tibble with columns name, line, unit_id, file.
-#' @noRd
-extract_function_uses <- function(units) {
-  tibble::tibble(
-    name = character(), line = integer(), unit_id = integer(), file = character()
-  )
-}
-
-
 # Macro expansion is outside static lineage analysis. Preserve uncertainty at
 # dataset positions instead of silently dropping those references. Dataset
 # options/expressions are excluded so `where=(x=&limit)` is not a dynamic name.
@@ -543,7 +489,7 @@ dynamic_dataset_findings <- function(statements) {
 
 # These forms need control-flow or macro expansion, beyond the static dataset
 # grammar. Keep the uncertainty visible instead of inventing an input/target.
-deferred_dataset_findings <- function(statements, defs, resolution) {
+deferred_dataset_findings <- function(statements, defs) {
   active <- statements$type == "code" & statements$unit_type != "macro_def"
   text <- statements$text
   masked <- text

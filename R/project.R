@@ -4,7 +4,7 @@ SCAN_CACHE_SCHEMA_VERSION <- "4.6"
 
 # Cache source parsing within this R session without writing into input trees.
 project_cache_dir <- function(root) {
-  root <- normalizePath(root, winslash = "/", mustWork = FALSE)
+  root <- slash_path(root)
   file.path(tempdir(), "sas2r-cache", cli::hash_md5(root))
 }
 
@@ -121,14 +121,11 @@ scan_project <- function(path, config, recursive = FALSE, cache = FALSE) {
   # naming: a duplicated autoexec holding no `%include` at all used to be
   # scanned twice in silence, and now aborts here with the rest.
   dup_env <- unique(norm_env[duplicated(norm_env)])
-  if (length(dup_env)) {
-    cli::cli_abort(
-      c("Configured {.field environment.autoexec} names the same file more than once.",
+  abort_if(length(dup_env),
+    c("Configured {.field environment.autoexec} names the same file more than once.",
         "x" = "Repeated: {.file {unique(env_files[norm_env %in% dup_env])}}.",
         "i" = "List each autoexec file once."),
-      class = "sas2r_autoexec_duplicate"
-    )
-  }
+    "sas2r_autoexec_duplicate")
 
   program_files <- if (is_dir) {
     all <- list.files(root, pattern = "\\.sas$", full.names = TRUE,
@@ -180,10 +177,15 @@ scan_project <- function(path, config, recursive = FALSE, cache = FALSE) {
   calls_list <- list()
   fmt_defs_list <- list()
   fmt_uses_list <- list()
-  fn_defs_list <- list()
-  fn_uses_list <- list()
   lineage_list <- list()
   offset <- 0L
+  # One file's facts, renumbered from the file to the project; none is NULL.
+  project_facts <- function(x) {
+    if (is.null(x) || !nrow(x)) return(NULL)
+    x$file <- f
+    x$unit_id <- x$unit_id + offset
+    x
+  }
   flags_list <- list()
   filerefs <- list()
 
@@ -271,8 +273,6 @@ scan_project <- function(path, config, recursive = FALSE, cache = FALSE) {
       lineage_raw <- extract_dataset_refs(u_raw)
       fmt_defs_raw <- extract_format_defs(u_raw)
       fmt_uses_raw <- extract_format_uses(u_raw)
-      fn_defs_raw <- extract_function_defs(u_raw)
-      fn_uses_raw <- extract_function_uses(u_raw)
 
       hit <- list(
         units = u_raw,
@@ -285,8 +285,6 @@ scan_project <- function(path, config, recursive = FALSE, cache = FALSE) {
         lineage = lineage_raw,
         fmt_defs = fmt_defs_raw,
         fmt_uses = fmt_uses_raw,
-        fn_defs = fn_defs_raw,
-        fn_uses = fn_uses_raw,
         scan_findings = source_records$findings
       )
       if (cache) {
@@ -411,33 +409,8 @@ scan_project <- function(path, config, recursive = FALSE, cache = FALSE) {
     }
     lineage_list[[length(lineage_list) + 1L]] <- lin
 
-    fd <- hit$fmt_defs
-    if (!is.null(fd) && nrow(fd) > 0L) {
-      fd$file <- f
-      fd$unit_id <- fd$unit_id + offset
-    }
-    if (!is.null(fd) && nrow(fd) > 0L) fmt_defs_list[[length(fmt_defs_list) + 1L]] <- fd
-
-    fu <- hit$fmt_uses
-    if (!is.null(fu) && nrow(fu) > 0L) {
-      fu$file <- f
-      fu$unit_id <- fu$unit_id + offset
-    }
-    if (!is.null(fu) && nrow(fu) > 0L) fmt_uses_list[[length(fmt_uses_list) + 1L]] <- fu
-
-    fnd <- hit$fn_defs
-    if (!is.null(fnd) && nrow(fnd) > 0L) {
-      fnd$file <- f
-      fnd$unit_id <- fnd$unit_id + offset
-    }
-    if (!is.null(fnd) && nrow(fnd) > 0L) fn_defs_list[[length(fn_defs_list) + 1L]] <- fnd
-
-    fnu <- hit$fn_uses
-    if (!is.null(fnu) && nrow(fnu) > 0L) {
-      fnu$file <- f
-      fnu$unit_id <- fnu$unit_id + offset
-    }
-    if (!is.null(fnu) && nrow(fnu) > 0L) fn_uses_list[[length(fn_uses_list) + 1L]] <- fnu
+    fmt_defs_list[[length(fmt_defs_list) + 1L]] <- project_facts(hit$fmt_defs)
+    fmt_uses_list[[length(fmt_uses_list) + 1L]] <- project_facts(hit$fmt_uses)
 
     offset <- offset + n_u
 
@@ -649,14 +622,6 @@ scan_project <- function(path, config, recursive = FALSE, cache = FALSE) {
     name = character(), line = integer(), unit_id = integer(), file = character()
   ))
 
-  fn_defs <- fast_bind(fn_defs_list, tibble::tibble(
-    name = character(), line = integer(), unit_id = integer(), file = character()
-  ))
-
-  fn_uses <- fast_bind(fn_uses_list, tibble::tibble(
-    name = character(), line = integer(), unit_id = integer(), file = character()
-  ))
-
   # Autocall files are read once, but only reachable definitions are active.
   library_units <- units$unit_id[units$origin == "macro_search_path"]
   wanted <- paste(called$defs$file, called$defs$name)
@@ -680,8 +645,6 @@ scan_project <- function(path, config, recursive = FALSE, cache = FALSE) {
   includes <- includes[includes$unit_id %in% active, , drop = FALSE]
   fmt_defs <- fmt_defs[fmt_defs$unit_id %in% active, , drop = FALSE]
   fmt_uses <- fmt_uses[fmt_uses$unit_id %in% active, , drop = FALSE]
-  fn_defs <- fn_defs[fn_defs$unit_id %in% active, , drop = FALSE]
-  fn_uses <- fn_uses[fn_uses$unit_id %in% active, , drop = FALSE]
 
   local_defs <- defs[!defs$unit_id %in% library_units, , drop = FALSE]
   resolution <- resolve_macro_calls(calls, local_defs, config, project_dir = root)
@@ -745,7 +708,6 @@ scan_project <- function(path, config, recursive = FALSE, cache = FALSE) {
       librefs = librefs,
       libref_registry = libref_registry,
       formats = list(defs = fmt_defs, uses = fmt_uses),
-      functions = list(defs = fn_defs, uses = fn_uses),
       env_files = env_files,
       root_programs = program_files
     )
@@ -825,7 +787,7 @@ scan_project <- function(path, config, recursive = FALSE, cache = FALSE) {
 
   dynamic <- dynamic_dataset_findings(statements)
   if (nrow(dynamic)) flags_list[[length(flags_list) + 1L]] <- dynamic
-  deferred <- deferred_dataset_findings(statements, defs, resolution)
+  deferred <- deferred_dataset_findings(statements, defs)
   if (nrow(deferred)) flags_list[[length(flags_list) + 1L]] <- deferred
   format_flags <- compile_format_catalog(list(statements = statements))$flags
   for (reason in unique(format_flags$reason[startsWith(format_flags$reason, "format_redefined:")])) {
@@ -863,7 +825,6 @@ scan_project <- function(path, config, recursive = FALSE, cache = FALSE) {
     librefs = librefs,
     libref_registry = libref_registry,
     formats = list(defs = fmt_defs, uses = fmt_uses),
-    functions = list(defs = fn_defs, uses = fn_uses),
     env_files = env_files,
     root_programs = program_files,
     output_contracts = output_contracts

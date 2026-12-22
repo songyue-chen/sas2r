@@ -44,7 +44,7 @@ write_comparison_report <- function(x, file = NULL, base_label = "SAS (base)",
       out_dir <- file.path(root_dir, "output-review", run_id)
       dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
       if (.Platform$OS.type == "unix") {
-        tryCatch(Sys.chmod(out_dir, mode = "0700"), error = function(e) NULL)
+        or_null(Sys.chmod(out_dir, mode = "0700"))
       }
       file <- file.path(out_dir, paste0(x$report_id, ".json"))
     } else {
@@ -52,7 +52,7 @@ write_comparison_report <- function(x, file = NULL, base_label = "SAS (base)",
       if (!dir.exists(out_dir)) {
         dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
         if (.Platform$OS.type == "unix") {
-          tryCatch(Sys.chmod(out_dir, mode = "0700"), error = function(e) NULL)
+          or_null(Sys.chmod(out_dir, mode = "0700"))
         }
       }
     }
@@ -61,21 +61,18 @@ write_comparison_report <- function(x, file = NULL, base_label = "SAS (base)",
     tmp_file <- tempfile(pattern = "comp_report_", tmpdir = dirname(file))
     writeLines(as.character(json_str), tmp_file)
     if (.Platform$OS.type == "unix") {
-      tryCatch(Sys.chmod(tmp_file, mode = "0600"), error = function(e) NULL)
+      or_null(Sys.chmod(tmp_file, mode = "0600"))
     }
     on.exit(unlink(tmp_file), add = TRUE)
     if (!file.rename(tmp_file, file)) cli::cli_abort("Failed to write comparison report: {.file {file}}")
     return(invisible(file))
   }
 
-  if (!inherits(x, "sas2r_comparison")) {
-    cli::cli_abort("Expected an object of class {.cls sas2r_comparison} or {.cls sas2r_comparison_report}.",
-                   class = "sas2r_invalid_report_object")
-  }
-  if (is.null(file)) {
-    cli::cli_abort("File path must be specified for sas2r_comparison markdown report.",
-                   class = "sas2r_invalid_report_object")
-  }
+  abort_if(!inherits(x, "sas2r_comparison"),
+    "Expected an object of class {.cls sas2r_comparison} or {.cls sas2r_comparison_report}.",
+    "sas2r_invalid_report_object")
+  abort_if(is.null(file),
+    "File path must be specified for sas2r_comparison markdown report.", "sas2r_invalid_report_object")
   verdict <- if (x$passed) "**PASSED within tolerance**" else "**FAILED**"
   cap <- attr(x$details, "details_cap")
   if (is.null(cap)) cap <- DETAILS_CAP
@@ -126,5 +123,4 @@ write_comparison_report <- function(x, file = NULL, base_label = "SAS (base)",
   writeLines(lines, file)
   invisible(file)
 }
-
 

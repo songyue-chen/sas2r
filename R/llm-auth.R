@@ -6,59 +6,49 @@ llm_config_abort <- function(message, class = "sas2r_llm_config_error",
                  .envir = .envir)
 }
 
+llm_config_abort_if <- function(problem, message, class = "sas2r_llm_config_error",
+                                .envir = parent.frame()) {
+  if (problem) llm_config_abort(message, class, .envir)
+}
+
 llm_scalar_string <- function(value, field, required = FALSE) {
   if (is.null(value) && !required) return(NULL)
-  if (!is.character(value) || length(value) != 1L || is.na(value) ||
-      !nzchar(value)) {
-    llm_config_abort("LLM {.field {field}} must be a non-empty string")
-  }
+  llm_config_abort_if(!is_scalar_character(value),
+    "LLM {.field {field}} must be a non-empty string")
   value
 }
 
 llm_scalar_url <- function(value, field, required = FALSE) {
   value <- llm_scalar_string(value, field, required)
   if (is.null(value)) return(NULL)
-  if (!grepl("^https?://[^/?#[:space:]]+", value)) {
-    llm_config_abort("LLM {.field {field}} must be an absolute HTTP(S) URL")
-  }
-  if (grepl("[?#]", value) || grepl("://[^/]*@", value)) {
-    llm_config_abort(
-      "LLM {.field {field}} must not contain user info, a query, or a fragment"
-    )
-  }
+  llm_config_abort_if(!grepl("^https?://[^/?#[:space:]]+", value),
+    "LLM {.field {field}} must be an absolute HTTP(S) URL")
+  llm_config_abort_if(grepl("[?#]", value) || grepl("://[^/]*@", value),
+    "LLM {.field {field}} must not contain user info, a query, or a fragment")
   value
 }
 
 configured_llm_models <- function(config) {
   values <- c(config$model, unlist(config$tiers, use.names = FALSE))
   values <- as.character(values)
-  unique(values[!is.na(values) & nzchar(values)])
+  unique(nonempty(values))
+}
+
+llm_bedrock_url <- function(service, region) {
+  paste0("https://", service, ".", region, ".amazonaws.com", if (startsWith(region, "cn-")) ".cn")
 }
 
 llm_bedrock_base_url <- function(config) {
-  if (!is.null(config$base_url)) return(config$base_url)
-  if (is.null(config$region)) return(NULL)
-  domain <- if (startsWith(config$region, "cn-")) {
-    "amazonaws.com.cn"
-  } else {
-    "amazonaws.com"
-  }
-  paste0("https://bedrock-runtime.", config$region, ".", domain)
+  config$base_url %||%
+    (if (!is.null(config$region)) llm_bedrock_url("bedrock-runtime", config$region))
 }
 
 llm_bedrock_inventory_base_url <- function(config) {
-  if (is.null(config$region)) return(NULL)
-  domain <- if (startsWith(config$region, "cn-")) {
-    "amazonaws.com.cn"
-  } else {
-    "amazonaws.com"
-  }
-  paste0("https://bedrock.", config$region, ".", domain)
+  if (!is.null(config$region)) llm_bedrock_url("bedrock", config$region)
 }
 
 llm_bedrock_inference_profile <- function(model) {
-  if (!is.character(model) || length(model) != 1L || is.na(model) ||
-      !nzchar(model)) {
+  if (!is_scalar_character(model)) {
     return(FALSE)
   }
   grepl(
@@ -75,12 +65,11 @@ llm_provider_cache <- function(value, provider_label) {
   # provider's 5m default in place threw the cache away between turns. Unset
   # means 1h; an explicit value (including "5m" or "none") is always honored.
   if (is.null(value)) return("1h")
-  if (!is.character(value) || length(value) != 1L || is.na(value) ||
-      !value %in% c("5m", "1h", "none")) {
-    llm_config_abort(paste(
+  llm_config_abort_if(!is_scalar_character(value, TRUE) ||
+      !value %in% c("5m", "1h", "none"),
+    paste(
       provider_label, "llm cache must be one of 5m, 1h, or none"
     ))
-  }
   value
 }
 
@@ -98,6 +87,21 @@ llm_env_name_present <- function(variables) {
 # never captured into a configuration, and never allowlisted in any
 # `credential_envs`. Only the environment variable is consulted -- never a
 # developer credential file or CLI profile.
+# A URL without its query, fragment and user name, which can hold secrets.
+url_without_secrets <- function(url) {
+  sub("^([^:]+://)[^/@]+@", "\\1", sub("[?#].*$", "", url))
+}
+
+# The same for every address field of a configuration.
+clean_selector_urls <- function(config) {
+  for (field in intersect(LLM_SELECTOR_URL_FIELDS, names(config))) {
+    if (is_scalar_character(config[[field]], TRUE)) {
+      config[[field]] <- url_without_secrets(config[[field]])
+    }
+  }
+  config
+}
+
 llm_ambient_url_identity <- function(variable) {
   value <- trimws(Sys.getenv(variable, unset = ""))
   if (!nzchar(value) || grepl("[[:space:]]", value)) return(NULL)
@@ -106,9 +110,7 @@ llm_ambient_url_identity <- function(variable) {
   if (!grepl("^https?://[^/?#[:space:]]+", value)) return(NULL)
   # User info, query, and fragment data can carry a token, so they are dropped
   # before the value can reach a capability key or audit row.
-  value <- sub("[?#].*$", "", value)
-  value <- sub("^([^:]+://)[^/@]+@", "\\1", value)
-  value
+  url_without_secrets(value)
 }
 
 llm_ambient_account_identity <- function(variable) {
@@ -145,65 +147,41 @@ normalize_llm_config <- function(config) {
       is.list(config$llm) && length(config$llm)) {
     config <- config$llm
   }
-  if (is.null(config) || !length(config)) return(NULL)
-  if (!is.list(config) || is.null(names(config)) || any(!nzchar(names(config)))) {
-    llm_config_abort("LLM configuration must be a named mapping")
-  }
+  if (!length(config)) return(NULL)
+  llm_config_abort_if(!is_named_list(config), "LLM configuration must be a named mapping")
   config$provider <- llm_canonical_provider(llm_scalar_string(config$provider, "provider", TRUE))
   spec <- llm_provider_spec(config$provider)
   unknown <- setdiff(names(config), c(LLM_CONFIG_KEYS, spec$config_fields))
-  if (length(unknown)) {
-    llm_config_abort(
-      "Unknown key{?s} in {.field llm}: {.field {unknown}}"
-    )
-  }
+  llm_config_abort_if(length(unknown), "Unknown key{?s} in {.field llm}: {.field {unknown}}")
 
   for (field in c("max_output_tokens", "temperature")) {
     value <- config[[field]] %||% config$model_parameters[[field]]
-    if (!is.null(value) && (!is.numeric(value) || length(value) != 1L || !is.finite(value) ||
-        value < 0 || (field == "max_output_tokens" && (value < 1 || value != floor(value)))))
-      llm_config_abort("{field} must be a finite non-negative number (positive integer for max_output_tokens)")
+    llm_config_abort_if(!is.null(value) && (!is.numeric(value) || length(value) != 1L || !is.finite(value) ||
+        value < 0 || (field == "max_output_tokens" && (value < 1 || value != floor(value)))),
+      "{field} must be a finite non-negative number (positive integer for max_output_tokens)")
   }
   wrong_provider <- setdiff(
     names(config), c(LLM_SHARED_CONFIG_KEYS, spec$config_fields)
   )
-  if (length(wrong_provider)) {
-    llm_config_abort(
-      "LLM provider {.val {config$provider}} does not accept selector{?s}: {.field {wrong_provider}}"
-    )
-  }
-  if (!is.null(config$tiers) &&
-      (!is.list(config$tiers) || is.null(names(config$tiers)) ||
-       any(!nzchar(names(config$tiers))))) {
-    llm_config_abort("LLM tiers must be a named mapping")
-  }
+  llm_config_abort_if(length(wrong_provider),
+    "LLM provider {.val {config$provider}} does not accept selector{?s}: {.field {wrong_provider}}")
   if (!is.null(config$tiers)) {
+    llm_config_abort_if(!is_named_list(config$tiers), "LLM tiers must be a named mapping")
     tier_names <- names(config$tiers)
     unknown_tiers <- setdiff(tier_names, LLM_TIER_NAMES)
-    if (anyDuplicated(tier_names) || length(unknown_tiers)) {
-      llm_config_abort(
-        "LLM tiers may contain only frontier, cheap, and fast, without duplicates"
-      )
-    }
-    valid_tiers <- vapply(config$tiers, function(value) {
-      is.character(value) && length(value) == 1L && !is.na(value) && nzchar(value)
-    }, logical(1))
-    if (!all(valid_tiers)) {
-      llm_config_abort("Each LLM tier must name one non-empty model")
-    }
+    llm_config_abort_if(anyDuplicated(tier_names) || length(unknown_tiers),
+      "LLM tiers may contain only frontier, cheap, and fast, without duplicates")
+    llm_config_abort_if(!all(vapply(config$tiers, is_scalar_character, logical(1))),
+      "Each LLM tier must name one non-empty model")
   }
   if (!is.null(config$model)) config$model <- llm_scalar_string(config$model, "model")
-  if (!length(configured_llm_models(config))) {
-    llm_config_abort(
-      "An explicit LLM model or tier mapping is required",
-      class = "sas2r_llm_model_required"
-    )
-  }
+  llm_config_abort_if(!length(configured_llm_models(config)),
+    "An explicit LLM model or tier mapping is required",
+      class = "sas2r_llm_model_required")
   if (is.null(config$auth_mode)) config$auth_mode <- spec$default_auth_mode
   config$auth_mode <- tolower(llm_scalar_string(config$auth_mode, "auth_mode", TRUE))
-  if (!config$auth_mode %in% LLM_AUTH_MODES) {
-    llm_config_abort("LLM auth_mode must be one of ambient, api_key, or none")
-  }
+  llm_config_abort_if(!config$auth_mode %in% LLM_AUTH_MODES,
+    "LLM auth_mode must be one of ambient, api_key, or none")
   if (!config$auth_mode %in% spec$auth_modes) {
     llm_auth_mode_abort(spec, config$auth_mode)
   }
@@ -211,54 +189,38 @@ normalize_llm_config <- function(config) {
     # Whether an omitted explicit key is valid is a provider decision, because
     # ellmer owns the environment lookup for some providers and not others.
     config$api_key <- llm_scalar_string(config$api_key, "api_key")
-  } else if (!is.null(config$api_key)) {
-    llm_config_abort("api_key may be set only when auth_mode is api_key")
-  }
-  if (!is.null(config$credentials) && !is.function(config$credentials)) {
-    llm_config_abort("LLM credentials must be a callback function or NULL")
-  }
+  } else llm_config_abort_if(!is.null(config$api_key),
+    "api_key may be set only when auth_mode is api_key")
+  llm_config_abort_if(!is.null(config$credentials) && !is.function(config$credentials),
+    "LLM credentials must be a callback function or NULL")
   # Only an actual conflict is one, which is what the message already says.
   # Providers whose sole declared auth mode is `api_key` must still reach their
   # `credentials` field, and a provider that demands an explicit key keeps its
   # own required-key rule in `normalize_config()`.
-  if (identical(config$auth_mode, "api_key") && !is.null(config$api_key) &&
-      !is.null(config$credentials)) {
-    llm_config_abort("Choose either api_key or a credentials callback, not both")
-  }
+  llm_config_abort_if(identical(config$auth_mode, "api_key") && !is.null(config$api_key) &&
+      !is.null(config$credentials),
+    "Choose either api_key or a credentials callback, not both")
   if (!is.null(config$capabilities)) {
-    if (!is.list(config$capabilities) || is.null(names(config$capabilities)) ||
-        any(!nzchar(names(config$capabilities)))) {
-      llm_config_abort("LLM capabilities must be a named mapping")
-    }
+    llm_config_abort_if(!is_named_list(config$capabilities),
+      "LLM capabilities must be a named mapping")
     tryCatch(
       apply_capability_values(llm_capabilities(), config$capabilities),
       error = function(error) llm_config_abort(conditionMessage(error))
     )
   }
   timeout <- config$timeout_seconds %||% ELLMER_DEFAULT_TIMEOUT_SECONDS
-  if (!is.numeric(timeout) || length(timeout) != 1L || is.na(timeout) ||
-      !is.finite(timeout) || timeout <= 0) {
-    llm_config_abort(
-      "LLM timeout_seconds must be a single positive finite number of seconds"
-    )
-  }
+  llm_config_abort_if(!is.numeric(timeout) || length(timeout) != 1L || !is.finite(timeout) || timeout <= 0,
+    "LLM timeout_seconds must be a single positive finite number of seconds")
   config$timeout_seconds <- as.numeric(timeout)
 
   tries <- config$max_tries %||% ELLMER_DEFAULT_MAX_TRIES
-  if (!is.numeric(tries) || length(tries) != 1L || is.na(tries) ||
-      !is.finite(tries) || tries < 1 || tries != round(tries) ||
-      tries > .Machine$integer.max) {
-    llm_config_abort(
-      "LLM max_tries must be a single positive whole number of attempts"
-    )
-  }
+  llm_config_abort_if(!is.numeric(tries) || length(tries) != 1L || !is.finite(tries) ||
+      tries < 1 || tries != round(tries) || tries > .Machine$integer.max,
+    "LLM max_tries must be a single positive whole number of attempts")
   config$max_tries <- as.integer(tries)
   config <- spec$normalize_config(config)
-  if (!isTRUE(config$auth_mode %in% spec$auth_modes)) {
-    llm_config_abort(
-      "LLM provider {.val {config$provider}} does not support auth_mode {.val {config$auth_mode}}"
-    )
-  }
+  llm_config_abort_if(!isTRUE(config$auth_mode %in% spec$auth_modes),
+    "LLM provider {.val {config$provider}} does not support auth_mode {.val {config$auth_mode}}")
   config
 }
 
@@ -273,15 +235,7 @@ llm_selector_identity <- function(config) {
     "workspace", "models_base_url", "account"
   )
   out <- config[intersect(fields, names(config))]
-  for (field in intersect(LLM_SELECTOR_URL_FIELDS, names(out))) {
-    value <- out[[field]]
-    if (is.character(value) && length(value) == 1L && !is.na(value)) {
-      value <- sub("[?#].*$", "", value)
-      value <- sub("^([^:]+://)[^/@]+@", "\\1", value)
-      out[[field]] <- value
-    }
-  }
-  out[!vapply(out, is.null, logical(1))]
+  compact_non_null(clean_selector_urls(out))
 }
 
 llm_sensitive_key <- function(name) {
@@ -309,7 +263,7 @@ llm_credential_secret_values <- function(value) {
     return(character())
   }
   if (is.character(value)) {
-    values <- value[!is.na(value) & nzchar(value)]
+    values <- nonempty(value)
     bare <- sub("(?i)^Bearer[[:space:]]+", "", values, perl = TRUE)
     return(unique(c(values, bare[nzchar(bare)])))
   }
@@ -345,7 +299,7 @@ llm_secret_values <- function(value, field = NULL) {
   if (!is.null(field) && llm_sensitive_key(field)) {
     if (is.atomic(value)) {
       values <- as.character(value)
-      return(unique(values[!is.na(values) & nzchar(values)]))
+      return(unique(nonempty(values)))
     }
     if (is.list(value)) {
       values <- unlist(lapply(
@@ -394,22 +348,8 @@ redact_llm_secrets <- function(
   if (is.function(value) || is.environment(value)) return(NULL)
   if (is.list(value)) {
     value_names <- names(value)
-    if (is.null(value_names)) {
-      return(lapply(
-        value, redact_llm_secrets,
-        env_values = env_values, secret_values = secret_values
-      ))
-    }
-    keep <- !vapply(value_names, llm_sensitive_key, logical(1))
-    value <- value[keep]
-    for (field in intersect(LLM_SELECTOR_URL_FIELDS, names(value))) {
-      field_value <- value[[field]]
-      if (is.character(field_value) && length(field_value) == 1L &&
-          !is.na(field_value)) {
-        field_value <- sub("[?#].*$", "", field_value)
-        field_value <- sub("^([^:]+://)[^/@]+@", "\\1", field_value)
-        value[[field]] <- field_value
-      }
+    if (!is.null(value_names)) {
+      value <- clean_selector_urls(value[!vapply(value_names, llm_sensitive_key, logical(1))])
     }
     return(lapply(
       value, redact_llm_secrets,
@@ -467,75 +407,46 @@ classify_llm_access_error <- function(error, config) {
   status <- condition_status_code(error)
   command <- llm_auth_command(config)
   context <- llm_access_context(config)
+  refused <- function(class, reason, before, after = ". ", command = NULL) {
+    new_llm_access_condition(class,
+      paste0(before, context, after, "Provider detail: ", message), reason, config, command)
+  }
 
   if (inherits(error, "sas2r_llm_authentication_error") ||
       identical(status, 401L) ||
       grepl("expired|sso session|login required|not logged|unauthenticated|azure cli credential|application default credentials|adc", lower)) {
     if (!identical(config$auth_mode %||% "ambient", "ambient")) {
-      return(new_llm_access_condition(
-        "sas2r_llm_authentication_error",
-        paste0("The configured authentication was rejected for ", context,
-               ". Provider detail: ", message),
-        "authentication_rejected", config
-      ))
+      return(refused("sas2r_llm_authentication_error", "authentication_rejected",
+        "The configured authentication was rejected for "))
     }
     reason <- if (grepl("expired", lower)) "expired_login" else "not_logged_in"
-    return(new_llm_access_condition(
-      "sas2r_auth_required",
-      paste0("Ambient identity is unavailable for ", context, ". ",
-             llm_ambient_login_guidance(config, command),
-             " Provider detail: ", message),
-      reason, config, command
-    ))
+    return(refused("sas2r_auth_required", reason, "Ambient identity is unavailable for ",
+      paste0(". ", llm_ambient_login_guidance(config, command), " "), command))
   }
   if (inherits(error, "sas2r_llm_permission_denied") ||
       identical(status, 403L) ||
       grepl("access.?denied|not authorized|permission denied|forbidden|insufficient permission", lower)) {
-    return(new_llm_access_condition(
-      "sas2r_llm_permission_denied",
-      paste0("Identity lacks permission for ", context, ". Provider detail: ", message),
-      "permission_denied", config
-    ))
+    return(refused("sas2r_llm_permission_denied", "permission_denied",
+      "Identity lacks permission for "))
   }
   if (grepl("region", lower) && grepl("not available|mismatch|unsupported|wrong", lower)) {
-    return(new_llm_access_condition(
-      "sas2r_llm_region_mismatch",
-      paste0("The selected model is unavailable in the configured region (", context,
-             "). Provider detail: ", message),
-      "region_mismatch", config
-    ))
+    return(refused("sas2r_llm_region_mismatch", "region_mismatch",
+      "The selected model is unavailable in the configured region (", "). "))
   }
   if (grepl("model|deployment|inference.?profile", lower) &&
       grepl("not found|does not exist|unknown|invalid", lower)) {
-    return(new_llm_access_condition(
-      "sas2r_llm_model_not_found",
-      paste0("The configured model or deployment was not found (", context,
-             "). Provider detail: ", message),
-      "model_not_found", config
-    ))
+    return(refused("sas2r_llm_model_not_found", "model_not_found",
+      "The configured model or deployment was not found (", "). "))
   }
   if (grepl("endpoint|host|url", lower) &&
       grepl("invalid|malformed|unknown|not found", lower)) {
-    return(new_llm_access_condition(
-      "sas2r_llm_endpoint_invalid",
-      paste0("The configured endpoint is invalid (", context,
-             "). Provider detail: ", message),
-      "endpoint_invalid", config
-    ))
+    return(refused("sas2r_llm_endpoint_invalid", "endpoint_invalid",
+      "The configured endpoint is invalid (", "). "))
   }
   if (grepl("could not resolve|network|connection|dns|unreachable|timed? out|timeout", lower)) {
-    return(new_llm_access_condition(
-      "sas2r_llm_network_error",
-      paste0("Network access failed for ", context, ". Provider detail: ", message),
-      "network_failure", config
-    ))
+    return(refused("sas2r_llm_network_error", "network_failure", "Network access failed for "))
   }
-  new_llm_access_condition(
-    "sas2r_llm_access_failed",
-    paste0("LLM access validation failed for ", context,
-           ". Provider detail: ", message),
-    "access_failed", config
-  )
+  refused("sas2r_llm_access_failed", "access_failed", "LLM access validation failed for ")
 }
 
 llm_inventory_export <- function(provider) {
@@ -581,9 +492,7 @@ llm_model_inventory <- function(config) {
 #' @export
 sas_llm_models <- function(config) {
   config <- normalize_llm_config(config)
-  if (is.null(config)) {
-    llm_config_abort("LLM configuration is required to discover models")
-  }
+  llm_config_abort_if(is.null(config), "LLM configuration is required to discover models")
   llm_assert_provider_available(config$provider)
   public_redactor <- new_llm_audit_redactor(llm_config_secret_values(config))
   models <- if (!llm_inventory_selector_supported(config)) {
@@ -611,7 +520,7 @@ llm_inventory_model_ids <- function(models) {
   id_fields <- c("id", "model_id", "modelId", "model", "name")
   clean_ids <- function(value) {
     if (!is.character(value)) return(NULL)
-    unique(value[!is.na(value) & nzchar(value)])
+    unique(nonempty(value))
   }
 
   if (is.character(models)) return(clean_ids(models))

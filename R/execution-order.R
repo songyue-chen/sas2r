@@ -53,7 +53,7 @@ macro_preserves_datasets <- function(project, call) {
   if (!grepl(paste0("^%[A-Za-z_][A-Za-z0-9_]*(\\(", literal, "\\))?$"),
              trimws(call$call_text)) ||
       !grepl(paste0("^", literal, "$"), def$params)) return(FALSE)
-  contract <- tryCatch(parse_macro_contract(def$name, def$params), error = function(e) NULL)
+  contract <- or_null(parse_macro_contract(def$name, def$params))
   if (is.null(contract)) return(FALSE)
   body <- project$statements[project$statements$unit_id == def$unit_id, ]
   if (sum(body$first_token == "%macro") != 1L || sum(body$first_token == "%mend") != 1L)

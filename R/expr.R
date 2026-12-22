@@ -20,10 +20,8 @@ tokenize_expr <- function(txt) {
   )
   # Check for unsupported characters/tokens (Fix F9)
   stripped <- trimws(gsub(pat, "", txt, perl = TRUE))
-  if (nzchar(stripped)) {
-    cli::cli_abort("unsupported syntax or characters in expression: {.code {txt}}",
-                    class = "sas2r_expr_parse_error")
-  }
+  abort_if(nzchar(stripped),
+    "unsupported syntax or characters in expression: {.code {txt}}", "sas2r_expr_parse_error")
   m <- gregexpr(pat, txt, perl = TRUE)[[1]]
   if (m[1] == -1) return(character())
   regmatches(txt, list(m))[[1]]
@@ -110,17 +108,16 @@ expand_comparison_chains <- function(tokens, on_chain = function() NULL) {
     part <- if (end >= start) grouped[seq.int(start, end)] else character()
     all_ops <- which(part %in% c(comparisons, "%in%", "%notin%"))
     if (length(all_ops) >= 2L) on_chain()
-    if (length(all_ops) >= 2L && any(part[all_ops] %in% c("%in%", "%notin%")))
-      cli::cli_abort("comparison chains with membership operators are unsupported",
-        class = "sas2r_expr_parse_error")
+    abort_if(length(all_ops) >= 2L && any(part[all_ops] %in% c("%in%", "%notin%")),
+      "comparison chains with membership operators are unsupported", "sas2r_expr_parse_error")
     ops <- which(part %in% comparisons)
-    if (length(ops) > 2L) cli::cli_abort("comparison chains longer than two comparisons are unsupported",
-      class = "sas2r_expr_parse_error")
+    abort_if(length(ops) > 2L,
+      "comparison chains longer than two comparisons are unsupported", "sas2r_expr_parse_error")
     if (length(ops) == 2L && ops[1L] > 1L && diff(ops) > 1L && ops[2L] < length(part)) {
       # DATA-step NOT has unary precedence, unlike R's !. Defer this
       # unparenthesized form rather than negate the whole implied conjunction.
-      if ("!" %in% part) cli::cli_abort("unparenthesized NOT in a comparison chain is unsupported",
-        class = "sas2r_expr_parse_error")
+      abort_if("!" %in% part,
+        "unparenthesized NOT in a comparison chain is unsupported", "sas2r_expr_parse_error")
       lhs <- part[seq_len(ops[2L] - 1L)]
       rhs <- part[seq.int(ops[1L] + 1L, length(part))]
       part <- c("(", "(", lhs, ")", "&", "(", rhs, ")", ")")
@@ -237,7 +234,7 @@ guard_division <- function(x) {
     !(is.call(e) && identical(e[[1L]], quote(dplyr::na_if)))
   }
   repeat {
-    parsed <- tryCatch(parse(text = x, keep.source = TRUE), error = function(e) NULL)
+    parsed <- or_null(parse(text = x, keep.source = TRUE))
     tokens <- if (is.null(parsed)) NULL else utils::getParseData(parsed)
     if (is.null(tokens) || any(tokens$line1 != 1L | tokens$line2 != 1L)) return(x)
     divisor <- NULL
@@ -247,8 +244,8 @@ guard_division <- function(x) {
       text <- substr(x, rhs$col1, rhs$col2)
       # A position that does not hold the parser's own text would edit the
       # wrong place: refuse, so the unit is deferred and not mistranslated.
-      if (!identical(text, utils::getParseText(tokens, rhs$id)))
-        cli::cli_abort("cannot locate a divisor in {.code {x}}", class = "sas2r_expr_parse_error")
+      abort_if(!identical(text, utils::getParseText(tokens, rhs$id)),
+        "cannot locate a divisor in {.code {x}}", "sas2r_expr_parse_error")
       if (can_be_zero(text)) { divisor <- rhs; break }
     }
     if (is.null(divisor)) return(x)
@@ -266,7 +263,7 @@ guard_division <- function(x) {
 # stays as written; quoted values are already masked by the caller.
 group_in_operand <- function(x) {
   repeat {
-    parsed <- tryCatch(parse(text = x, keep.source = TRUE), error = function(e) NULL)
+    parsed <- or_null(parse(text = x, keep.source = TRUE))
     tokens <- if (is.null(parsed)) NULL else utils::getParseData(parsed)
     if (is.null(tokens) || any(tokens$line1 != 1L | tokens$line2 != 1L)) return(x)
     span <- NULL
@@ -281,12 +278,11 @@ group_in_operand <- function(x) {
       operand <- tokens[tokens$parent == test & tokens$col2 < tokens$col1[k], , drop = FALSE]
       # A position that does not hold the parser's own text would edit the
       # wrong place: refuse, so the unit is deferred and not mistranslated.
-      if (nrow(operand) != 1L ||
+      abort_if(nrow(operand) != 1L ||
           !identical(substr(x, operand$col1, operand$col2), utils::getParseText(tokens, operand$id)) ||
           !identical(substr(x, around$col1[1L], around$col2[1L]),
-                     utils::getParseText(tokens, around$id[1L])))
-        cli::cli_abort("cannot locate the operand of IN in {.code {x}}",
-                       class = "sas2r_expr_parse_error")
+                     utils::getParseText(tokens, around$id[1L])),
+        "cannot locate the operand of IN in {.code {x}}", "sas2r_expr_parse_error")
       span <- c(around$col1[1L], operand$col2)
       break
     }
@@ -307,8 +303,7 @@ tidy_expr <- function(r_expr) {
     guard_division(group_in_operand(x))
   })
   ok <- tryCatch({ parse(text = x); TRUE }, error = function(e) FALSE)
-  if (!ok) cli::cli_abort("translated expression does not parse: {.code {x}}",
-                          class = "sas2r_expr_parse_error")
+  abort_if(!ok, "translated expression does not parse: {.code {x}}", "sas2r_expr_parse_error")
   x
 }
 
@@ -370,8 +365,8 @@ wrap_missing <- function(r_expr, vars) {
     if (fn %in% c("<", "<=", "!=", ">", ">=", "==")) {
       lhs <- transform_node(node[[2]])
       rhs <- transform_node(node[[3]])
-      lhs_var <- if (is.name(lhs) && tolower(as.character(lhs)) %in% vars) as.character(lhs) else NULL
-      rhs_var <- if (is.name(rhs) && tolower(as.character(rhs)) %in% vars) as.character(rhs) else NULL
+      lhs_var <- if (is.name(lhs) && tolower(as.character(lhs)) %in% vars) as.character(lhs)
+      rhs_var <- if (is.name(rhs) && tolower(as.character(rhs)) %in% vars) as.character(rhs)
 
       if (is.character(lhs) || is.character(rhs)) {
         if (is.character(lhs)) lhs <- sub("\\s+$", "", lhs) else lhs <- substitute(sub("\\s+$", "", X), list(X = lhs))

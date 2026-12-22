@@ -91,7 +91,7 @@ read_dependency_context <- function(ctx, component_id, language, offset = 1L) {
     execution_note = body$execution_note,
     revision_note = body$revision_note,
     status = if (size) "available" else "unavailable", total_characters = size,
-    offset = offset, next_offset = if (end < size) end + 1L else NULL,
+    offset = offset, next_offset = if (end < size) end + 1L,
     code = if (offset <= size) substr(code, offset, end) else "")
 }
 

@@ -64,9 +64,9 @@ write_run_navigation <- function(state, report) {
     targets <- unique(c(names(comparison), state$output_contracts$target_key[
       state$output_contracts$source_file %in% source]))
     components[[id]] <- list(component_id = id, source = source,
-      code = if (generated) code_path else NULL, code_listing = code_listing,
+      code = if (generated) code_path, code_listing = code_listing,
       source_links = unname(source_links[source]),
-      revision_id = rev$revision_id %||% NULL, revision_path = rev$r_path %||% NULL,
+      revision_id = rev$revision_id, revision_path = rev$r_path,
       dependencies = I(deps),
       generated = generated, mechanical_checks = evidence$mechanical_checks,
       review = evidence$review_status %||% "not reviewed",
@@ -102,7 +102,7 @@ write_run_navigation <- function(state, report) {
   manifest <- list(schema_version = 1L, run_id = report$run_id, status = report$status,
     status_reason = report$status_reason, outcome = report$outcome,
     selected_attempt_id = report$selected_attempt_id,
-    executed_bundle = if (!is.null(state$selected_attempt$attempt_dir)) file.path(state$selected_attempt$attempt_dir, "bundle") else NULL,
+    executed_bundle = if (!is.null(state$selected_attempt$attempt_dir)) file.path(state$selected_attempt$attempt_dir, "bundle"),
     paths = list(start_here = "START_HERE.html", bundle = "bundle", report = "report/translation.md",
       machine_report = "report/report.json", outputs = "outputs", diagnostics = "diagnostics"),
     settings = settings, components = components, outputs = state$saved_outputs %||% list(), comparisons = comparisons,
@@ -110,9 +110,9 @@ write_run_navigation <- function(state, report) {
   atomic_write_json(manifest, paths$manifest)
   link <- function(path, label) run_html_link(path, label, paths$run_root)
   log_link <- function(path, label) {
-    root <- paste0(normalizePath(paths$run_root, winslash = "/", mustWork = FALSE), "/")
-    full <- if (!is.null(path)) normalizePath(path, winslash = "/", mustWork = FALSE) else ""
-    relative <- if (startsWith(full, root)) substring(full, nchar(root) + 1L) else NULL
+    root <- paste0(slash_path(paths$run_root), "/")
+    full <- if (!is.null(path)) slash_path(path) else ""
+    relative <- if (startsWith(full, root)) substring(full, nchar(root) + 1L)
     link(relative, label)
   }
   rows <- vapply(components, function(component) {

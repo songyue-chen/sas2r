@@ -30,14 +30,12 @@ atomic_write_file <- function(write_fn, target_file, pattern = "atomic_", requir
     if (isTRUE(ok)) break
     if (attempt < 5L) Sys.sleep(0.02)
   }
-  if (!isTRUE(ok) && isTRUE(require_atomic))
-    cli::cli_abort("failed to atomically publish {.file {target_file}}", class = "sas2r_write_failed")
+  abort_if(!isTRUE(ok) && isTRUE(require_atomic),
+    "failed to atomically publish {.file {target_file}}", "sas2r_write_failed")
   if (!isTRUE(ok)) {
     copy_ok <- tryCatch(file.copy(tf, target_file, overwrite = TRUE), error = function(e) FALSE)
-    if (!isTRUE(copy_ok)) {
-      cli::cli_abort("failed to atomically write {.file {target_file}}",
-                     class = "sas2r_write_failed")
-    }
+    abort_if(!isTRUE(copy_ok),
+      "failed to atomically write {.file {target_file}}", "sas2r_write_failed")
   }
   invisible(TRUE)
 }
@@ -56,12 +54,8 @@ atomic_write_json <- function(x,
                               overwrite = TRUE,
                               pretty = TRUE,
                               auto_unbox = TRUE) {
-  if (!isTRUE(overwrite) && file.exists(path)) {
-    cli::cli_abort(
-      "target record already exists: {.file {path}}",
-      class = "sas2r_record_exists"
-    )
-  }
+  abort_if(!isTRUE(overwrite) && file.exists(path),
+    "target record already exists: {.file {path}}", "sas2r_record_exists")
   atomic_write_file(
     function(tf) {
       payload <- jsonlite::toJSON(
@@ -87,11 +81,7 @@ atomic_write_json <- function(x,
 #' @return Parsed R object.
 #' @noRd
 read_json_record <- function(path, simplifyVector = TRUE) {
-  if (!file.exists(path)) {
-    cli::cli_abort(
-      "record file does not exist: {.file {path}}",
-      class = "sas2r_record_not_found"
-    )
-  }
+  abort_if(!file.exists(path),
+    "record file does not exist: {.file {path}}", "sas2r_record_not_found")
   jsonlite::fromJSON(path, simplifyVector = simplifyVector)
 }
