@@ -80,22 +80,27 @@ restore_migration_checkpoint <- function(state, fingerprint) {
   }, logical(1))
   if (!any(intact)) return(invalidate("generated revisions are missing, changed, or incomplete"))
   revisions <- revisions[intact]
-  state$selected_revisions <- revisions
-  state$histories <- checkpoint$histories[names(revisions)]
-  for (cid in names(state$histories)) {
-    h <- state$histories[[cid]]
-    rid <- which(vapply(h$revisions, function(r) identical(r$revision_id, h$active_revision_id), logical(1)))
-    if (!length(rid)) next
-    rid <- rid[1L]
+  # Check the entire selection before importing any state. An active revision
+  # can exist yet belong to a different candidate after a repair rollback.
+  histories <- checkpoint$histories[names(revisions)]
+  for (cid in names(revisions)) {
+    h <- histories[[cid]]
+    rid <- or_null(active_revision_index(h))
+    if (is.null(rid)) return(invalidate(paste("invalid active revision for", cid)))
     rev <- h$revisions[[rid]]
+    if (!identical(rev$binding$binding_hash, revision_binding(revisions[[cid]])$binding_hash)) {
+      return(invalidate(paste("revision binding mismatch for", cid)))
+    }
     if (length(rev$level) && rev$level %in% c("output_verified", "reference_validated")) {
       rev$level <- "runtime_verified"
       rev$coverage <- character()
       rev$basis_ids <- character()
       h$revisions[[rid]] <- rev
-      state$histories[[cid]] <- h
+      histories[[cid]] <- h
     }
   }
+  state$selected_revisions <- revisions
+  state$histories <- histories
   state$repair_counts <- checkpoint$repair_counts
   state$revisit_counts <- checkpoint$revisit_counts %||% stats::setNames(
     rep(NA_integer_, nrow(state$schedule)), state$schedule$component_id)

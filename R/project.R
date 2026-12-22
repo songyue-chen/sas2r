@@ -645,6 +645,10 @@ scan_project <- function(path, config, recursive = FALSE, cache = FALSE) {
   includes <- includes[includes$unit_id %in% active, , drop = FALSE]
   fmt_defs <- fmt_defs[fmt_defs$unit_id %in% active, , drop = FALSE]
   fmt_uses <- fmt_uses[fmt_uses$unit_id %in% active, , drop = FALSE]
+  # Active statements already carry project-wide unit IDs and file paths.
+  # Function calls are not resolved, so preserve the empty uses table.
+  fn_defs <- extract_function_defs(statements)
+  functions <- list(defs = fn_defs, uses = fn_defs[0L, ])
 
   local_defs <- defs[!defs$unit_id %in% library_units, , drop = FALSE]
   resolution <- resolve_macro_calls(calls, local_defs, config, project_dir = root)
@@ -708,6 +712,7 @@ scan_project <- function(path, config, recursive = FALSE, cache = FALSE) {
       librefs = librefs,
       libref_registry = libref_registry,
       formats = list(defs = fmt_defs, uses = fmt_uses),
+      functions = functions,
       env_files = env_files,
       root_programs = program_files
     )
@@ -825,6 +830,7 @@ scan_project <- function(path, config, recursive = FALSE, cache = FALSE) {
     librefs = librefs,
     libref_registry = libref_registry,
     formats = list(defs = fmt_defs, uses = fmt_uses),
+    functions = functions,
     env_files = env_files,
     root_programs = program_files,
     output_contracts = output_contracts

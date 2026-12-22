@@ -93,3 +93,20 @@ test_that("sas_project attaches dependency_facts and source_hashes", {
   expect_type(fx$dependency_facts, "list")
   expect_type(fx$source_hashes, "character")
 })
+
+test_that("preflight and cached scans keep FCMP definitions with project source locations", {
+  root <- withr::local_tempdir()
+  writeLines("data first; x=1; run;", file.path(root, "a.sas"))
+  path <- file.path(root, "b.sas")
+  writeLines(c("proc fcmp outlib=work.funcs.math;", "  function DoubleVal(x);",
+               "    return(2*x);", "  endsub;", "quit;", "options cmplib=work.funcs;",
+               "data out; x=doubleval(3); run;"), path)
+  project <- sas_preflight(root, diagnose = "off")$project
+  facts <- project$dependency_facts$functions
+  expect_identical(facts$defs$name, "doubleval")
+  expect_identical(facts$defs$file, include_normalize_path(path))
+  expect_identical(facts$defs$line, 2L)
+  expect_identical(facts$defs$unit_id, 2L)
+  expect_identical(facts$uses, facts$defs[0L, ])
+  for (i in 1:2) expect_identical(sas_project(root, cache = TRUE)$dependency_facts$functions, facts)
+})

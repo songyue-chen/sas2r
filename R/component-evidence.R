@@ -71,13 +71,15 @@ started_revision <- function(component_id, binding, b_hash, rev_id, created_at) 
   )
 }
 
-# Change the active revision and add an event to it. A history whose active id
-# matches nothing falls back to its last revision.
+# A rejected repair may be the last revision. Only the active ID identifies
+# the revision whose evidence can be read or updated.
 active_revision_index <- function(history) {
   active <- which(vapply(history$revisions, function(r) {
     identical(r$revision_id, history$active_revision_id)
   }, logical(1)))
-  if (length(active) == 0L) length(history$revisions) else active
+  abort_if(!is_scalar_character(history$active_revision_id) || length(active) != 1L,
+    "Evidence history must identify exactly one active revision", "sas2r_invalid_state")
+  active
 }
 
 add_revision_event <- function(rev, ...) {
@@ -132,14 +134,7 @@ current_component_evidence <- function(history) {
   if (is.null(history) || length(history$revisions) == 0L) {
     return(NULL)
   }
-  if (!is.null(history$active_revision_id)) {
-    for (rev in history$revisions) {
-      if (identical(rev$revision_id, history$active_revision_id)) {
-        return(rev)
-      }
-    }
-  }
-  history$revisions[[length(history$revisions)]]
+  history$revisions[[active_revision_index(history)]]
 }
 
 #' Record review unavailable on the active component revision

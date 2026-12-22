@@ -1,5 +1,13 @@
 # sas2r 0.6.5
 
+- When resuming a translation, check that each saved program has exactly
+  one active evidence record and that it belongs to the selected revision.
+  An inconsistent checkpoint triggers regeneration with a message. This
+  may require new provider calls.
+
+- Speed up comparisons with repeated keys by skipping groups found in
+  only one dataset. The comparison still reports all missing and extra rows.
+
 - Read a BY group in `sas_merge()` observation by observation, as `MERGE`
   does. Where a BY value repeats in one dataset and both datasets carry a
   column, the single row's value of that column is on the first row of the

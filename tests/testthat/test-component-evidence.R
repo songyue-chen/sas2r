@@ -306,3 +306,42 @@ test_that("smoke blockers distinguish upstream failures and reconcile after reru
   smokes <- Filter(function(e) identical(e$type, "program_smoke"), current$events)
   expect_identical(vapply(smokes, `[[`, character(1), "status"), c("blocked", "failed", "blocked", "passed"))
 })
+
+test_that("check and smoke results require exactly one active revision", {
+  h <- new_component_evidence_history("demo", new_component_binding("s", "r1", "h", "p", "d"))
+  selected <- h$active_revision_id
+  h <- activate_component_binding(h, new_component_binding("s", "r2", "h", "p", "d"))
+  h <- record_program_smoke(h, list(passed = FALSE))
+  rejected <- h$revisions[[2L]]
+
+  # A repair was rejected. The selected revision is no longer the last one.
+  h$active_revision_id <- selected
+  h <- record_program_checks(h, list(check_id = "ok", pass = TRUE))
+  h <- record_program_smoke(h, list(passed = TRUE))
+  expect_true(h$revisions[[1L]]$mechanical_check$pass)
+  expect_identical(h$revisions[[2L]], rejected)
+
+  h$active_revision_id <- "absent"
+  expect_error(record_program_checks(h, list(pass = TRUE)), class = "sas2r_invalid_state")
+  expect_error(record_program_smoke(h, list(passed = TRUE)), class = "sas2r_invalid_state")
+  h$active_revision_id <- selected
+  h$revisions[[2L]]$revision_id <- selected
+  expect_error(record_program_checks(h, list(pass = TRUE)), class = "sas2r_invalid_state")
+})
+
+test_that("resume rejects inconsistent revision history before importing state", {
+  state <- repair_workflow_fixture(n = 1L, failures = integer())$state
+  fingerprint <- migration_resume_fingerprint(state)
+  fresh <- state
+  fresh$selected_revisions <- fresh$histories <- list()
+  h <- activate_component_binding(state$histories$p01, new_component_binding("s", "other", "h", "p", "d"))
+  for (id in c("absent", h$active_revision_id)) {
+    state$histories$p01 <- h
+    state$histories$p01$active_revision_id <- id
+    write_migration_checkpoint(state, fingerprint)
+    expect_message(restored <- restore_migration_checkpoint(fresh, fingerprint),
+                   class = "sas2r_resume_invalidated")
+    expect_length(restored$selected_revisions, 0L)
+    expect_length(restored$histories, 0L)
+  }
+})

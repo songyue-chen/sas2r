@@ -472,6 +472,47 @@ extract_format_uses <- function(units) {
   )
 }
 
+#' Extract function definitions
+#'
+#' @param units A tibble from [sas_units()].
+#' @return A tibble with columns name, line, unit_id, file.
+#' @noRd
+extract_function_defs <- function(units) {
+  empty <- tibble::tibble(
+    name = character(), line = integer(), unit_id = integer(), file = character()
+  )
+  if (is.null(units) || nrow(units) == 0L) return(empty)
+
+  has_file <- "file" %in% names(units)
+  file_col <- if (has_file) units$file else character(nrow(units))
+  has_unit_id <- "unit_id" %in% names(units)
+  unit_id_col <- if (has_unit_id) units$unit_id else integer(nrow(units))
+
+  rows <- list()
+  for (i in grep("\\bfunction\\s+", units$text, ignore.case = TRUE)) {
+    txt <- units$text[i]
+    m <- regmatches(txt, gregexpr("\\bfunction\\s+([A-Za-z_]\\w*)\\s*\\(", txt, ignore.case = TRUE))[[1]]
+    if (length(m) > 0L) {
+      for (fn in m) {
+        fn_name <- tolower(sub("^function\\s+", "", sub("\\s*\\($", "", fn, ignore.case = TRUE), ignore.case = TRUE))
+        src_f <- if (has_file) as.character(file_col[i]) else ""
+        u_id <- if (has_unit_id) as.integer(unit_id_col[i]) else NA_integer_
+        rows[[length(rows) + 1L]] <- list(
+          name = fn_name, line = as.integer(units$line_start[i]),
+          unit_id = u_id, file = src_f
+        )
+      }
+    }
+  }
+  if (length(rows) == 0L) return(empty)
+  tibble::tibble(
+    name = vapply(rows, `[[`, character(1), "name"),
+    line = vapply(rows, `[[`, integer(1), "line"),
+    unit_id = vapply(rows, `[[`, integer(1), "unit_id"),
+    file = vapply(rows, `[[`, character(1), "file")
+  )
+}
+
 # Macro expansion is outside static lineage analysis. Preserve uncertainty at
 # dataset positions instead of silently dropping those references. Dataset
 # options/expressions are excluded so `where=(x=&limit)` is not a dynamic name.

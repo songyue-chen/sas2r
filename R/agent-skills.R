@@ -131,7 +131,8 @@ validate_agent_skill <- function(skill) {
     "invalid skill_id")
   skill_abort_if(!identical(skill$skill_id, skill$folder_name),
     sprintf("skill_id '%s' does not match its folder name", skill$skill_id))
-  skill_abort_if(!is_positive_integer(skill$version), "skill version must be a positive integer")
+  skill_abort_if(!is_positive_integer(skill$version) || as.numeric(skill$version) > .Machine$integer.max,
+    "skill version must be a positive integer")
   skill_abort_if(!is_scalar_character(skill$description) || !nzchar(trimws(skill$description)),
     "skill description must be a non-empty string")
   skill_abort_if(!is_scalar_character(skill$body, allow_empty = TRUE),
@@ -139,8 +140,8 @@ validate_agent_skill <- function(skill) {
   skill_abort_if(!is_scalar_character(skill$content_hash) || !grepl("^[a-f0-9]{64}$", skill$content_hash),
     "skill content_hash must be a 64-character lowercase hex sha256 digest")
   priority <- skill$priority
-  skill_abort_if(!is.numeric(priority) || length(priority) != 1L || is.na(priority) ||
-                   priority < 0 || priority != floor(priority),
+  skill_abort_if(!is.numeric(priority) || length(priority) != 1L || !is.finite(priority) ||
+                   priority < 0 || priority > .Machine$integer.max || priority != floor(priority),
     "skill priority must be a non-negative integer")
   check_skill_strings(skill$agents, "skill agents", SKILL_ALLOWED_AGENTS)
   check_skill_strings(skill$tools, "skill tools", names(TOOL_ARGUMENT_SCHEMAS))

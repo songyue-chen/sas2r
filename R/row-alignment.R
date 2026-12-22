@@ -796,34 +796,15 @@ align_output_rows <- function(reference, candidate, context = NULL,
 
   # 2. Rows matched by content, inside each group of a repeating key or, with no
   # usable key, across the whole frames
-  found <- list(pairs = list(), only_ref = integer(), only_cand = integer(),
-                ambiguous = list(), limited = list())
-  match_rows <- function(r_rows, c_rows, cols, key, whole_group) {
-    m_res <- match_row_multisets(ref_norm, cand_norm, r_rows, c_rows, cols = cols)
-    rest <- minimum_cost_residual_pairs(ref_norm, cand_norm, m_res$ref_residuals,
-                                        m_res$cand_residuals, cols = cols, profile = profile)
-    found$pairs <<- c(found$pairs, list(m_res$pairs, rest$pairs))
-    found$only_ref <<- c(found$only_ref, rest$only_reference)
-    found$only_cand <<- c(found$only_cand, rest$only_candidate)
-    found$ambiguous <<- c(found$ambiguous, list(rest$ambiguous_groups))
-    if (identical(rest$resource_state, "residual_group_limit")) {
-      found$limited <<- c(found$limited, list(tibble::tibble(
-        key = key,
-        n_reference = length(if (whole_group) r_rows else m_res$ref_residuals),
-        n_candidate = length(if (whole_group) c_rows else m_res$cand_residuals),
-        resource_state = "residual_group_limit")))
-    }
-  }
-  bound <- function(frames) {
-    frames <- Filter(function(frame) nrow(frame) > 0L, frames)
-    if (length(frames)) vctrs::vec_rbind(!!!frames) else tibble::tibble()
-  }
+  key_pairs <- NULL
   common <- intersect(names(ref_norm), names(cand_norm))
   content_ref <- seq_len(nrow(ref_norm))
   content_cand <- seq_len(nrow(cand_norm))
 
   if (is.null(grouping)) {
-    match_rows(content_ref, content_cand, common, "<all>", whole_group = FALSE)
+    ref_groups <- list(content_ref)
+    cand_groups <- list(content_cand)
+    keys <- "<all>"
   } else {
     ref_key_sig <- row_signatures(ref_norm[grouping])
     cand_key_sig <- row_signatures(cand_norm[grouping])
@@ -840,23 +821,52 @@ align_output_rows <- function(reference, candidate, context = NULL,
       content_cand <- which(cand_key_sig %in% disputed)
       settled <- !(v$pairs$reference_row %in% content_ref | v$pairs$candidate_row %in% content_cand)
       key_pairs <- v$pairs[settled, , drop = FALSE]
-      found$pairs <- list(key_pairs)
-      found$only_ref <- setdiff(seq_len(nrow(ref_norm)), c(key_pairs$reference_row, content_ref))
-      found$only_cand <- setdiff(seq_len(nrow(cand_norm)), c(key_pairs$candidate_row, content_cand))
     }
 
+    # Keep split order, but match only keys present on both sides. Index the
+    # groups once instead of repeatedly searching two lists by name.
     ref_by_k <- split(content_ref, ref_key_sig[content_ref])
     cand_by_k <- split(content_cand, cand_key_sig[content_cand])
-    for (ks in union(names(ref_by_k), names(cand_by_k))) {
-      match_rows(ref_by_k[[ks]], cand_by_k[[ks]], setdiff(common, grouping), ks, whole_group = TRUE)
+    keys <- intersect(names(ref_by_k), names(cand_by_k))
+    ref_groups <- ref_by_k[match(keys, names(ref_by_k))]
+    cand_groups <- cand_by_k[match(keys, names(cand_by_k))]
+  }
+
+  cols <- setdiff(common, grouping)
+  pair_parts <- list()
+  if (!is.null(key_pairs) && nrow(key_pairs)) pair_parts[[1L]] <- key_pairs
+  ambiguous <- limited <- list()
+  for (i in seq_along(keys)) {
+    r_rows <- ref_groups[[i]]
+    c_rows <- cand_groups[[i]]
+    if (!length(r_rows) || !length(c_rows)) next
+    exact <- match_row_multisets(ref_norm, cand_norm, r_rows, c_rows, cols = cols)
+    if (nrow(exact$pairs)) pair_parts[[length(pair_parts) + 1L]] <- exact$pairs
+    if (!length(exact$ref_residuals) || !length(exact$cand_residuals)) next
+
+    rest <- minimum_cost_residual_pairs(ref_norm, cand_norm, exact$ref_residuals,
+                                        exact$cand_residuals, cols = cols, profile = profile)
+    if (nrow(rest$pairs)) pair_parts[[length(pair_parts) + 1L]] <- rest$pairs
+    if (nrow(rest$ambiguous_groups)) ambiguous[[length(ambiguous) + 1L]] <- rest$ambiguous_groups
+    if (identical(rest$resource_state, "residual_group_limit")) {
+      limited[[length(limited) + 1L]] <- tibble::tibble(
+        key = keys[i],
+        n_reference = length(if (is.null(grouping)) exact$ref_residuals else r_rows),
+        n_candidate = length(if (is.null(grouping)) exact$cand_residuals else c_rows),
+        resource_state = "residual_group_limit")
     }
   }
 
-  pairs <- bound(found$pairs)
+  # Unpaired rows include one-sided groups, leftovers and groups over the cap.
+  # Compute them once instead of growing two vectors inside the group loop.
+  bound <- function(frames) if (length(frames)) vctrs::vec_rbind(!!!frames) else tibble::tibble()
+  pairs <- bound(pair_parts)
   pairs <- if (nrow(pairs)) pairs[order(pairs$reference_row, pairs$candidate_row), , drop = FALSE] else
     tibble::tibble(reference_row = integer(), candidate_row = integer())
   aligned(if (is.null(grouping)) "keyless_multiset" else "duplicate_key_multiset",
-    grouping %||% character(), pairs, sort(found$only_ref), sort(found$only_cand),
-    duplicate_groups = bound(found$limited), ambiguous_groups = bound(found$ambiguous),
-    resource_state = if (length(found$limited)) "residual_group_limit" else "complete")
+    grouping %||% character(), pairs,
+    setdiff(seq_len(nrow(ref_norm)), pairs$reference_row),
+    setdiff(seq_len(nrow(cand_norm)), pairs$candidate_row),
+    duplicate_groups = bound(limited), ambiguous_groups = bound(ambiguous),
+    resource_state = if (length(limited)) "residual_group_limit" else "complete")
 }
