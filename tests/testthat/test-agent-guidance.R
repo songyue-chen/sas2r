@@ -393,6 +393,23 @@ test_that("direct dependency packets have a total limit as well as body limits",
   expect_match(packet$text, "truncated|omitted")
 })
 
+test_that("small guidance packets keep identities and visible facts whole", {
+  contract <- list(macro_contract = parse_macro_contract("example",
+    paste0("arg", 1:12, "=&dynamic", collapse = ", ")))
+  packet <- function(limit) build_agent_guidance(list(), "example", contract, packet_limit = limit)
+  empty <- packet(0L)
+  expect_identical(empty$text, "")
+  expect_length(empty$facts, 0L)
+  for (limit in c(100L, 320L, 1600L, 1800L)) {
+    selected <- packet(limit)
+    expect_lte(nchar(selected$text), limit)
+    expect_match(selected$text, selected$identity, fixed = TRUE)
+    lines <- strsplit(selected$text, "\n", fixed = TRUE)[[1L]]
+    complete <- lines[endsWith(lines, "established literal default.")]
+    expect_setequal(names(selected$facts) %||% character(), sub(" .*", "", complete))
+  }
+})
+
 test_that("unknown declarations used indirectly remain unresolved", {
   for (code in c('f <- invented; f(1)', 'get("invented")(1)', 'do.call(target, list(1))')) {
     expect_identical(reconcile_helper_use(code, "invented"), "invented")

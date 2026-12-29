@@ -143,8 +143,9 @@ runtime helpers, then the SAS and selected R of the programs involved. It is
 limited to 96,000 characters by default, plus a short notice if truncated.
 Set `options(sas2r.package_bug_context_limit = 24000L)` to restore the
 previous size limit. Larger limits can increase provider charges. Code
-reserves up to 24,000 characters when space permits. Programs share the
-available space, with short programs giving unused space to longer ones.
+gets a reserved share of up to 24,000 characters, capped at half the
+configured limit. Code can also use any space left by the facts and helper
+documentation. Short programs give unused space to longer ones.
 Oversized SAS and R excerpts favor differing column names and relevant
 helpers. The diagnosis records which sections were cut in
 `context_truncated_sections`.

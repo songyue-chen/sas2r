@@ -237,6 +237,7 @@ review_bundle_mismatches <- function(state, attempt, assessment, round) {
     # restored from a checkpoint, unlike the append-only evidence history.
     previous <- state$diagnostics$source_mismatch_review_unavailable[[cid]]
     if (identical(previous$attempt_id, attempt$attempt_id) && identical(previous$context_key, key)) next
+    started <- proc.time()[["elapsed"]]
     review <- if (!is.null(skip_reason)) {
       list(verdict = "review_unavailable", reason = skip_reason)
     } else tryCatch(review_program_revision(rev, context = list(
@@ -248,7 +249,9 @@ review_bundle_mismatches <- function(state, attempt, assessment, round) {
       usage = state$usage_budget, paths = state$paths, history = history,
       round = round, attempt_id = attempt$attempt_id), error = function(e) {
         if (critical_translation_error(e)) stop(e)
+        # Thrown errors have no agent result with measured failure time.
         list(verdict = "review_unavailable", failure_class = failure_class(e),
+          failure_seconds = proc.time()[["elapsed"]] - started,
           reason = redact_secrets(llm_audit_redactor(state$reviewer_llm)(conditionMessage(e))))
       })
     if (identical(review$verdict, "review_unavailable")) {

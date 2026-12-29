@@ -1368,26 +1368,18 @@ test_that("request policy requires an absolute HTTP timeout scope", {
 })
 
 test_that("request policy requires a finite positive timeout", {
-  expect_error(
-    new_llm(
-      identity, provider = "mock",
-      request_policy = list(
-        timeout_scope = "http_attempt_absolute", timeout_seconds = NULL,
-        transport_max_tries = 1L
-      )
-    ),
-    class = "sas2r_llm_error"
-  )
-  expect_error(
-    new_llm(
-      identity, provider = "mock",
-      request_policy = list(
-        timeout_scope = "http_attempt_absolute", timeout_seconds = Inf,
-        transport_max_tries = 1L
-      )
-    ),
-    class = "sas2r_llm_error"
-  )
+  for (timeout in list(NULL, Inf, NA_real_)) {
+    expect_error(
+      new_llm(
+        identity, provider = "mock",
+        request_policy = list(
+          timeout_scope = "http_attempt_absolute", timeout_seconds = timeout,
+          transport_max_tries = 1L
+        )
+      ),
+      class = "sas2r_llm_error"
+    )
+  }
 })
 
 test_that("request policy requires positive whole transport retries", {

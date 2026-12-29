@@ -646,6 +646,20 @@ test_that("the request keeps room for code and names every section it cut", {
   expect_lte(nchar(result$request$messages[[2L]]$content), PACKAGE_BUG_CONTEXT_LIMIT + 80L)
 })
 
+test_that("the code reserve survives facts just below and above the request limit", {
+  limit <- 3200L
+  state <- list(selected_revisions = list(writer = list(r_code = strrep("x <- 1\n", 600L))))
+  packet <- function(n) package_bug_request_context(state, list(note = strrep("f", n)),
+    list(), "writer", limit = limit)
+  below <- packet(limit - 100L)
+  above <- packet(limit + 1L)
+  expect_identical(below$truncated_sections, c("facts", "code"))
+  expect_identical(below, above)
+  expect_match(below$text, "x <- 1", fixed = TRUE)
+  expect_true(startsWith(below$text, "Facts:"))
+  expect_lte(nchar(below$text), limit + 80L)
+})
+
 test_that("triage facts are held to a closed format and withheld when they leave it", {
   sentinel <- "CELL_SENTINEL|/PRIVATE_PATH|3653"
   state <- triage_scenario(triage_sas, triage_r, data.frame(id = 1:3, value = c(11, 12, 99)),

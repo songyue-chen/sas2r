@@ -15,6 +15,7 @@
 - Agents receive referenced compiled formats and macro call excerpts.
   The R options `sas2r.guidance_body_limit` and `sas2r.guidance_packet_limit`
   control the size of dependency excerpts and the full guidance packet.
+  Small packets keep context identifiers and fact descriptions intact.
   Agents are asked to finish with a single JSON object. Prompt and helper
   reference changes may require regeneration of saved translations.
 

@@ -252,6 +252,27 @@ test_that("one prolonged transport outage stops the remaining mismatch requests"
   expect_true(failed$p02$skipped)
 })
 
+test_that("a prolonged thrown timeout also stops further mismatch reviews", {
+  state <- mismatch_workflow(2L)
+  attempt <- run_bundle_attempt(state, sequence = 1L)
+  assessment <- assess_final_outputs(state$output_contracts, attempt, state$graph,
+    state$histories, state$comparison_rules)
+  elapsed <- 0
+  review <- review_bundle_mismatches
+  environment(review) <- list2env(list(
+    proc.time = function() c(elapsed = elapsed),
+    review_program_revision = function(...) {
+      elapsed <<- elapsed + 900
+      review_timeout()
+    }
+  ), parent = environment(review))
+  result <- review(state, attempt, assessment, 0L)
+  failed <- result$diagnostics$source_mismatch_review_unavailable
+  expect_identical(failed$p01$reason, "Timeout reading /api/review")
+  expect_true(failed$p02$skipped)
+  expect_identical(elapsed, 900)
+})
+
 test_that("inconclusive model answers do not trigger a provider outage", {
   state <- mismatch_workflow(3L)
   state$reviewer_llm <- recording_reviewer(function(req)

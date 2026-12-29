@@ -165,8 +165,9 @@ package_bug_request_context <- function(state, facts, helper_contracts, ids,
   sizes <- overhead + vapply(programs, function(x) sum(nchar(x)), numeric(1))
   cut <- character()
   text <- paste0("Facts:\n", jsonlite::toJSON(facts, auto_unbox = TRUE, null = "null"))
-  reserve <- min(PACKAGE_BUG_CODE_RESERVE, sum(sizes), limit)
-  if (nchar(text) <= limit) reserve <- min(reserve, limit - nchar(text))
+  # Keep a stable share for code even when facts alone nearly fill the request.
+  # A small custom limit must still leave at least half the room for facts.
+  reserve <- min(PACKAGE_BUG_CODE_RESERVE, sum(sizes), floor(limit / 2))
   if (nchar(text) > limit - reserve) {
     text <- substr(text, 1L, limit - reserve)
     cut <- c(cut, "facts")

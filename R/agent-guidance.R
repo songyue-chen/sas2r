@@ -207,9 +207,10 @@ build_agent_guidance <- function(project, component_id, contract = NULL,
   intro <- paste(text, collapse = "\n")
   intro_limit <- max(0L, packet_limit - 200L)
   if (nchar(intro) > intro_limit) {
-    notice <- "\n[Source context truncated; omitted facts remain unknown. Use paged code retrieval.]"
-    text <- substr(paste0(substr(intro, 1L, max(0L, intro_limit - nchar(notice))), notice), 1L, intro_limit)
-    facts <- Filter(function(f) grepl(f$id, text, fixed = TRUE), facts)
+    notice <- "[Source context truncated; omitted facts remain unknown. Use paged code retrieval.]"
+    keep <- cumsum(nchar(text) + 1) <= intro_limit - nchar(notice)
+    keep[1L] <- TRUE  # Highest priority if the packet only fits the identity.
+    text <- c(text[keep], notice)
   }
   # Reserve all labels before allocating body text, including labels for
   # dependencies whose bodies no longer fit. They still need explicit status.
@@ -227,8 +228,6 @@ build_agent_guidance <- function(project, component_id, contract = NULL,
   label_budget <- max(0L, packet_limit - nchar(paste(text, collapse = "\n")) - 150L)
   included <- deps[cumsum(nchar(headers) + 80L) <= label_budget]
   headers <- headers[included]
-  visible_symbols <- vapply(bodies[included], `[[`, "", "symbol")
-  facts <- Filter(function(f) f$kind != "dependency_body" || f$subject %in% visible_symbols, facts)
   remaining <- max(0L, label_budget - sum(nchar(headers)) - 80L * length(included))
   # The existing closure signatures remain available in ordinary role context.
   for (cid in included) {
@@ -256,9 +255,13 @@ build_agent_guidance <- function(project, component_id, contract = NULL,
   }
   if (length(deps) > length(included)) text <- c(text, "Additional dependencies omitted by packet limit; no behavior is implied.")
   identity <- migration_hash(list(scope, allocation_policy = "paired-v1", selected = included))
+  # Tiny packets may not fit even the identity or an omission notice. Keep
+  # whole entries and expose only the facts the reviewer can actually cite.
+  text <- text[cumsum(nchar(text) + 1) <= packet_limit + 1]
   text <- sub(scope, identity, text, fixed = TRUE)
+  facts <- Filter(function(f) any(startsWith(text, f$id)), facts)
   facts <- lapply(facts, function(f) { f$scope <- identity; f })
-  list(text = substr(paste(text, collapse = "\n"), 1L, packet_limit), facts = facts, identity = identity,
+  list(text = paste(text, collapse = "\n"), facts = facts, identity = identity,
     selected_dependencies = included, allocation_policy = "paired-v1")
 }
 
