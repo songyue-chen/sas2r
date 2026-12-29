@@ -119,9 +119,7 @@ normalize_migration_state <- function(
   if (is.null(state) || inherits(state, "sas2r_project") || is.character(state)) {
     p <- if (inherits(state, "sas2r_project")) state else if (is.character(state)) sas_project(state) else project
     if (is.null(p) && !is.null(project)) p <- project
-    if (is.null(p)) {
-      cli::cli_abort("Missing project to initialize migration state", class = "sas2r_invalid_argument")
-    }
+    abort_if(is.null(p), "Missing project to initialize migration state", "sas2r_invalid_argument")
     od <- out_dir %||% tempfile(pattern = "sas2r_out_")
     return(new_migration_state(
       project = p,
@@ -200,10 +198,8 @@ initialize_program_component <- function(state, component_id) {
     state$events <- c(state$events, gen_ev)
     signal_immediate_coordinator_event("program_generated", component_id, rev_id)
 
-    # The revision fell back to the deterministic baseline because the agent
-    # was unreachable; record it so the run cannot read as purely deterministic.
-    if (!is.null(rev$agent_status) && !is.na(rev$agent_status) &&
-        !identical(rev$agent_status, "ok")) {
+    # Preserve the initial fallback even if a later repair replaces it.
+    if (identical(revision_origin(rev), "rule_based_model_unavailable")) {
       if (is.null(state$diagnostics)) state$diagnostics <- list()
       state$diagnostics$agent_degraded[[component_id]] <- rev$agent_status
       signal_immediate_coordinator_event(
@@ -211,19 +207,7 @@ initialize_program_component <- function(state, component_id) {
       )
     }
 
-    raw_b <- rev$contract$binding %||% rev$binding
-    b <- if (!is.null(raw_b) && (inherits(raw_b, "sas2r_component_binding") || !is.null(raw_b$binding_hash))) {
-      raw_b
-    } else {
-      new_component_binding(
-        source_hash = if (!is.null(raw_b$source_hash) && nzchar(raw_b$source_hash)) raw_b$source_hash else migration_hash(rev$contract$sas_text %||% ""),
-        r_hash = if (!is.null(raw_b$r_hash) && nzchar(raw_b$r_hash)) raw_b$r_hash else migration_hash(rev$r_code %||% ""),
-        helper_hash = if (!is.null(raw_b$helper_hash) && nzchar(raw_b$helper_hash)) raw_b$helper_hash else migration_hash(""),
-        prompt_skill_hash = if (!is.null(raw_b$prompt_skill_hash) && nzchar(raw_b$prompt_skill_hash)) raw_b$prompt_skill_hash else migration_hash("translator"),
-        dependency_closure_hash = if (!is.null(raw_b$dependency_closure_hash) && nzchar(raw_b$dependency_closure_hash)) raw_b$dependency_closure_hash else migration_hash("closure")
-      )
-    }
-    state$histories[[component_id]] <- new_component_evidence_history(component_id, binding = b)
+    state$histories[[component_id]] <- new_component_evidence_history(component_id, binding = revision_binding(rev))
   } else {
     rev_id <- rev$revision_id %||% "r1"
     gen_ev <- paste0("generated:", rev_id)
@@ -232,23 +216,29 @@ initialize_program_component <- function(state, component_id) {
       signal_immediate_coordinator_event("program_generated", component_id, rev_id)
     }
     if (is.null(state$histories[[component_id]])) {
-      raw_b <- rev$contract$binding %||% rev$binding
-      b <- if (!is.null(raw_b) && (inherits(raw_b, "sas2r_component_binding") || !is.null(raw_b$binding_hash))) {
-        raw_b
-      } else {
-        new_component_binding(
-          source_hash = if (!is.null(raw_b$source_hash) && nzchar(raw_b$source_hash)) raw_b$source_hash else migration_hash(rev$contract$sas_text %||% ""),
-          r_hash = if (!is.null(raw_b$r_hash) && nzchar(raw_b$r_hash)) raw_b$r_hash else migration_hash(rev$r_code %||% ""),
-          helper_hash = if (!is.null(raw_b$helper_hash) && nzchar(raw_b$helper_hash)) raw_b$helper_hash else migration_hash(""),
-          prompt_skill_hash = if (!is.null(raw_b$prompt_skill_hash) && nzchar(raw_b$prompt_skill_hash)) raw_b$prompt_skill_hash else migration_hash("translator"),
-          dependency_closure_hash = if (!is.null(raw_b$dependency_closure_hash) && nzchar(raw_b$dependency_closure_hash)) raw_b$dependency_closure_hash else migration_hash("closure")
-        )
-      }
-      state$histories[[component_id]] <- new_component_evidence_history(component_id, binding = b)
+      state$histories[[component_id]] <- new_component_evidence_history(component_id, binding = revision_binding(rev))
     }
   }
 
   state
+}
+
+# The binding a revision's evidence is held to: its own, or one made from
+# whatever hashes it carries when it has none that can be used as it stands.
+revision_binding <- function(rev) {
+  own <- rev$contract$binding %||% rev$binding
+  if (inherits(own, "sas2r_component_binding") || !is.null(own$binding_hash)) return(own)
+  kept <- function(field, otherwise) {
+    value <- own[[field]]
+    if (!is.null(value) && nzchar(value)) value else migration_hash(otherwise)
+  }
+  new_component_binding(
+    source_hash = kept("source_hash", rev$contract$sas_text %||% ""),
+    r_hash = kept("r_hash", rev$r_code %||% ""),
+    helper_hash = kept("helper_hash", ""),
+    prompt_skill_hash = kept("prompt_skill_hash", "translator"),
+    dependency_closure_hash = kept("dependency_closure_hash", "closure")
+  )
 }
 
 process_program_component <- function(
@@ -258,12 +248,9 @@ process_program_component <- function(
   max_program_repair_rounds = 1L,
   initial_review = NULL
 ) {
-  if (!is.list(state)) {
-    cli::cli_abort("{.arg state} must be a migration state list", class = "sas2r_invalid_argument")
-  }
-  if (!is.character(component_id) || length(component_id) != 1L || !nzchar(component_id)) {
-    cli::cli_abort("{.arg component_id} must be a non-empty string", class = "sas2r_invalid_argument")
-  }
+  abort_if(!is.list(state), "{.arg state} must be a migration state list", "sas2r_invalid_argument")
+  abort_if(!is.character(component_id) || length(component_id) != 1L || !nzchar(component_id),
+    "{.arg component_id} must be a non-empty string", "sas2r_invalid_argument")
 
   tryCatch({
   state$component_stage[[component_id]] <- "processing"
@@ -359,9 +346,9 @@ process_program_component <- function(
     fixed_rev <- tryCatch(
       fix_program_revision(
         revision = rev,
-        review = if (has_review_issue) review else NULL,
-        smoke = if (has_smoke_failure) smoke_res else NULL,
-        checks = if (!isTRUE(checks$pass)) checks else NULL,
+        review = if (has_review_issue) review,
+        smoke = if (has_smoke_failure) smoke_res,
+        checks = if (!isTRUE(checks$pass)) checks,
         mode = "program",
         llm = state$fixer_llm,
         usage = state$usage_budget,
@@ -585,7 +572,7 @@ build_bundle_repair_packet <- function(
 
   # 2. Failed target checks and diffs
   failed_targets <- list()
-  if (!is.null(assessment$targets) && length(assessment$targets) > 0L) {
+  if (length(assessment$targets) > 0L) {
     for (t_key in names(assessment$targets)) {
       t <- assessment$targets[[t_key]]
       if (!isTRUE(t$passed)) {
@@ -622,14 +609,14 @@ build_bundle_repair_packet <- function(
     }
     implicated_cids <- c(implicated_cids, lin)
   }
-  implicated_cids <- unique(implicated_cids[!is.na(implicated_cids) & nzchar(implicated_cids)])
+  implicated_cids <- unique(nonempty(implicated_cids))
 
   # 4. Primary implicated component
   primary_cid <- NULL
   if (attributable_execution_failure && !is.null(stopping_cid) && nzchar(stopping_cid) && stopping_cid %in% names(state$selected_revisions)) {
     primary_cid <- stopping_cid
   } else if (length(implicated_cids) > 0L) {
-    sched <- state$schedule %||% (if (!is.null(state$graph)) stable_dependency_schedule(state$graph) else NULL)
+    sched <- state$schedule %||% (if (!is.null(state$graph)) stable_dependency_schedule(state$graph))
     sched_order <- if (!is.null(sched) && nrow(sched) > 0L) sched$component_id else names(state$selected_revisions)
     ordered <- intersect(sched_order, implicated_cids)
     primary_cid <- if (length(ordered) > 0L) ordered[1L] else implicated_cids[1L]
@@ -647,7 +634,7 @@ build_bundle_repair_packet <- function(
     attempt$attempt_id,
     vapply(failed_targets, function(t) paste0("target:", t$target_key), character(1))
   ))
-  evidence_ids <- evidence_ids[!is.na(evidence_ids) & nzchar(evidence_ids)]
+  evidence_ids <- nonempty(evidence_ids)
 
   list(
     primary_component_id = primary_cid,
@@ -703,25 +690,13 @@ run_bundle_pipeline <- function(
   for (cid in names(state$selected_revisions)) {
     if (is.null(state$histories[[cid]])) {
       c_rev <- state$selected_revisions[[cid]]
-      raw_b <- c_rev$contract$binding %||% c_rev$binding
-      b <- if (!is.null(raw_b) && (inherits(raw_b, "sas2r_component_binding") || !is.null(raw_b$binding_hash))) {
-        raw_b
-      } else {
-        new_component_binding(
-          source_hash = if (!is.null(raw_b$source_hash) && nzchar(raw_b$source_hash)) raw_b$source_hash else migration_hash(c_rev$contract$sas_text %||% ""),
-          r_hash = if (!is.null(raw_b$r_hash) && nzchar(raw_b$r_hash)) raw_b$r_hash else migration_hash(c_rev$r_code %||% ""),
-          helper_hash = if (!is.null(raw_b$helper_hash) && nzchar(raw_b$helper_hash)) raw_b$helper_hash else migration_hash(""),
-          prompt_skill_hash = if (!is.null(raw_b$prompt_skill_hash) && nzchar(raw_b$prompt_skill_hash)) raw_b$prompt_skill_hash else migration_hash("translator"),
-          dependency_closure_hash = if (!is.null(raw_b$dependency_closure_hash) && nzchar(raw_b$dependency_closure_hash)) raw_b$dependency_closure_hash else migration_hash("closure")
-        )
-      }
-      state$histories[[cid]] <- new_component_evidence_history(cid, binding = b)
+      state$histories[[cid]] <- new_component_evidence_history(cid, binding = revision_binding(c_rev))
     }
   }
 
-  component_limit <- bundle_repair_limit(max_bundle_repairs_per_component,
+  component_limit <- count_limit(max_bundle_repairs_per_component,
     "max_bundle_repairs_per_component")
-  explicit_limit <- bundle_repair_limit(max_bundle_repair_rounds,
+  explicit_limit <- count_limit(max_bundle_repair_rounds,
     "max_bundle_repair_rounds", allow_null = TRUE)
   total_limit <- explicit_limit %||% (as.double(component_limit) * length(state$selected_revisions))
   repair_counts <- state$diagnostics$bundle_repair$repair_counts %||% list()
@@ -735,6 +710,7 @@ run_bundle_pipeline <- function(
   selected_assessment <- NULL
   selected_revisions <- NULL
   selected_histories <- NULL
+  selected_unavailable <- NULL
   selected_runtime <- NULL
   latest_assessment <- NULL
   latest_attempt <- NULL
@@ -762,11 +738,11 @@ run_bundle_pipeline <- function(
         state = state,
         timeout = state$config$migration$bundle_timeout %||% 120,
         sequence = attempt_seq,
-        parent_attempt_id = if (!is.null(latest_attempt)) latest_attempt$attempt_id else NULL
+        parent_attempt_id = if (!is.null(latest_attempt)) latest_attempt$attempt_id
       )
     } else {
       att <- init_attempt(state$paths, kind = "bundle", sequence = attempt_seq)
-      b_dir <- snapshot_selected_bundle(state, att)
+      snapshot_selected_bundle(state, att)
       complete_attempt(
         att,
         passed = FALSE,
@@ -811,6 +787,7 @@ run_bundle_pipeline <- function(
     if (!is.null(assessment$evidence_histories)) {
       state$histories <- assessment$evidence_histories
     }
+    state$diagnostics$source_mismatch_review_unavailable <- NULL
     if (isTRUE(execute) && round < total_limit && !is.null(state$fixer_llm)) {
       previous_histories <- state$histories
       state <- review_bundle_mismatches(state, attempt_rec, assessment, round)
@@ -849,6 +826,7 @@ run_bundle_pipeline <- function(
       selected_assessment <- assessment
       selected_revisions <- state$selected_revisions
       selected_histories <- state$histories
+      selected_unavailable <- state$diagnostics$source_mismatch_review_unavailable
       selected_runtime <- state$runtime
       signal_bundle_event(
         "bundle_attempt_selected",
@@ -937,7 +915,10 @@ run_bundle_pipeline <- function(
         if (!length(queue) && length(diagnostic$non_translation_failures))
         paste(unique(unlist(diagnostic$non_translation_failures)), collapse = "; ") else
         if (!length(queue)) "no_causal_evidence" else
-        if (all(vapply(queue, function(x) isTRUE(x$source_review_only), logical(1)))) "no_source_grounded_repair" else
+        if (all(vapply(queue, function(x) isTRUE(x$source_review_only), logical(1)))) {
+          if (all(names(queue) %in% names(state$diagnostics$source_mismatch_review_unavailable)))
+            "source_mismatch_review_unavailable" else "no_source_grounded_repair"
+        } else
         if (length(deferred)) unname(deferred[[1L]]) else "bundle_component_repair_limits_reached"
       break
     }
@@ -1016,12 +997,20 @@ run_bundle_pipeline <- function(
     stop_reason %||% latest_diagnosis %||% "Bundle outputs or execution did not satisfy gate requirements"
   }
 
+  if (!is.null(selected_attempt)) state$diagnostics$source_mismatch_review_unavailable <- selected_unavailable
+  unavailable <- state$diagnostics$source_mismatch_review_unavailable
+  if (length(unavailable)) {
+    status_reason <- if (identical(status_reason, "source_mismatch_review_unavailable"))
+      paste0(status_reason, " (", paste(names(unavailable), collapse = ", "), ")") else
+      paste(c(status_reason, mismatch_review_note(unavailable)), collapse = "; ")
+  }
   final_assessment <- selected_assessment %||% latest_assessment
   if (identical(final_status, "needs_review")) {
     required <- Filter(function(target) isTRUE(target$required %||% TRUE), final_assessment$targets)
     unknown <- final_assessment$lineage_evidence$unknown_output_targets
     manual <- names(Filter(function(target) identical(target$status, "unassessed_file"), required))
     review_notes <- c(
+      untracked_input_note(final_assessment$execution$untracked_inputs, state$paths$root),
       if (length(final_assessment$startup_findings)) paste0("startup_libraries_require_review: ",
         paste(final_assessment$startup_findings, collapse = "; ")),
       if (!length(required)) paste0("no_required_outputs: No required output was assessed. ",

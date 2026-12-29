@@ -19,7 +19,7 @@ component_read_context <- function(graph, component_id) {
     known <- identical(read$resolution[[1L]], "resolved") && !is.na(writer)
     list(dataset = read$detail, source_file = read$source_file, line = read$line,
       writer_status = if (known) "selected_by_source_order" else "unknown",
-      writer = if (known) writer else NULL,
+      writer = if (known) writer,
       possible_preceding_programs = character())
   })
   list(reads = facts, possible = possible)
@@ -65,8 +65,7 @@ source_comparison_context <- function(project, component_id) {
     for (part in pieces) {
       replace <- tolower(part) %in% names(operators)
       part[replace] <- unlist(operators[tolower(part[replace])], use.names = FALSE)
-      tryCatch(expand_comparison_chains(part, function() { found <<- TRUE }),
-        error = function(e) NULL)
+      or_null(expand_comparison_chains(part, function() { found <<- TRUE }))
     }
     found
   }, logical(1))

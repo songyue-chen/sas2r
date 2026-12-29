@@ -36,3 +36,36 @@ path_is_absolute_or_escaping <- function(path) {
   !length(components) || any(!nzchar(components)) ||
     any(components %in% c(".", ".."))
 }
+
+count_limit <- function(value, name, allow_null = FALSE) {
+  if (is.null(value) && allow_null) return(NULL)
+  abort_if(!is.numeric(value) || length(value) != 1L || is.na(value) ||
+      !is.finite(value) || value < 0 || value != floor(value) ||
+      value > .Machine$integer.max,
+    "{.arg {name}} must be a non-negative finite integer", "sas2r_invalid_argument")
+  as.integer(value)
+}
+
+# Stop with a classed error when `problem` is TRUE. The message is filled in
+# from the calling function, which is also the one the error names.
+abort_if <- function(problem, message, class, .envir = parent.frame()) {
+  if (problem) cli::cli_abort(message, class = class, call = .envir, .envir = .envir)
+}
+
+# The value of an expression, or NULL when it raises an error.
+or_null <- function(expr) tryCatch(expr, error = function(e) NULL)
+
+# The entries that are neither missing nor empty text.
+nonempty <- function(x) x[!is.na(x) & nzchar(x)]
+
+# A list in which every entry has a name.
+is_named_list <- function(x) {
+  is.list(x) && !is.null(names(x)) && all(nzchar(names(x)))
+}
+
+# A full path written with forward slashes, whether or not it is there.
+slash_path <- function(path) normalizePath(path, winslash = "/", mustWork = FALSE)
+
+utc_timestamp <- function(time = Sys.time()) {
+  strftime(time, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+}

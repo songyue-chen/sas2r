@@ -7,7 +7,6 @@
 #' @param mode Mode of repair: "program" (single component) or "bundle" (cross-component).
 #' @param llm Optional `sas2r_llm` instance.
 #' @param usage Optional usage budget.
-#' @param limits Optional limits list.
 #' @param paths Optional migration paths list.
 #' @param project Optional `sas2r_project` object.
 #' @param config Configuration list.
@@ -25,7 +24,6 @@ fix_program_revision <- function(
   mode = c("program", "bundle"),
   llm = NULL,
   usage = NULL,
-  limits = NULL,
   paths = NULL,
   project = NULL,
   config = list(),
@@ -58,21 +56,17 @@ fix_program_revision <- function(
   if (!is.null(extra_args$evidence_ids)) {
     evidence_ids <- c(evidence_ids, as.character(extra_args$evidence_ids))
   }
-  evidence_ids <- unique(evidence_ids[!is.na(evidence_ids) & nzchar(evidence_ids)])
+  evidence_ids <- unique(nonempty(evidence_ids))
 
-  if (length(evidence_ids) == 0L) {
-    cli::cli_abort(
-      "fix_program_revision requires at least one material evidence ID",
-      class = "sas2r_fixer_missing_evidence"
-    )
-  }
+  abort_if(length(evidence_ids) == 0L,
+    "fix_program_revision requires at least one material evidence ID", "sas2r_fixer_missing_evidence")
 
   # 2. Extract component details and prior revision
   component_id <- revision$component_id %||% "unknown"
   prior_revision_id <- revision$revision_id %||% "r1"
-  contract <- revision$contract %||% NULL
+  contract <- revision$contract
 
-  r_code <- revision$r_code %||% NULL
+  r_code <- revision$r_code
   if (is.null(r_code) && !is.null(revision$r_path) && file.exists(revision$r_path)) {
     r_code <- paste(readLines(revision$r_path, warn = FALSE), collapse = "\n")
   }
@@ -219,12 +213,8 @@ fix_program_revision <- function(
     usage_budget = usage_budget
   )
 
-  if (!identical(agent_res$status, "ok") || is.null(agent_res$data)) {
-    cli::cli_abort(
-      paste0("Fixer agent failed: ", agent_res$status %||% "unknown"),
-      class = "sas2r_fixer_agent_error"
-    )
-  }
+  abort_if(!identical(agent_res$status, "ok") || is.null(agent_res$data),
+    paste0("Fixer agent failed: ", agent_res$status %||% "unknown"), "sas2r_fixer_agent_error")
 
   fix_data <- agent_res$data
   spend_usd <- agent_res$spend_usd %||% 0
@@ -275,12 +265,8 @@ fix_program_revision <- function(
     is_absolute <- grepl("^(/|\\\\|[A-Za-z]:)", patch_path)
     is_data <- grepl("(\\.rds|\\.csv|\\.parquet|\\.sas7bdat)$", patch_path, ignore.case = TRUE)
     is_library <- grepl("^(input|data|lib|packages)/", patch_path, ignore.case = TRUE)
-    if (is_sas || is_absolute || is_data || is_library) {
-      cli::cli_abort(
-        "Fixer attempted forbidden mutation on {.path {patch_path}}",
-        class = "sas2r_fixer_forbidden_mutation"
-      )
-    }
+    abort_if(is_sas || is_absolute || is_data || is_library,
+      "Fixer attempted forbidden mutation on {.path {patch_path}}", "sas2r_fixer_forbidden_mutation")
   }
 
   # 6. Create new revision leaving prior revision immutable
@@ -302,7 +288,7 @@ fix_program_revision <- function(
     binding = new_binding
   )
   new_contract$helper_use <- reconcile_helper_use(fix_data$r_code,
-    new_contract$helper_use, new_contract$dependency_functions, refresh = TRUE,
+    new_contract$helper_use, new_contract$dependency_functions,
     allowlist = config$allowlist)
   new_contract$binding <- new_binding
   new_contract$diagnosis <- fix_data$diagnosis

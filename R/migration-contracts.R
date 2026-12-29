@@ -33,7 +33,7 @@ canonicalize_migration_value <- function(x) {
   }
   if (is.data.frame(x)) {
     col_names <- names(x)
-    if (!is.null(col_names) && length(col_names) > 0) {
+    if (length(col_names) > 0) {
       x <- x[, order(col_names), drop = FALSE]
     }
     for (nm in names(x)) {
@@ -80,9 +80,8 @@ migration_hash <- function(x) {
 #' @return Named list of canonical paths.
 #' @noRd
 migration_paths <- function(out_dir, run_id = NULL) {
-  if (!is_scalar_character(out_dir)) {
-    cli::cli_abort("out_dir must be one nonempty path", class = "sas2r_invalid_argument")
-  }
+  abort_if(!is_scalar_character(out_dir),
+    "out_dir must be one nonempty path", "sas2r_invalid_argument")
   root <- sub("(?<!^)/+$", "", out_dir, perl = TRUE)
   state <- file.path(root, ".sas2r")
   run_root <- file.path(root, run_id %||% "runs")
@@ -188,9 +187,8 @@ new_behavioral_contract <- function(
   created_at = NULL,
   ...
 ) {
-  if (!is.character(component_id) || length(component_id) != 1L || !nzchar(component_id)) {
-    cli::cli_abort("component_id must be a non-empty string", class = "sas2r_invalid_argument")
-  }
+  abort_if(!is.character(component_id) || length(component_id) != 1L || !nzchar(component_id),
+    "component_id must be a non-empty string", "sas2r_invalid_argument")
   if (is.null(created_at)) {
     created_at <- strftime(as.POSIXlt(Sys.time(), tz = "UTC"), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
   }

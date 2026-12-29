@@ -655,74 +655,49 @@ bound_comparison_report <- function(report, limits = output_report_limits()) {
 #' @noRd
 validate_comparison_report <- function(report, limits = output_evidence_limits(),
                                        content_limits = output_report_limits()) {
-  if (!is.list(report)) {
-    cli::cli_abort("Comparison report must be a list.",
-                   class = "sas2r_invalid_report_error")
-  }
+  abort_if(!is.list(report), "Comparison report must be a list.", "sas2r_invalid_report_error")
 
   missing_fields <- setdiff(OUTPUT_REPORT_FIELDS, names(report))
-  if (length(missing_fields) > 0L) {
-    cli::cli_abort("Comparison report missing required fields: {.val {missing_fields}}.",
-                   class = "sas2r_invalid_report_error")
-  }
+  abort_if(length(missing_fields) > 0L,
+    "Comparison report missing required fields: {.val {missing_fields}}.", "sas2r_invalid_report_error")
 
-  if (!identical(as.integer(report$schema_version), OUTPUT_REPORT_SCHEMA_VERSION)) {
-    cli::cli_abort("Unsupported schema version {.val {report$schema_version}}.",
-                   class = "sas2r_invalid_report_error")
-  }
+  abort_if(!identical(as.integer(report$schema_version), OUTPUT_REPORT_SCHEMA_VERSION),
+    "Unsupported schema version {.val {report$schema_version}}.", "sas2r_invalid_report_error")
 
-  if (!is_scalar_character(report$report_id) || !nzchar(report$report_id) ||
-      grepl("[/\\\\]|\\.\\.", report$report_id)) {
-    cli::cli_abort("Invalid report ID {.val {report$report_id}}.",
-                   class = "sas2r_invalid_report_error")
-  }
+  abort_if(!is_scalar_character(report$report_id) || !nzchar(report$report_id) ||
+      grepl("[/\\\\]|\\.\\.", report$report_id),
+    "Invalid report ID {.val {report$report_id}}.", "sas2r_invalid_report_error")
 
-  if (!is_scalar_character(report$target_id) || !nzchar(report$target_id)) {
-    cli::cli_abort("Invalid target ID in comparison report.",
-                   class = "sas2r_invalid_report_error")
-  }
+  abort_if(!is_scalar_character(report$target_id) || !nzchar(report$target_id),
+    "Invalid target ID in comparison report.", "sas2r_invalid_report_error")
 
-  if (!is.data.frame(report$examples)) {
-    cli::cli_abort("Report examples must be a data frame.",
-                   class = "sas2r_invalid_report_error")
-  }
+  abort_if(!is.data.frame(report$examples),
+    "Report examples must be a data frame.", "sas2r_invalid_report_error")
 
   # The pair is one statement in two parts. A report claiming truncation while
   # naming no field, or naming fields while claiming none, tells the reader
   # nothing they can rely on.
-  if (!is.character(report$truncated_fields) || anyNA(report$truncated_fields)) {
-    cli::cli_abort("Report {.field truncated_fields} must be a character vector.",
-                   class = "sas2r_invalid_report_error")
-  }
-  if (!isTRUE(report$truncated) && !isFALSE(report$truncated)) {
-    cli::cli_abort("Report {.field truncated} must be TRUE or FALSE.",
-                   class = "sas2r_invalid_report_error")
-  }
-  if (!identical(isTRUE(report$truncated), length(report$truncated_fields) > 0L)) {
-    cli::cli_abort(
-      c("Report {.field truncated} disagrees with {.field truncated_fields}.",
+  abort_if(!is.character(report$truncated_fields) || anyNA(report$truncated_fields),
+    "Report {.field truncated_fields} must be a character vector.", "sas2r_invalid_report_error")
+  abort_if(!isTRUE(report$truncated) && !isFALSE(report$truncated),
+    "Report {.field truncated} must be TRUE or FALSE.", "sas2r_invalid_report_error")
+  abort_if(!identical(isTRUE(report$truncated), length(report$truncated_fields) > 0L),
+    c("Report {.field truncated} disagrees with {.field truncated_fields}.",
         "x" = "truncated = {report$truncated} with {length(report$truncated_fields)} field{?s} named."),
-      class = "sas2r_invalid_report_error"
-    )
-  }
+    "sas2r_invalid_report_error")
   unknown_trunc <- setdiff(report$truncated_fields, COMPARISON_REPORT_TRUNCATION_FIELDS)
-  if (length(unknown_trunc) > 0L) {
-    cli::cli_abort("Unknown truncated field{?s}: {.val {unknown_trunc}}.",
-                   class = "sas2r_invalid_report_error")
-  }
+  abort_if(length(unknown_trunc) > 0L,
+    "Unknown truncated field{?s}: {.val {unknown_trunc}}.", "sas2r_invalid_report_error")
 
   required_example_cols <- c("reference_row", "candidate_row", "key_values",
                              "variable", "reference_value", "candidate_value")
   missing_ex_cols <- setdiff(required_example_cols, names(report$examples))
-  if (length(missing_ex_cols) > 0L) {
-    cli::cli_abort("Report examples missing columns: {.val {missing_ex_cols}}.",
-                   class = "sas2r_invalid_report_error")
-  }
+  abort_if(length(missing_ex_cols) > 0L,
+    "Report examples missing columns: {.val {missing_ex_cols}}.", "sas2r_invalid_report_error")
 
-  if (nrow(report$examples) > limits$max_examples) {
-    cli::cli_abort("Report examples exceed cap ({nrow(report$examples)} > {limits$max_examples}).",
-                   class = "sas2r_invalid_report_error")
-  }
+  abort_if(nrow(report$examples) > limits$max_examples,
+    "Report examples exceed cap ({nrow(report$examples)} > {limits$max_examples}).",
+    "sas2r_invalid_report_error")
 
   # The example-row cap alone never bounded the object the model is handed.
   # Each remaining model-visible collection answers to its own cap here, so a
@@ -738,20 +713,15 @@ validate_comparison_report <- function(report, limits = output_evidence_limits()
   )
   for (slot in names(slot_caps)) {
     size <- comparison_report_slot_size(report, slot)
-    if (size > slot_caps[[slot]]) {
-      cli::cli_abort(
-        "Report field {.field {slot}} exceeds cap ({size} > {slot_caps[[slot]]}).",
-        class = "sas2r_invalid_report_error"
-      )
-    }
+    abort_if(size > slot_caps[[slot]],
+      "Report field {.field {slot}} exceeds cap ({size} > {slot_caps[[slot]]}).",
+      "sas2r_invalid_report_error")
   }
 
   # Privacy and containment check: no full dataset attached
   for (nm in names(report)) {
-    if (nm %in% c("reference", "candidate") && inherits(report[[nm]], "data.frame")) {
-      cli::cli_abort("Comparison report must never attach full dataset frames.",
-                     class = "sas2r_invalid_report_error")
-    }
+    abort_if(nm %in% c("reference", "candidate") && inherits(report[[nm]], "data.frame"),
+      "Comparison report must never attach full dataset frames.", "sas2r_invalid_report_error")
   }
 
   invisible(report)
@@ -934,9 +904,6 @@ compare_aligned_outputs <- function(reference, candidate, target,
   )
 }
 
-#' @noRd
-build_output_comparison_report <- compare_aligned_outputs
-
 #' Read a bounded comparison report from the registry
 #'
 #' @param report_id Report identifier string.
@@ -956,31 +923,22 @@ build_output_comparison_report <- compare_aligned_outputs
 #' identical(back$report_id, report$report_id)
 #' @export
 read_comparison_report <- function(report_id, registry) {
-  if (!is_scalar_character(report_id) || !nzchar(report_id)) {
-    cli::cli_abort("Invalid report ID {.val {report_id}}.",
-                   class = "sas2r_report_not_registered")
-  }
+  abort_if(!is_scalar_character(report_id) || !nzchar(report_id),
+    "Invalid report ID {.val {report_id}}.", "sas2r_report_not_registered")
   # Path-shaped input is refused on its own terms, with its own condition
   # subclass, so the traversal guard stays distinguishable from an ordinary
   # unknown identifier. The subclass keeps the established parent class.
-  if (grepl("[/\\\\]|\\.\\.", report_id)) {
-    cli::cli_abort(
-      "Report {.val {report_id}} looks like a path; only registered report IDs are accepted.",
-      class = c("sas2r_report_path_rejected", "sas2r_report_not_registered")
-    )
-  }
+  abort_if(grepl("[/\\\\]|\\.\\.", report_id),
+    "Report {.val {report_id}} looks like a path; only registered report IDs are accepted.",
+    c("sas2r_report_path_rejected", "sas2r_report_not_registered"))
 
   report <- if (is.environment(registry)) {
-    if (!exists(report_id, envir = registry, inherits = FALSE)) {
-      cli::cli_abort("Report {.val {report_id}} not found in output review registry.",
-                     class = "sas2r_report_not_registered")
-    }
+    abort_if(!exists(report_id, envir = registry, inherits = FALSE),
+      "Report {.val {report_id}} not found in output review registry.", "sas2r_report_not_registered")
     get(report_id, envir = registry)
   } else if (is.list(registry)) {
-    if (!report_id %in% names(registry)) {
-      cli::cli_abort("Report {.val {report_id}} not found in output review registry.",
-                     class = "sas2r_report_not_registered")
-    }
+    abort_if(!report_id %in% names(registry),
+      "Report {.val {report_id}} not found in output review registry.", "sas2r_report_not_registered")
     registry[[report_id]]
   } else {
     cli::cli_abort("Invalid registry object.",
@@ -1072,7 +1030,7 @@ output_target_writer_units <- function(lineage, target_ds) {
   if (!is_scalar_character(target_ds) || is.na(target_ds) || !nzchar(target_ds)) {
     return(NULL)
   }
-  if (is.null(lineage) || !is.data.frame(lineage) || !nrow(lineage) ||
+  if (!is.data.frame(lineage) || !nrow(lineage) ||
       !all(c("unit_id", "dataset", "role") %in% names(lineage))) {
     return(NULL)
   }
@@ -1108,8 +1066,7 @@ output_target_writer_units <- function(lineage, target_ds) {
 #' @noRd
 build_output_alignment_context <- function(target_row, project) {
   empty <- empty_alignment_context()
-  if (is.null(project) || is.null(project$statements) ||
-      !is.data.frame(project$statements) || !nrow(project$statements)) {
+  if (is.null(project) || !is.data.frame(project$statements) || !nrow(project$statements)) {
     return(empty)
   }
 
@@ -1133,7 +1090,7 @@ build_output_alignment_context <- function(target_row, project) {
   lineage_vars <- character()
   contracts <- list()
 
-  unit_types <- if (!is.null(project$units) && is.data.frame(project$units) &&
+  unit_types <- if (is.data.frame(project$units) &&
                     all(c("unit_id", "unit_type") %in% names(project$units))) {
     stats::setNames(as.character(project$units$unit_type), as.character(project$units$unit_id))
   } else {

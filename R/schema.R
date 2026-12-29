@@ -21,7 +21,7 @@ infer_schemas <- function(project) {
   irs <- list()
   for (uid in units) {
     us <- st[st$unit_id == uid, ]
-    ir <- tryCatch(parse_data_step(us), error = function(e) NULL)
+    ir <- or_null(parse_data_step(us))
     if (is.null(ir) || !length(ir$inputs) || !length(ir$outputs)) next
     irs[[as.character(uid)]] <- ir
     src <- ir$inputs[1]
@@ -52,8 +52,7 @@ infer_schemas <- function(project) {
                           grepl(paste0("(\\|\\||%\\+%|\\b(substr|compress|trim|strip|lowcase|upcase|scan|put)\\s*\\()"),
                                 expr_lc, perl = TRUE)
         note(ir$outputs[1], s$var, if (is_char_assign) "character" else "numeric")
-        expr_ast <- tryCatch(parse(text = tidy_expr(translate_expr(s$expr)))[[1]],
-                             error = function(e) NULL)
+        expr_ast <- or_null(parse(text = tidy_expr(translate_expr(s$expr)))[[1]])
         if (!is.null(expr_ast)) {
           for (v in setdiff(all.vars(expr_ast), s$var)) {
             # if used in concatenation or string functions, note as character

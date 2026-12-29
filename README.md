@@ -9,7 +9,7 @@ The package **does not require SAS** to translate or run generated R. Comparing
 results with SAS requires matching reference outputs. AI review does not replace
 independent programming or your organization's statistical QC procedures.
 
-**This README describes sas2r 0.6.2.** `packageVersion("sas2r")` shows the
+**This README describes sas2r 0.6.6.** `packageVersion("sas2r")` shows the
 version you have installed, and the [change log](https://github.com/songyue-chen/sas2r/blob/main/NEWS.md) lists
 what each version added.
 

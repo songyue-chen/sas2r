@@ -1,7 +1,7 @@
 DETAILS_CAP <- 1000L
 
 format_cell_value <- function(x) {
-  if (is.null(x) || length(x) == 0L) return(character(0))
+  if (length(x) == 0L) return(character(0))
   if (inherits(x, "POSIXct")) {
     return(format(x, "%Y-%m-%d %H:%M:%S %Z", tz = "UTC"))
   }
@@ -98,12 +98,8 @@ compare_datasets_aligned <- function(base, comp, profile = compare_profile(),
   if (!is.null(keys)) {
     keys <- tolower(keys)
     missing_keys <- setdiff(keys, al$common)
-    if (length(missing_keys)) {
-      cli::cli_abort(
-        "Key column{?s} missing from the compared datasets: {.val {missing_keys}}.",
-        class = "sas2r_invalid_argument"
-      )
-    }
+    abort_if(length(missing_keys),
+      "Key column{?s} missing from the compared datasets: {.val {missing_keys}}.", "sas2r_invalid_argument")
   }
 
   ref_eng <- normalize_output_frame(al$base, profile = profile)
@@ -125,7 +121,7 @@ compare_datasets_aligned <- function(base, comp, profile = compare_profile(),
   # is kept beside them, so the two can be told apart when they differ.
   compare_datasets_impl(
     al = al, profile = profile,
-    keys = if (length(alignment$selected_keys)) alignment$selected_keys else NULL,
+    keys = if (length(alignment$selected_keys)) alignment$selected_keys,
     pairing = list(
       base_idx = as.integer(alignment$pairs$reference_row),
       comp_idx = as.integer(alignment$pairs$candidate_row),
@@ -309,5 +305,4 @@ print.sas2r_comparison <- function(x, ...) {
   }
   invisible(x)
 }
-
 

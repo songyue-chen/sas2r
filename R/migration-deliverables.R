@@ -94,7 +94,7 @@ bundle_instructions <- function(project, dir) {
   )
 }
 
-write_bundle_guide <- function(project, dir, inventory = list()) {
+write_bundle_guide <- function(project, dir) {
   writeLines(bundle_instructions(project, dir), file.path(dir, "README.md"))
   invisible(dir)
 }

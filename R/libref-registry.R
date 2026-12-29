@@ -398,7 +398,7 @@ libref_source_path_state <- function(path_expression, engine, project_root) {
   } else {
     file.path(project_root, path_expression)
   }
-  path <- normalizePath(raw, winslash = "/", mustWork = FALSE)
+  path <- slash_path(raw)
   # A non-local engine cannot supply a directory, but it did name something,
   # and dropping that text would make the downgrade look like it came from
   # nowhere. So the location is still recorded -- resolved as a path when a
@@ -744,10 +744,8 @@ libref_visible_event <- function(events, rows, key_prefix, line, startup_control
 #' @noRd
 libref_binding_at <- function(registry, libref, file, line,
                               root_program = NULL, occurrence_id = NULL) {
-  if (!inherits(registry, "sas2r_libref_registry")) {
-    cli::cli_abort("{.arg registry} must be a sas2r libref registry.",
-                   class = "sas2r_libref_registry_error")
-  }
+  abort_if(!inherits(registry, "sas2r_libref_registry"),
+    "{.arg registry} must be a sas2r libref registry.", "sas2r_libref_registry_error")
   libref <- tolower(as.character(libref)[1])
   line <- as.integer(line)[1]
   file <- as.character(file)[1]
@@ -755,14 +753,11 @@ libref_binding_at <- function(registry, libref, file, line,
   # there is no place to resolve at, and quietly picking the newest binding
   # anywhere would be exactly the global last-writer answer this registry
   # exists to avoid.
-  if (is.na(libref) || !nzchar(libref) || is.na(file) || !nzchar(file) ||
-      is.na(line)) {
-    cli::cli_abort(
-      c("A point of use needs a libref, a file, and a line.",
+  abort_if(is.na(libref) || !nzchar(libref) || is.na(file) || !nzchar(file) ||
+      is.na(line),
+    c("A point of use needs a libref, a file, and a line.",
         "x" = "Got libref {.val {libref}} in {.val {file}} at line {.val {line}}."),
-      class = "sas2r_libref_registry_error"
-    )
-  }
+    "sas2r_libref_registry_error")
   configured <- registry$libraries[[libref]]
   configured_path <- if (is.null(configured)) NA_character_ else configured$path
   named_root <- if (is.null(root_program)) NA_character_ else
@@ -917,51 +912,33 @@ libref_binding_in_frame <- function(registry, libref, line, rows, key_prefix,
   # the plan's fallback list already names unresolved macros. Nothing is
   # thrown away -- what the macro body said stays in `source_path_expression`
   # and `source_path` either way.
-  if (isTRUE(selected$conditional)) {
-    # An unusable path is reported under its own reason first. Conditionality
-    # and unusability are both true of such a statement, and the specific one
-    # is the more useful: "the directory it names is not there" tells a reader
-    # what to fix, while "it sits in a macro" would leave them looking for a
-    # caller that could never have helped.
-    if (!state$ok) {
-      return(configured_record(state$reason, event = selected,
-                               source_path = state$path))
-    }
-    if (!is.na(configured_path)) {
-      return(configured_record("source_binding_conditional", event = selected,
-                               source_path = state$path))
-    }
-    # With nothing configured the conditional binding is the only location on
-    # offer, so it is reported -- under a status that says it is not
-    # established.
-    return(libref_binding_record(
-      libref = libref, status = "conditionally_bound",
-      selection_origin = "source", root_program = context_root,
-      include_occurrence_id = selected$include_occurrence_id,
-      file = selected$file, line = selected$line, action = selected$action,
-      source_path_expression = selected$path_expression,
-      source_path = state$path, configured_path = configured_path,
-      selected_path = state$path,
-      fallback_reason = "source_binding_conditional",
-      context_truncated = truncated,
-      use_identity = use_identity, use_line = line,
-      path_identity = path_identity
-    ))
-  }
-
+  #
+  # An unusable path is reported under its own reason first. Conditionality
+  # and unusability can both be true of a statement, and the specific one is
+  # the more useful: "the directory it names is not there" tells a reader what
+  # to fix, while "it sits in a macro" would leave them looking for a caller
+  # that could never have helped.
   if (!state$ok) {
     return(configured_record(state$reason, event = selected,
                              source_path = state$path))
   }
+  conditional <- isTRUE(selected$conditional)
+  if (conditional && !is.na(configured_path)) {
+    return(configured_record("source_binding_conditional", event = selected,
+                             source_path = state$path))
+  }
+  # With nothing configured a conditional binding is the only location on
+  # offer, so it is reported -- under a status that says it is not established.
   libref_binding_record(
-    libref = libref, status = "bound", selection_origin = "source",
-    root_program = context_root,
+    libref = libref, status = if (conditional) "conditionally_bound" else "bound",
+    selection_origin = "source", root_program = context_root,
     include_occurrence_id = selected$include_occurrence_id,
     file = selected$file, line = selected$line, action = selected$action,
     source_path_expression = selected$path_expression,
     source_path = state$path, configured_path = configured_path,
-    selected_path = state$path, context_truncated = truncated,
-    use_identity = use_identity, use_line = line,
+    selected_path = state$path,
+    fallback_reason = if (conditional) "source_binding_conditional" else NA_character_,
+    context_truncated = truncated, use_identity = use_identity, use_line = line,
     path_identity = path_identity
   )
 }
@@ -1091,21 +1068,18 @@ libref_configured_record <- function(libref, reason, configured_path,
     status = if (has_config) "bound" else "unbound",
     selection_origin = if (has_config) "configured_fallback" else "none",
     root_program = root_program,
-    include_occurrence_id = if (is.null(event)) NA_character_ else
-      event$include_occurrence_id,
-    file = if (is.null(event)) NA_character_ else event$file,
-    line = if (is.null(event)) NA_integer_ else event$line,
-    action = if (is.null(event)) NA_character_ else event$action,
-    source_path_expression = if (is.null(event)) NA_character_ else
-      event$path_expression,
+    include_occurrence_id = event$include_occurrence_id %||% NA_character_,
+    file = event$file %||% NA_character_,
+    line = event$line %||% NA_integer_,
+    action = event$action %||% NA_character_,
+    source_path_expression = event$path_expression %||% NA_character_,
     source_path = source_path,
     configured_path = configured_path,
     selected_path = if (has_config) configured_path else NA_character_,
     fallback_reason = reason,
     context_truncated = context_truncated,
     use_identity = use_identity, use_line = use_line,
-    path_identity = if (is.null(event)) NA_character_ else
-      event$path_expression
+    path_identity = event$path_expression %||% NA_character_
   )
 }
 
@@ -1249,14 +1223,11 @@ resolve_libref_at <- function(registry, libref, file, line,
   record <- libref_binding_at(registry, libref, file, line,
                               root_program = root_program,
                               occurrence_id = occurrence_id)
-  if (identical(record$status, "ambiguous_libref")) {
-    cli::cli_abort(
-      c("Libref {.val {record$libref}} has more than one plausible binding in {.file {file}}.",
+  abort_if(identical(record$status, "ambiguous_libref"),
+    c("Libref {.val {record$libref}} has more than one plausible binding in {.file {file}}.",
         "x" = "Ambiguity: {.val {record$fallback_reason}}.",
         "i" = "Name the execution context with {.arg root_program} and {.arg occurrence_id}."),
-      class = "sas2r_ambiguous_libref"
-    )
-  }
+    "sas2r_ambiguous_libref")
   record
 }
 
@@ -1289,23 +1260,6 @@ EFFECTIVE_LIBREF_FIELDS <- c(
   "kind", "unit_id", "use_file", "use_line", "source_engine",
   LIBREF_BINDING_FIELDS
 )
-
-#' Zero-row prototype of the effective-libref projection
-#' @noRd
-empty_effective_librefs <- function() {
-  proto <- tibble::tibble(
-    kind = character(), unit_id = integer(), use_file = character(),
-    use_line = integer(), source_engine = character(),
-    binding_id = character(), libref = character(),
-    root_program = character(), include_occurrence_id = character(),
-    file = character(), line = integer(), action = character(),
-    source_path_expression = character(), source_path = character(),
-    configured_path = character(), selected_path = character(),
-    selection_origin = character(), status = character(),
-    fallback_reason = character(), context_truncated = logical()
-  )
-  proto[EFFECTIVE_LIBREF_FIELDS]
-}
 
 #' Project a finished project onto the bindings its generated bundle needs
 #'
@@ -1358,53 +1312,27 @@ empty_effective_librefs <- function() {
 #' @noRd
 effective_librefs <- function(project) {
   registry <- project$libref_registry
-  if (!inherits(registry, "sas2r_libref_registry")) {
-    cli::cli_abort(
-      "{.arg project} must carry a sas2r libref registry.",
-      class = "sas2r_libref_registry_error"
-    )
-  }
+  abort_if(!inherits(registry, "sas2r_libref_registry"),
+    "{.arg project} must carry a sas2r libref registry.", "sas2r_libref_registry_error")
   seed <- registry$libraries %||% list()
   startup <- startup_libref_map(project)
 
   # `work` is filtered out of statements exactly as it is out of references:
   # it is the session library the generated seed creates, and resolving a
   # `LIBNAME` naming it would produce a binding the emitter then had to apply.
-  all_st <- if (is.null(project$librefs)) NULL else project$librefs
-  st_keep <- if (is.null(all_st)) integer() else
-    which(tolower(all_st$libref) != "work")
+  all_st <- project$librefs
   session_library <- if (is.null(all_st)) empty_session_library() else
     session_library_statements(all_st)
-  lr <- if (is.null(all_st)) NULL else all_st[st_keep, , drop = FALSE]
-  st_n <- if (is.null(lr)) 0L else nrow(lr)
+  lr <- if (!is.null(all_st)) all_st[which(tolower(all_st$libref) != "work"), , drop = FALSE]
   lin <- project$lineage
-  ref_rows <- if (is.null(lin) || !nrow(lin)) integer() else
-    which(sub("\\..*$", "", lin$dataset) != "work")
+  refs <- if (NROW(lin)) lin[which(sub("\\..*$", "", lin$dataset) != "work"), , drop = FALSE]
 
-  kind <- c(rep("statement", st_n), rep("reference", length(ref_rows)))
-  libref <- c(if (st_n) tolower(lr$libref) else character(),
-              if (length(ref_rows)) sub("\\..*$", "", lin$dataset[ref_rows])
-              else character())
-  use_file <- c(if (st_n) as.character(lr$file) else character(),
-                if (length(ref_rows)) as.character(lin$file[ref_rows])
-                else character())
-  use_line <- c(if (st_n) as.integer(lr$line) else integer(),
-                if (length(ref_rows)) as.integer(lin$line[ref_rows])
-                else integer())
-  unit_id <- c(if (st_n) as.integer(lr$unit_id) else integer(),
-               if (length(ref_rows)) as.integer(lin$unit_id[ref_rows])
-               else integer())
-  source_engine <- c(if (st_n) as.character(lr$engine) else character(),
-                     rep(NA_character_, length(ref_rows)))
-
-  if (!length(kind)) {
-    return(structure(
-      list(version = LIBREF_REGISTRY_VERSION, seed = seed, startup = startup,
-           bindings = empty_effective_librefs(), undeclared = character(),
-           session_library = session_library),
-      class = "sas2r_effective_librefs"
-    ))
-  }
+  kind <- rep(c("statement", "reference"), c(NROW(lr), NROW(refs)))
+  libref <- c(tolower(lr$libref), sub("\\..*$", "", refs$dataset))
+  use_file <- as.character(c(lr$file, refs$file))
+  use_line <- c(as.integer(lr$line), as.integer(refs$line))
+  unit_id <- c(as.integer(lr$unit_id), as.integer(refs$unit_id))
+  source_engine <- c(as.character(lr$engine), rep(NA_character_, NROW(refs)))
 
   resolved <- libref_point_of_use_records(registry, libref, use_file, use_line)
   records <- resolved$records[resolved$slot]
@@ -1421,25 +1349,13 @@ effective_librefs <- function(project) {
       if (length(value) != 1L) missing_value else value
     }, type)
   }
-  bindings <- tibble::tibble(
-    kind = kind, unit_id = unit_id, use_file = use_file, use_line = use_line,
-    source_engine = source_engine,
-    binding_id = field("binding_id", character(1)),
-    libref = field("libref", character(1)),
-    root_program = field("root_program", character(1)),
-    include_occurrence_id = field("include_occurrence_id", character(1)),
-    file = field("file", character(1)),
-    line = field("line", integer(1)),
-    action = field("action", character(1)),
-    source_path_expression = field("source_path_expression", character(1)),
-    source_path = field("source_path", character(1)),
-    configured_path = field("configured_path", character(1)),
-    selected_path = field("selected_path", character(1)),
-    selection_origin = field("selection_origin", character(1)),
-    status = field("status", character(1)),
-    fallback_reason = field("fallback_reason", character(1)),
-    context_truncated = field("context_truncated", logical(1))
-  )
+  types <- list(line = integer(1), context_truncated = logical(1))
+  bindings <- tibble::as_tibble(c(
+    list(kind = kind, unit_id = unit_id, use_file = use_file, use_line = use_line,
+         source_engine = source_engine),
+    lapply(stats::setNames(nm = LIBREF_BINDING_FIELDS),
+           function(nm) field(nm, types[[nm]] %||% character(1)))
+  ))[EFFECTIVE_LIBREF_FIELDS]
 
   # A libref a generated read or write needs and nothing establishes. Only
   # `reference` rows count: a `LIBNAME` naming a directory that is not there is
@@ -1582,15 +1498,12 @@ session_library_statements <- function(librefs) {
 #' @return The canonical path.
 #' @noRd
 confine_libref_path <- function(path, libref) {
-  if (length(path) != 1L || is.na(path) || !nzchar(path) ||
-      grepl("[[:cntrl:]]", path)) {
-    cli::cli_abort(
-      c("Libref {.val {libref}} selected a location sas2r cannot emit.",
+  abort_if(length(path) != 1L || is.na(path) || !nzchar(path) ||
+      grepl("[[:cntrl:]]", path),
+    c("Libref {.val {libref}} selected a location sas2r cannot emit.",
         "x" = "Wanted one non-empty path without control characters."),
-      class = "sas2r_libref_path_error"
-    )
-  }
-  normalizePath(path, winslash = "/", mustWork = FALSE)
+    "sas2r_libref_path_error")
+  slash_path(path)
 }
 
 #' Build attempt-local copy-on-write library map
@@ -1614,15 +1527,15 @@ build_attempt_library_map <- function(project, attempt_dir) {
     cand_dir <- file.path(attempt_dir, libref)
     out[[libref]] <- list(
       read_path = confine_libref_path(entry$read_path %||% entry$path, libref),
-      write_path = normalizePath(cand_dir, winslash = "/", mustWork = FALSE),
+      write_path = slash_path(cand_dir),
       engine = entry$engine %||% "sas7bdat",
       write = entry$write %||% "rds"
     )
   }
   work_dir <- file.path(attempt_dir, "work")
   out[["work"]] <- list(
-    read_path = normalizePath(work_dir, winslash = "/", mustWork = FALSE),
-    write_path = normalizePath(work_dir, winslash = "/", mustWork = FALSE),
+    read_path = slash_path(work_dir),
+    write_path = slash_path(work_dir),
     engine = "rds",
     write = "rds"
   )

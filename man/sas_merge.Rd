@@ -32,18 +32,33 @@ later dataset's value wins, columns follow statement order, and rows follow
 SAS BY ordering. BY values match as SAS compares them: trailing blanks are
 ignored, a blank character value equals a missing one, special missing
 values are distinct, and variable names match without regard to case.
-Many-to-many keys, and duplicate keys with shared non-key
-columns, are refused: those cases require SAS observation-by-observation
-semantics that this join-based helper does not implement.
-A BY variable that is numeric in one input and character in the other is
-refused, as SAS refuses it, and so are column names whose case makes the
+Each variable keeps its label and format, taken from the first dataset
+that has one.
+}
+\details{
+A BY group is read as SAS reads it, observation by observation: row \code{k} of
+the group holds row \code{k} of each dataset, and a dataset with no more rows
+keeps the values of its last one, so the group has as many rows as its
+longer side. A variable both datasets carry holds the value read last: with
+many rows in \code{a} and one in \code{b}, the value from \code{b} is on the first row of
+the group only. Where both datasets repeat a BY value, the rows are paired
+in order, and the SAS note "MERGE statement has more than one data set with
+repeats of BY values" is signalled as a message and listed in a run's
+report. A statement that changes a variable read from the dataset that has
+run out changes the retained value for the rest of the group in SAS;
+translate such a step with that in mind.
+A variable of both inputs that is numeric in one and character in the other
+is refused, as SAS refuses it, and so are column names whose case makes the
 match ambiguous (a BY variable matching two columns of one input, or two
 columns of \code{b} that differ only by case matching one column of \code{a}).
 Where both inputs supply a column, a factor is combined as character unless
-both carry it as a factor with the same levels.
+both carry it as a factor with the same levels, and a column R cannot give
+one type, a date beside a plain number for one, stops the step: give it the
+same type in both first. A character variable takes the length its first
+dataset declares through \code{\link[=sas_attrib]{sas_attrib()}}; see \code{\link[=sas_set]{sas_set()}}.
 Do not pre-create missing columns on one input when the other input supplies
 them: that invents an overlap. Preserve genuine overlapping source columns;
-their unsupported repeated-key semantics must not be silently dropped.
+never drop one to make the merge look like a join.
 Values from an input can be retained within a BY group, but reset to missing
 at the next BY group. If an input has no row for a key, its unique columns
 are missing for that key; never fill them from a preceding key.
@@ -56,6 +71,9 @@ sas_merge(a, b, by = "id", keep = "both")
 events <- data.frame(id = c(1, 1, 2), event = c("a", "b", "c"))
 subjects <- data.frame(id = c(1, 2), base = c(10, 20))
 sas_merge(events, subjects, by = "id", keep = "left") # three events remain
+# A shared column beside a repeated key: the single row is read once.
+visits <- data.frame(id = c(1, 1), site = c("A", "B"))
+sas_merge(visits, data.frame(id = 1, site = "Z"), by = "id")
 }
 \seealso{
 Other runtime helpers:

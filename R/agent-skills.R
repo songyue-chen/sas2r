@@ -9,14 +9,30 @@ skill_abort <- function(message) {
   cli::cli_abort(message, class = "sas2r_skill_schema_error")
 }
 
-skill_allowed_tools <- function() {
-  if (exists("TOOL_ARGUMENT_SCHEMAS", mode = "list")) {
-    names(TOOL_ARGUMENT_SCHEMAS)
-  } else {
-    c("read_unit_context", "query_project_graph", "lookup_rulebook",
-      "find_macro", "get_macro_source", "list_macro_files", "search_docs",
-      "search_skills", "read_skill")
+skill_abort_if <- function(problem, message) if (problem) skill_abort(message)
+
+SKILL_RECORD_FIELDS <- c(
+  "skill_id", "folder_name", "version", "description", "body",
+  "content_hash", "agents", "priority", "triggers", "tools"
+)
+
+# Stop when a mapping holds a key outside `allowed` or lacks one of them.
+check_skill_keys <- function(found, allowed, where) {
+  for (check in list(list("unknown", setdiff(found, allowed)),
+                     list("missing", setdiff(allowed, found)))) {
+    skill_abort_if(length(check[[2L]]) > 0L,
+      sprintf("%s %s key(s): %s", check[[1L]], where, paste(check[[2L]], collapse = ", ")))
   }
+}
+
+# Stop unless `values` are distinct non-empty strings, each one in `allowed`.
+check_skill_strings <- function(values, label, allowed = values) {
+  skill_abort_if(!is.character(values) || length(values) == 0L || anyNA(values) || any(!nzchar(values)),
+    sprintf("%s must be a non-empty character vector", label))
+  skill_abort_if(anyDuplicated(values), sprintf("%s cannot contain duplicates", label))
+  unknown <- setdiff(values, allowed)
+  skill_abort_if(length(unknown) > 0L,
+    sprintf("%s names nothing known: %s", label, paste(unknown, collapse = ", ")))
 }
 
 valid_semantic_rule_ids <- function() {
@@ -40,9 +56,8 @@ check_duplicate_yaml_keys <- function(lines) {
         stack <- stack[-length(stack)]
       }
       parent_idx <- length(stack)
-      if (key_name %in% stack[[parent_idx]]$seen) {
-        skill_abort(sprintf("duplicate key in frontmatter: '%s'", key_name))
-      }
+      skill_abort_if(key_name %in% stack[[parent_idx]]$seen,
+        sprintf("duplicate key in frontmatter: '%s'", key_name))
       stack[[parent_idx]]$seen <- c(stack[[parent_idx]]$seen, key_name)
       stack <- c(stack, list(list(indent = indent, key = key_name, seen = character())))
     }
@@ -50,27 +65,21 @@ check_duplicate_yaml_keys <- function(lines) {
 }
 
 read_agent_skill <- function(folder_path) {
-  if (!is_scalar_character(folder_path) || !dir.exists(folder_path)) {
-    skill_abort("skill folder path does not exist")
-  }
+  skill_abort_if(!is_scalar_character(folder_path) || !dir.exists(folder_path),
+    "skill folder path does not exist")
   folder_name <- basename(folder_path)
-  if (!grepl(SKILL_NAME_PATTERN, folder_name)) {
-    skill_abort(sprintf("invalid skill folder name '%s'", folder_name))
-  }
+  skill_abort_if(!grepl(SKILL_NAME_PATTERN, folder_name),
+    sprintf("invalid skill folder name '%s'", folder_name))
   skill_file <- file.path(folder_path, "SKILL.md")
-  if (!file.exists(skill_file) || dir.exists(skill_file)) {
-    skill_abort(sprintf("SKILL.md missing in folder '%s'", folder_name))
-  }
+  skill_abort_if(!file.exists(skill_file) || dir.exists(skill_file),
+    sprintf("SKILL.md missing in folder '%s'", folder_name))
   content_hash <- as.character(cli::hash_file_sha256(skill_file))
 
   lines <- readLines(skill_file, warn = FALSE, encoding = "UTF-8")
-  if (length(lines) < 2L || lines[1] != "---") {
-    skill_abort("SKILL.md must start with '---'")
-  }
+  skill_abort_if(length(lines) < 2L || lines[1] != "---", "SKILL.md must start with '---'")
   delims <- which(lines == "---")
-  if (length(delims) < 2L || delims[1] != 1L) {
-    skill_abort("SKILL.md must have opening and closing '---' frontmatter delimiters")
-  }
+  skill_abort_if(length(delims) < 2L || delims[1] != 1L,
+    "SKILL.md must have opening and closing '---' frontmatter delimiters")
   end_yaml <- delims[2]
   yaml_lines <- if (end_yaml > 2L) lines[2:(end_yaml - 1)] else character(0)
   body_lines <- if (end_yaml < length(lines)) lines[(end_yaml + 1):length(lines)] else character(0)
@@ -83,238 +92,78 @@ read_agent_skill <- function(folder_path) {
     yaml::yaml.load(yaml_text, eval.expr = FALSE),
     error = function(e) skill_abort(sprintf("failed to parse YAML frontmatter: %s", conditionMessage(e)))
   )
-  if (!is.list(parsed)) {
-    skill_abort("frontmatter must be a YAML mapping")
-  }
+  skill_abort_if(!is.list(parsed), "frontmatter must be a YAML mapping")
 
-  allowed_top <- c("name", "description", "metadata")
-  unknown_top <- setdiff(names(parsed), allowed_top)
-  if (length(unknown_top) > 0L) {
-    skill_abort(sprintf("unknown top-level frontmatter key(s): %s", paste(unknown_top, collapse = ", ")))
-  }
-  missing_top <- setdiff(allowed_top, names(parsed))
-  if (length(missing_top) > 0L) {
-    skill_abort(sprintf("missing required frontmatter key(s): %s", paste(missing_top, collapse = ", ")))
-  }
+  check_skill_keys(names(parsed), c("name", "description", "metadata"), "top-level frontmatter")
+  skill_abort_if(!is.list(parsed$metadata) || !is.list(parsed$metadata$sas2r),
+    "metadata must contain a sas2r mapping")
+  meta <- parsed$metadata$sas2r
+  check_skill_keys(names(meta), c("version", "agents", "priority", "triggers", "tools"), "metadata.sas2r")
 
-  name <- parsed$name
-  if (!is.character(name) || length(name) != 1L || is.na(name) || !nzchar(name)) {
-    skill_abort("skill name must be a non-empty string")
-  }
-  if (!grepl(SKILL_NAME_PATTERN, name)) {
-    skill_abort(sprintf("invalid skill name '%s'", name))
-  }
-  if (!identical(name, folder_name)) {
-    skill_abort(sprintf("skill name '%s' does not match folder name '%s'", name, folder_name))
-  }
-
-  description <- parsed$description
-  if (!is.character(description) || length(description) != 1L || is.na(description) || !nzchar(trimws(description))) {
-    skill_abort("skill description must be a non-empty string")
-  }
-
-  metadata <- parsed$metadata
-  if (!is.list(metadata) || is.null(metadata$sas2r) || !is.list(metadata$sas2r)) {
-    skill_abort("metadata must contain a sas2r mapping")
-  }
-  sas2r_meta <- metadata$sas2r
-  allowed_meta <- c("version", "agents", "priority", "triggers", "tools")
-  unknown_meta <- setdiff(names(sas2r_meta), allowed_meta)
-  if (length(unknown_meta) > 0L) {
-    skill_abort(sprintf("unknown metadata.sas2r key(s): %s", paste(unknown_meta, collapse = ", ")))
-  }
-  missing_meta <- setdiff(allowed_meta, names(sas2r_meta))
-  if (length(missing_meta) > 0L) {
-    skill_abort(sprintf("missing metadata.sas2r key(s): %s", paste(missing_meta, collapse = ", ")))
-  }
-
-  version <- sas2r_meta$version
-  if (!is_positive_integer(version)) {
-    skill_abort("metadata.sas2r.version must be a positive integer")
-  }
-  version <- as.integer(version)
-
-  priority <- sas2r_meta$priority
-  if (!is.numeric(priority) || length(priority) != 1L || is.na(priority) || priority < 0 || priority != floor(priority)) {
-    skill_abort("metadata.sas2r.priority must be a non-negative integer")
-  }
-  priority <- as.integer(priority)
-
-  agents <- sas2r_meta$agents
-  if (is.list(agents)) agents <- unlist(agents)
-  if (!is.character(agents) || length(agents) == 0L || anyNA(agents) || any(!nzchar(agents))) {
-    skill_abort("metadata.sas2r.agents must be a non-empty vector of strings")
-  }
-  if (anyDuplicated(agents)) {
-    skill_abort("metadata.sas2r.agents cannot contain duplicates")
-  }
-  unsupported_agents <- setdiff(agents, SKILL_ALLOWED_AGENTS)
-  if (length(unsupported_agents) > 0L) {
-    skill_abort(sprintf("unsupported agent(s): %s", paste(unsupported_agents, collapse = ", ")))
-  }
-
-  tools <- sas2r_meta$tools
-  if (is.list(tools)) tools <- unlist(tools)
-  if (!is.character(tools) || length(tools) == 0L || anyNA(tools) || any(!nzchar(tools))) {
-    skill_abort("metadata.sas2r.tools must be a non-empty vector of strings")
-  }
-  if (anyDuplicated(tools)) {
-    skill_abort("metadata.sas2r.tools cannot contain duplicates")
-  }
-  allowed_tools <- skill_allowed_tools()
-  unknown_tools <- setdiff(tools, allowed_tools)
-  if (length(unknown_tools) > 0L) {
-    skill_abort(sprintf("unknown tool(s): %s", paste(unknown_tools, collapse = ", ")))
-  }
-
-  triggers <- sas2r_meta$triggers
-  if (!is.list(triggers) || length(triggers) == 0L || is.null(names(triggers)) || any(!nzchar(names(triggers)))) {
-    skill_abort("metadata.sas2r.triggers must be a non-empty named list")
-  }
-  if (anyDuplicated(names(triggers))) {
-    skill_abort("metadata.sas2r.triggers has duplicate keys")
-  }
-  unknown_trig_keys <- setdiff(names(triggers), SKILL_ALLOWED_TRIGGER_KEYS)
-  if (length(unknown_trig_keys) > 0L) {
-    skill_abort(sprintf("unknown trigger key(s): %s", paste(unknown_trig_keys, collapse = ", ")))
-  }
-  norm_triggers <- list()
-  for (key in names(triggers)) {
-    val <- triggers[[key]]
-    if (is.list(val)) val <- unlist(val)
-    if (!is.character(val) || length(val) == 0L || anyNA(val) || any(!nzchar(val))) {
-      skill_abort(sprintf("triggers.%s must be a non-empty vector of strings", key))
-    }
-    if (anyDuplicated(val)) {
-      skill_abort(sprintf("triggers.%s cannot contain duplicates", key))
-    }
-    norm_triggers[[key]] <- as.character(val)
-  }
-
-  if (!is.null(norm_triggers$semantic_rules)) {
-    valid_rules <- valid_semantic_rule_ids()
-    nonexistent <- setdiff(norm_triggers$semantic_rules, valid_rules)
-    if (length(nonexistent) > 0L) {
-      skill_abort(sprintf("nonexistent semantic_rules trigger(s): %s", paste(nonexistent, collapse = ", ")))
-    }
-  }
-
+  strings <- function(value) if (is.list(value)) unlist(value) else value
   record <- structure(
     list(
-      skill_id = name,
+      skill_id = parsed$name,
       folder_name = folder_name,
-      version = version,
-      description = description,
+      version = meta$version,
+      description = parsed$description,
       body = body,
       content_hash = content_hash,
-      agents = as.character(agents),
-      priority = priority,
-      triggers = norm_triggers,
-      tools = as.character(tools)
+      agents = strings(meta$agents),
+      priority = meta$priority,
+      triggers = if (is.list(meta$triggers)) lapply(meta$triggers, strings) else meta$triggers,
+      tools = strings(meta$tools)
     ),
     class = c("sas2r_agent_skill", "list")
   )
-
+  validate_agent_skill(record)
+  record$version <- as.integer(record$version)
+  record$priority <- as.integer(record$priority)
   record
 }
 
 validate_agent_skill <- function(skill) {
-  if (!is.list(skill)) {
-    skill_abort("skill must be a list record")
-  }
-  required_fields <- c(
-    "skill_id", "folder_name", "version", "description", "body",
-    "content_hash", "agents", "priority", "triggers", "tools"
-  )
-  missing <- setdiff(required_fields, names(skill))
-  if (length(missing) > 0L) {
-    skill_abort(sprintf("skill record missing field(s): %s", paste(missing, collapse = ", ")))
-  }
-  if (!is_scalar_character(skill$skill_id) || !grepl(SKILL_NAME_PATTERN, skill$skill_id)) {
-    skill_abort("invalid skill_id")
-  }
-  if (!is_scalar_character(skill$folder_name) || !identical(skill$skill_id, skill$folder_name)) {
-    skill_abort("skill_id does not match folder_name")
-  }
-  if (!is_positive_integer(skill$version)) {
-    skill_abort("skill version must be a positive integer")
-  }
-  if (!is_scalar_character(skill$description) || !nzchar(trimws(skill$description))) {
-    skill_abort("skill description must be a non-empty string")
-  }
-  if (!is_scalar_character(skill$body, allow_empty = TRUE)) {
-    skill_abort("skill body must be a character string")
-  }
-  if (!is_scalar_character(skill$content_hash) || !grepl("^[a-f0-9]{64}$", skill$content_hash)) {
-    skill_abort("skill content_hash must be a 64-character lowercase hex sha256 digest")
-  }
-  if (!is.character(skill$agents) || length(skill$agents) == 0L || anyNA(skill$agents) || any(!nzchar(skill$agents))) {
-    skill_abort("skill agents must be a non-empty character vector")
-  }
-  if (anyDuplicated(skill$agents)) {
-    skill_abort("skill agents cannot contain duplicates")
-  }
-  unsupported_agents <- setdiff(skill$agents, SKILL_ALLOWED_AGENTS)
-  if (length(unsupported_agents) > 0L) {
-    skill_abort(sprintf("unsupported agent(s): %s", paste(unsupported_agents, collapse = ", ")))
-  }
-  if (!is.numeric(skill$priority) || length(skill$priority) != 1L || is.na(skill$priority) || skill$priority < 0) {
-    skill_abort("skill priority must be a non-negative number")
-  }
-  if (!is.character(skill$tools) || length(skill$tools) == 0L || anyNA(skill$tools) || any(!nzchar(skill$tools))) {
-    skill_abort("skill tools must be a non-empty character vector")
-  }
-  if (anyDuplicated(skill$tools)) {
-    skill_abort("skill tools cannot contain duplicates")
-  }
-  allowed_tools <- skill_allowed_tools()
-  unknown_tools <- setdiff(skill$tools, allowed_tools)
-  if (length(unknown_tools) > 0L) {
-    skill_abort(sprintf("unknown tool(s): %s", paste(unknown_tools, collapse = ", ")))
-  }
-  if (!is.list(skill$triggers) || length(skill$triggers) == 0L || is.null(names(skill$triggers)) || any(!nzchar(names(skill$triggers)))) {
-    skill_abort("skill triggers must be a non-empty named list")
-  }
-  if (anyDuplicated(names(skill$triggers))) {
-    skill_abort("skill triggers has duplicate keys")
-  }
-  unknown_trig_keys <- setdiff(names(skill$triggers), SKILL_ALLOWED_TRIGGER_KEYS)
-  if (length(unknown_trig_keys) > 0L) {
-    skill_abort(sprintf("unknown trigger key(s): %s", paste(unknown_trig_keys, collapse = ", ")))
-  }
-  for (k in names(skill$triggers)) {
-    val <- skill$triggers[[k]]
-    if (!is.character(val) || length(val) == 0L || anyNA(val) || any(!nzchar(val))) {
-      skill_abort(sprintf("triggers.%s must be a non-empty character vector", k))
-    }
-    if (anyDuplicated(val)) {
-      skill_abort(sprintf("triggers.%s cannot contain duplicates", k))
-    }
-  }
-  if (!is.null(skill$triggers$semantic_rules)) {
-    valid_rules <- valid_semantic_rule_ids()
-    nonexistent <- setdiff(skill$triggers$semantic_rules, valid_rules)
-    if (length(nonexistent) > 0L) {
-      skill_abort(sprintf("nonexistent semantic_rules trigger(s): %s", paste(nonexistent, collapse = ", ")))
-    }
+  skill_abort_if(!is.list(skill), "skill must be a list record")
+  missing <- setdiff(SKILL_RECORD_FIELDS, names(skill))
+  skill_abort_if(length(missing) > 0L,
+    sprintf("skill record missing field(s): %s", paste(missing, collapse = ", ")))
+  skill_abort_if(!is_scalar_character(skill$skill_id) || !grepl(SKILL_NAME_PATTERN, skill$skill_id),
+    "invalid skill_id")
+  skill_abort_if(!identical(skill$skill_id, skill$folder_name),
+    sprintf("skill_id '%s' does not match its folder name", skill$skill_id))
+  skill_abort_if(!is_positive_integer(skill$version) || as.numeric(skill$version) > .Machine$integer.max,
+    "skill version must be a positive integer")
+  skill_abort_if(!is_scalar_character(skill$description) || !nzchar(trimws(skill$description)),
+    "skill description must be a non-empty string")
+  skill_abort_if(!is_scalar_character(skill$body, allow_empty = TRUE),
+    "skill body must be a character string")
+  skill_abort_if(!is_scalar_character(skill$content_hash) || !grepl("^[a-f0-9]{64}$", skill$content_hash),
+    "skill content_hash must be a 64-character lowercase hex sha256 digest")
+  priority <- skill$priority
+  skill_abort_if(!is.numeric(priority) || length(priority) != 1L || !is.finite(priority) ||
+                   priority < 0 || priority > .Machine$integer.max || priority != floor(priority),
+    "skill priority must be a non-negative integer")
+  check_skill_strings(skill$agents, "skill agents", SKILL_ALLOWED_AGENTS)
+  check_skill_strings(skill$tools, "skill tools", names(TOOL_ARGUMENT_SCHEMAS))
+  skill_abort_if(!is_named_list(skill$triggers) || length(skill$triggers) == 0L,
+    "skill triggers must be a non-empty named list")
+  check_skill_strings(names(skill$triggers), "skill trigger keys", SKILL_ALLOWED_TRIGGER_KEYS)
+  for (key in names(skill$triggers)) {
+    check_skill_strings(skill$triggers[[key]], paste0("triggers.", key),
+      if (key == "semantic_rules") valid_semantic_rule_ids() else skill$triggers[[key]])
   }
   invisible(TRUE)
 }
 
 load_agent_skills <- function(root) {
-  if (!is_scalar_character(root) || !dir.exists(root)) {
-    cli::cli_abort("package skill root is unavailable",
-                   class = "sas2r_skill_schema_error")
-  }
+  abort_if(!is_scalar_character(root) || !dir.exists(root),
+    "package skill root is unavailable", "sas2r_skill_schema_error")
   folders <- sort(list.dirs(root, recursive = FALSE, full.names = TRUE),
                   method = "radix")
   records <- lapply(folders, read_agent_skill)
   names(records) <- vapply(records, `[[`, character(1), "skill_id")
-  if (anyDuplicated(names(records))) {
-    cli::cli_abort("package skill names must be unique",
-                   class = "sas2r_skill_schema_error")
-  }
-  invisible(lapply(records, validate_agent_skill))
+  abort_if(anyDuplicated(names(records)),
+    "package skill names must be unique", "sas2r_skill_schema_error")
   records
 }
 
@@ -403,7 +252,7 @@ render_agent_skills <- function(records) {
 }
 
 search_registered_skills <- function(query, catalog = agent_skill_catalog()) {
-  if (!is.character(query) || length(query) != 1L || is.na(query)) {
+  if (!is_scalar_character(query, TRUE)) {
     return(list())
   }
   q <- trimws(tolower(query))
@@ -455,24 +304,17 @@ search_registered_skills <- function(query, catalog = agent_skill_catalog()) {
 }
 
 read_registered_skill <- function(name, catalog = agent_skill_catalog()) {
-  if (!is.character(name) || length(name) != 1L || is.na(name) || !nzchar(name)) {
-    cli::cli_abort("skill name must be a non-empty string",
-                   class = "sas2r_skill_not_registered")
-  }
+  abort_if(!is_scalar_character(name),
+    "skill name must be a non-empty string", "sas2r_skill_not_registered")
   # Path-shaped input is rejected on its own terms, with its own condition
   # subclass, so the traversal guard stays observable and cannot be mistaken
   # for -- or silently replaced by -- the ordinary not-in-catalogue branch.
   # The subclass keeps `sas2r_skill_not_registered` so existing handlers hold.
-  if (grepl("[/\\\\]", name) || grepl("..", name, fixed = TRUE)) {
-    cli::cli_abort(
-      "skill {.val {name}} looks like a path; only catalogue skill names are accepted",
-      class = c("sas2r_skill_path_rejected", "sas2r_skill_not_registered")
-    )
-  }
-  if (!name %in% names(catalog)) {
-    cli::cli_abort("skill {.val {name}} is not registered in the package catalogue",
-                   class = "sas2r_skill_not_registered")
-  }
+  abort_if(grepl("[/\\\\]", name) || grepl("..", name, fixed = TRUE),
+    "skill {.val {name}} looks like a path; only catalogue skill names are accepted",
+    c("sas2r_skill_path_rejected", "sas2r_skill_not_registered"))
+  abort_if(!name %in% names(catalog),
+    "skill {.val {name}} is not registered in the package catalogue", "sas2r_skill_not_registered")
   skill <- catalog[[name]]
   list(
     name = skill$skill_id,
@@ -490,7 +332,7 @@ read_registered_skill <- function(name, catalog = agent_skill_catalog()) {
 #' @return 64-character hex SHA-256 string.
 #' @noRd
 worker_skill_hash <- function(skills = list()) {
-  if (is.null(skills) || length(skills) == 0L) {
+  if (length(skills) == 0L) {
     return(migration_hash(list()))
   }
   norm_skills <- lapply(skills, function(s) {
@@ -554,8 +396,7 @@ skill_flags_from_sas <- function(sas_text) {
 #' @return A statements tibble, or `NULL` when it cannot be derived.
 #' @noRd
 component_statements <- function(project, component_id) {
-  if (is.null(project) || is.null(project$statements) ||
-      !is.data.frame(project$statements) || !nrow(project$statements)) {
+  if (is.null(project) || !is.data.frame(project$statements) || !nrow(project$statements)) {
     return(NULL)
   }
   stmts <- project$statements
@@ -568,7 +409,7 @@ component_statements <- function(project, component_id) {
     hit <- base == paste0(component_id, ".sas") | tools::file_path_sans_ext(base) == component_id
   }
   rows <- stmts[!is.na(hit) & hit, , drop = FALSE]
-  if (nrow(rows)) rows else NULL
+  if (nrow(rows)) rows
 }
 
 # Reuse offline binding decisions, including configured fallbacks, rather than

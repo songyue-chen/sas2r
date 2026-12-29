@@ -2,7 +2,7 @@
 check_component_revision <- function(state, component_id) {
   rev <- state$selected_revisions[[component_id]]
   rev_id <- rev$revision_id
-  registry_p <- if (!is.null(state$runtime)) state$runtime$registry else NULL
+  registry_p <- if (!is.null(state$runtime)) state$runtime$registry
   checks <- check_program_revision(rev$r_path, contract = rev$contract, registry = registry_p,
     helper_patch = candidate_helper_patch(rev, state$runtime), allowlist = state$config$allowlist, project = state$project)
   checks$check_id <- paste0("check_", substr(migration_hash(list(
@@ -50,7 +50,7 @@ review_component_revision <- function(state, component_id, round = 0L, reuse_onl
     usage = state$usage_budget, paths = state$paths, round = round,
     history = state$histories[[component_id]])
   cached <- if (isTRUE(checks$pass)) do.call(review_program_revision,
-    c(args, list(reuse_only = TRUE))) else NULL
+    c(args, list(reuse_only = TRUE)))
   if (isTRUE(reuse_only)) return(cached)
   if (is.null(cached) && !is.null(initial_review$review_key) &&
       identical(initial_review$review_key, do.call(review_program_revision, c(args, list(identity_only = TRUE))))) {
@@ -119,7 +119,7 @@ smoke_component_revision <- function(state, component_id, execute = TRUE) {
     helper = runtime_helper_code(state$runtime),
     inputs = list(content = state$input_manifest, metadata = inputs),
     libraries = startup_libref_map(state$project),
-    formats = if (file.exists(formats)) readLines(formats, warn = FALSE) else NULL,
+    formats = if (file.exists(formats)) readLines(formats, warn = FALSE),
     R = as.character(getRversion())))
   if (identical(rev$smoke$context_key, context_key) &&
       (isTRUE(rev$smoke$passed) || isTRUE(rev$smoke$deferred))) {

@@ -5,7 +5,7 @@ attempt_change_observation <- function(previous, current, target_map = list()) {
     status = "not_comparable", reason = "missing or different execution context", changes = list())
   same <- function(field) !is.null(previous[[field]]) && !is.null(current[[field]]) &&
     identical(previous[[field]], current[[field]])
-  has_hash <- function(x) is.character(x) && length(x) == 1L && !is.na(x) && nzchar(x)
+  has_hash <- function(x) is_scalar_character(x)
   source_hashes <- current$execution_context$sources
   environment <- unlist(current$execution_context$environment)
   identified <- length(source_hashes) > 0L && all(vapply(source_hashes, has_hash, logical(1))) &&
@@ -47,12 +47,12 @@ repair_report_observations <- function(state, paths) {
   if (!is.null(root)) for (target in state$assessment$targets %||% list()) {
     path <- target$candidate_path
     prefix <- paste0(root, "/")
-    if (is.character(path) && length(path) == 1L && !is.na(path) && startsWith(path, prefix)) {
+    if (is_scalar_character(path, TRUE) && startsWith(path, prefix)) {
       mapping[[substring(path, nchar(prefix) + 1L)]] <- target$target_key
     }
   }
   changes <- lapply(seq_along(records), function(i)
-    attempt_change_observation(if (i > 1L) records[[i - 1L]] else NULL, records[[i]], mapping))
+    attempt_change_observation(if (i > 1L) records[[i - 1L]], records[[i]], mapping))
   notices <- lapply(state$selected_revisions, function(rev) list(
     revision_id = rev$revision_id,
     direct_io = rev$checks$warnings[grepl("direct_io", rev$checks$warnings)],

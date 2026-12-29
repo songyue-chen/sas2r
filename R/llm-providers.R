@@ -80,10 +80,6 @@ new_llm_provider_spec <- function(
             class = c("sas2r_llm_provider_spec", "list"))
 }
 
-llm_provider_scalar_string <- function(value) {
-  is.character(value) && length(value) == 1L && !is.na(value) && nzchar(value)
-}
-
 # A config that is safe to hand every diagnostic and identity callback while
 # validating the registry: no credentials, no environment reads, no network.
 llm_provider_validation_config <- function(spec) {
@@ -93,110 +89,83 @@ llm_provider_validation_config <- function(spec) {
   )
 }
 
+# What most providers share: a key sent only when a key is the chosen way to
+# sign in, the arguments that go with it, and a base URL that is checked as
+# configured and identifies the endpoint.
+llm_selected_api_key <- function(config) {
+  if (identical(config$auth_mode, "api_key")) config$api_key
+}
+
+llm_key_args <- function(config) list(
+  base_url = config$base_url,
+  credentials = tracked_llm_credentials(config$credentials),
+  api_key = llm_selected_api_key(config)
+)
+
+llm_config_base_url <- function(config) config$base_url
+
+llm_checked_base_url <- function(config) {
+  config$base_url <- llm_scalar_url(config$base_url, "base_url")
+  config
+}
+
 validate_llm_provider_registry <- function(registry) {
-  if (!is.list(registry) || !length(registry) ||
-      is.null(names(registry)) || any(!nzchar(names(registry)))) {
-    llm_config_abort("The LLM provider registry must be a named list of specs")
-  }
-  if (anyDuplicated(names(registry))) {
-    llm_config_abort("The LLM provider registry contains duplicate provider ids")
-  }
+  llm_config_abort_if(!is_named_list(registry) || !length(registry),
+    "The LLM provider registry must be a named list of specs")
+  llm_config_abort_if(anyDuplicated(names(registry)),
+    "The LLM provider registry contains duplicate provider ids")
   for (name in names(registry)) {
     spec <- registry[[name]]
-    if (!inherits(spec, "sas2r_llm_provider_spec") ||
-        !identical(names(spec), LLM_PROVIDER_SPEC_FIELDS)) {
-      llm_config_abort(
-        "LLM provider {.val {name}} must be a complete sas2r_llm_provider_spec"
-      )
-    }
-    if (!llm_provider_scalar_string(spec$id) ||
+    llm_config_abort_if(!inherits(spec, "sas2r_llm_provider_spec") ||
+        !identical(names(spec), LLM_PROVIDER_SPEC_FIELDS),
+      "LLM provider {.val {name}} must be a complete sas2r_llm_provider_spec")
+    llm_config_abort_if(!is_scalar_character(spec$id) ||
         !grepl("^[a-z][a-z0-9_]*$", spec$id) ||
-        !identical(spec$id, name)) {
-      llm_config_abort(
-        "LLM provider id {.val {name}} must be a safe lowercase identifier"
-      )
-    }
-    if (identical(spec$id, "mock")) {
-      llm_config_abort(
-        "LLM provider id {.val mock} is reserved for the offline test adapter"
-      )
-    }
-    if (!identical(spec$ellmer_support, "official")) {
-      llm_config_abort(
-        "LLM provider {.val {name}} must use an official ellmer constructor"
-      )
-    }
-    if (!is.null(spec$retired_from_ellmer) &&
-        (!llm_provider_scalar_string(spec$retired_from_ellmer) ||
+        !identical(spec$id, name),
+      "LLM provider id {.val {name}} must be a safe lowercase identifier")
+    llm_config_abort_if(identical(spec$id, "mock"),
+      "LLM provider id {.val mock} is reserved for the offline test adapter")
+    llm_config_abort_if(!identical(spec$ellmer_support, "official"),
+      "LLM provider {.val {name}} must use an official ellmer constructor")
+    llm_config_abort_if(!is.null(spec$retired_from_ellmer) &&
+        (!is_scalar_character(spec$retired_from_ellmer) ||
          !grepl("^[0-9]+(\\.[0-9]+)+$", spec$retired_from_ellmer) ||
-         !llm_provider_scalar_string(spec$retired_reason))) {
-      llm_config_abort(
-        "LLM provider {.val {name}} must name the ellmer version that retired it and why"
-      )
-    }
-    if (!llm_provider_scalar_string(spec$output_schema_dialect) ||
-        !spec$output_schema_dialect %in% LLM_OUTPUT_SCHEMA_DIALECTS) {
-      llm_config_abort(
-        "LLM provider {.val {name}} must declare a supported output schema dialect"
-      )
-    }
-    if (!llm_provider_scalar_string(spec$chat_export) ||
-        !grepl("^chat_[a-z0-9_]+$", spec$chat_export)) {
-      llm_config_abort(
-        "LLM provider {.val {name}} must name a fixed public ellmer chat export"
-      )
-    }
-    if (!is.null(spec$models_export) &&
-        (!llm_provider_scalar_string(spec$models_export) ||
-         !grepl("^models_[a-z0-9_]+$", spec$models_export))) {
-      llm_config_abort(
-        "LLM provider {.val {name}} must name a fixed public ellmer models export"
-      )
-    }
-    if (!is.character(spec$auth_modes) || !length(spec$auth_modes) ||
+         !is_scalar_character(spec$retired_reason)),
+      "LLM provider {.val {name}} must name the ellmer version that retired it and why")
+    llm_config_abort_if(!is_scalar_character(spec$output_schema_dialect) ||
+        !spec$output_schema_dialect %in% LLM_OUTPUT_SCHEMA_DIALECTS,
+      "LLM provider {.val {name}} must declare a supported output schema dialect")
+    llm_config_abort_if(!is_scalar_character(spec$chat_export) ||
+        !grepl("^chat_[a-z0-9_]+$", spec$chat_export),
+      "LLM provider {.val {name}} must name a fixed public ellmer chat export")
+    llm_config_abort_if(!is.null(spec$models_export) &&
+        (!is_scalar_character(spec$models_export) ||
+         !grepl("^models_[a-z0-9_]+$", spec$models_export)),
+      "LLM provider {.val {name}} must name a fixed public ellmer models export")
+    llm_config_abort_if(!is.character(spec$auth_modes) || !length(spec$auth_modes) ||
         anyNA(spec$auth_modes) || anyDuplicated(spec$auth_modes) ||
-        !all(spec$auth_modes %in% LLM_AUTH_MODES)) {
-      llm_config_abort(
-        "LLM provider {.val {name}} must declare distinct known auth modes"
-      )
-    }
-    if (!llm_provider_scalar_string(spec$default_auth_mode) ||
-        !spec$default_auth_mode %in% spec$auth_modes) {
-      llm_config_abort(
-        "LLM provider {.val {name}} must default to one of its own auth modes"
-      )
-    }
-    if (!is.character(spec$config_fields) || anyNA(spec$config_fields) ||
+        !all(spec$auth_modes %in% LLM_AUTH_MODES),
+      "LLM provider {.val {name}} must declare distinct known auth modes")
+    llm_config_abort_if(!is_scalar_character(spec$default_auth_mode) ||
+        !spec$default_auth_mode %in% spec$auth_modes,
+      "LLM provider {.val {name}} must default to one of its own auth modes")
+    llm_config_abort_if(!is.character(spec$config_fields) || anyNA(spec$config_fields) ||
         anyDuplicated(spec$config_fields) ||
         !all(grepl("^[a-z][a-z0-9_]*$", spec$config_fields)) ||
-        length(intersect(spec$config_fields, LLM_SHARED_CONFIG_KEYS))) {
-      llm_config_abort(
-        "LLM provider {.val {name}} must declare unique selector fields that do not shadow shared keys"
-      )
-    }
-    if (!is.character(spec$credential_envs) || anyNA(spec$credential_envs) ||
+        length(intersect(spec$config_fields, LLM_SHARED_CONFIG_KEYS)),
+      "LLM provider {.val {name}} must declare unique selector fields that do not shadow shared keys")
+    llm_config_abort_if(!is.character(spec$credential_envs) || anyNA(spec$credential_envs) ||
         anyDuplicated(spec$credential_envs) ||
-        !all(grepl("^[A-Z][A-Z0-9_]*$", spec$credential_envs))) {
-      llm_config_abort(
-        "LLM provider {.val {name}} must allowlist credential environment variable names only"
-      )
-    }
+        !all(grepl("^[A-Z][A-Z0-9_]*$", spec$credential_envs)),
+      "LLM provider {.val {name}} must allowlist credential environment variable names only")
     for (callback in LLM_PROVIDER_SPEC_CALLBACKS) {
-      if (!is.function(spec[[callback]]) ||
-          length(formals(spec[[callback]])) != 1L) {
-        llm_config_abort(
-          "LLM provider {.val {name}} field {.field {callback}} must be a one-argument package closure"
-        )
-      }
+      llm_config_abort_if(!is.function(spec[[callback]]) ||
+          length(formals(spec[[callback]])) != 1L,
+        "LLM provider {.val {name}} field {.field {callback}} must be a one-argument package closure")
     }
-    if (!is.list(spec$capability_defaults) ||
-        (length(spec$capability_defaults) &&
-         (is.null(names(spec$capability_defaults)) ||
-          any(!nzchar(names(spec$capability_defaults)))))) {
-      llm_config_abort(
-        "LLM provider {.val {name}} capability defaults must be a named mapping"
-      )
-    }
+    llm_config_abort_if(!is.list(spec$capability_defaults) ||
+        (length(spec$capability_defaults) && !is_named_list(spec$capability_defaults)),
+      "LLM provider {.val {name}} capability defaults must be a named mapping")
     tryCatch(
       apply_capability_values(llm_capabilities(), spec$capability_defaults),
       error = function(error) llm_config_abort(conditionMessage(error))
@@ -208,18 +177,12 @@ validate_llm_provider_registry <- function(registry) {
       "access_context"
     )) {
       value <- spec[[callback]](fixture)
-      if (!is.null(value) && !llm_provider_scalar_string(value)) {
-        llm_config_abort(
-          "LLM provider {.val {name}} field {.field {callback}} must return one string or NULL"
-        )
-      }
+      llm_config_abort_if(!is.null(value) && !is_scalar_character(value),
+        "LLM provider {.val {name}} field {.field {callback}} must return one string or NULL")
     }
     available <- spec$inventory_available(fixture)
-    if (!is.logical(available) || length(available) != 1L || is.na(available)) {
-      llm_config_abort(
-        "LLM provider {.val {name}} field {.field inventory_available} must return one non-missing logical"
-      )
-    }
+    llm_config_abort_if(!is.logical(available) || length(available) != 1L || is.na(available),
+      "LLM provider {.val {name}} field {.field inventory_available} must return one non-missing logical")
   }
   registry
 }
@@ -240,22 +203,13 @@ build_llm_provider_registry <- function() {
         credentials = tracked_llm_credentials(config$credentials),
         api_key = if (identical(config$auth_mode %||% "api_key", "api_key")) {
           config$api_key
-        } else NULL
+        }
       ),
-      build_models_args = function(config) list(
-        base_url = config$base_url,
-        credentials = tracked_llm_credentials(config$credentials),
-        api_key = if (identical(config$auth_mode, "api_key")) {
-          config$api_key
-        } else NULL
-      ),
-      normalize_config = function(config) {
-        # ellmer resolves OPENAI_API_KEY itself, so an omitted explicit key is
+      build_models_args = llm_key_args,
+      # ellmer resolves OPENAI_API_KEY itself, so an omitted explicit key is
         # a valid api_key configuration here.
-        config$base_url <- llm_scalar_url(config$base_url, "base_url")
-        config
-      },
-      endpoint_identity = function(config) config$base_url
+      normalize_config = llm_checked_base_url,
+      endpoint_identity = llm_config_base_url
     ),
     anthropic = new_llm_provider_spec(
       id = "anthropic",
@@ -268,18 +222,10 @@ build_llm_provider_registry <- function() {
       build_chat_args = function(config) list(
         base_url = config$base_url,
         credentials = tracked_llm_credentials(config$credentials),
-        api_key = if (identical(config$auth_mode, "api_key")) {
-          config$api_key
-        } else NULL,
+        api_key = llm_selected_api_key(config),
         cache = config$cache
       ),
-      build_models_args = function(config) list(
-        base_url = config$base_url,
-        credentials = tracked_llm_credentials(config$credentials),
-        api_key = if (identical(config$auth_mode, "api_key")) {
-          config$api_key
-        } else NULL
-      ),
+      build_models_args = llm_key_args,
       normalize_config = function(config) {
         # ellmer resolves ANTHROPIC_API_KEY itself, so an omitted explicit key
         # is a valid api_key configuration; sas2r never reads the variable.
@@ -287,7 +233,7 @@ build_llm_provider_registry <- function() {
         config$cache <- llm_provider_cache(config$cache, "Anthropic")
         config
       },
-      endpoint_identity = function(config) config$base_url,
+      endpoint_identity = llm_config_base_url,
       access_context = function(config) {
         llm_key_access_context(config, "ANTHROPIC_API_KEY")
       }
@@ -314,22 +260,17 @@ build_llm_provider_registry <- function() {
       normalize_config = function(config) {
         config$profile <- llm_scalar_string(config$profile, "profile")
         config$region <- llm_scalar_string(config$region, "region")
-        if (!is.null(config$region) && !grepl("^[a-z0-9-]+$", config$region)) {
-          llm_config_abort("Bedrock llm region must be an AWS region name")
-        }
+        llm_config_abort_if(!is.null(config$region) && !grepl("^[a-z0-9-]+$", config$region),
+          "Bedrock llm region must be an AWS region name")
         config$base_url <- llm_scalar_url(config$base_url, "base_url")
-        if (is.null(config$region) && is.null(config$base_url)) {
-          llm_config_abort("Bedrock llm config requires region or base_url")
-        }
-        if (!is.null(config$region) && !is.null(config$base_url)) {
-          llm_config_abort("Bedrock llm config must choose either region or base_url")
-        }
-        if (!is.null(config$cache) &&
-            (!is.character(config$cache) || length(config$cache) != 1L ||
-             is.na(config$cache) ||
-             !config$cache %in% c("auto", "5m", "1h", "none"))) {
-          llm_config_abort("Bedrock llm cache must be one of auto, 5m, 1h, or none")
-        }
+        llm_config_abort_if(is.null(config$region) && is.null(config$base_url),
+          "Bedrock llm config requires region or base_url")
+        llm_config_abort_if(!is.null(config$region) && !is.null(config$base_url),
+          "Bedrock llm config must choose either region or base_url")
+        llm_config_abort_if(!is.null(config$cache) &&
+            (!is_scalar_character(config$cache, TRUE) ||
+             !config$cache %in% c("auto", "5m", "1h", "none")),
+          "Bedrock llm cache must be one of auto, 5m, 1h, or none")
         config
       },
       # The foundation-model inventory enumerates neither inference profiles
@@ -372,9 +313,7 @@ build_llm_provider_registry <- function() {
         endpoint = config$endpoint,
         api_version = config$api_version,
         credentials = tracked_llm_credentials(config$credentials),
-        api_key = if (identical(config$auth_mode, "api_key")) {
-          config$api_key
-        } else NULL
+        api_key = llm_selected_api_key(config)
       ),
       normalize_config = function(config) {
         # Azure deployments are pinned per identity, so an api_key mode must
@@ -450,25 +389,10 @@ build_llm_provider_registry <- function() {
       default_auth_mode = "api_key",
       config_fields = c("base_url", "credentials", "api_key"),
       credential_envs = "DEEPSEEK_API_KEY",
-      build_chat_args = function(config) list(
-        base_url = config$base_url,
-        credentials = tracked_llm_credentials(config$credentials),
-        api_key = if (identical(config$auth_mode, "api_key")) {
-          config$api_key
-        } else NULL
-      ),
-      build_models_args = function(config) list(
-        base_url = config$base_url,
-        credentials = tracked_llm_credentials(config$credentials),
-        api_key = if (identical(config$auth_mode, "api_key")) {
-          config$api_key
-        } else NULL
-      ),
-      normalize_config = function(config) {
-        config$base_url <- llm_scalar_url(config$base_url, "base_url")
-        config
-      },
-      endpoint_identity = function(config) config$base_url,
+      build_chat_args = llm_key_args,
+      build_models_args = llm_key_args,
+      normalize_config = llm_checked_base_url,
+      endpoint_identity = llm_config_base_url,
       # Provider-adapter support only: the DeepSeek chat completions surface
       # has no native structured-output mode, so the adapter carries JSON
       # fallback. Tool calling and optional parameters stay unknown.
@@ -492,21 +416,13 @@ build_llm_provider_registry <- function() {
         "base_url", "models_base_url", "credentials", "api_key"
       ),
       credential_envs = "GITHUB_PAT",
-      build_chat_args = function(config) list(
-        base_url = config$base_url,
-        credentials = tracked_llm_credentials(config$credentials),
-        api_key = if (identical(config$auth_mode, "api_key")) {
-          config$api_key
-        } else NULL
-      ),
+      build_chat_args = llm_key_args,
       # GitHub Models publishes different documented chat and inventory paths,
       # so the inventory endpoint is only ever the explicitly configured one.
       build_models_args = function(config) list(
         base_url = config$models_base_url,
         credentials = tracked_llm_credentials(config$credentials),
-        api_key = if (identical(config$auth_mode, "api_key")) {
-          config$api_key
-        } else NULL
+        api_key = llm_selected_api_key(config)
       ),
       normalize_config = function(config) {
         config$base_url <- llm_scalar_url(config$base_url, "base_url")
@@ -520,7 +436,7 @@ build_llm_provider_registry <- function() {
       inventory_available = function(config) {
         is.null(config$base_url) || !is.null(config$models_base_url)
       },
-      endpoint_identity = function(config) config$base_url,
+      endpoint_identity = llm_config_base_url,
       access_context = function(config) {
         llm_key_access_context(config, "GITHUB_PAT")
       }
@@ -533,42 +449,29 @@ build_llm_provider_registry <- function() {
       default_auth_mode = "ambient",
       config_fields = c("base_url", "credentials", "api_key"),
       credential_envs = c("GOOGLE_API_KEY", "GEMINI_API_KEY"),
-      build_chat_args = function(config) list(
-        base_url = config$base_url,
-        credentials = tracked_llm_credentials(config$credentials),
-        api_key = if (identical(config$auth_mode, "api_key")) {
-          config$api_key
-        } else NULL
-      ),
-      build_models_args = function(config) list(
-        base_url = config$base_url,
-        credentials = tracked_llm_credentials(config$credentials),
-        api_key = if (identical(config$auth_mode, "api_key")) {
-          config$api_key
-        } else NULL
-      ),
+      build_chat_args = llm_key_args,
+      build_models_args = llm_key_args,
       normalize_config = function(config) {
         config$base_url <- llm_scalar_url(config$base_url, "base_url")
         # `ambient` deliberately selects ellmer's ordered Google credential
         # chain. `api_key` must not silently degrade into OAuth or application
         # default credentials, so it requires an explicit key or the presence
         # -- never the capture -- of a documented key variable.
-        if (identical(config$auth_mode, "api_key") &&
+        llm_config_abort_if(identical(config$auth_mode, "api_key") &&
             is.null(config$api_key) && is.null(config$credentials) &&
-            !llm_env_name_present(c("GOOGLE_API_KEY", "GEMINI_API_KEY"))) {
-          llm_config_abort(paste(
+            !llm_env_name_present(c("GOOGLE_API_KEY", "GEMINI_API_KEY")),
+          paste(
             "Gemini api_key auth_mode requires an explicit api_key or",
             "credentials callback, or GOOGLE_API_KEY or GEMINI_API_KEY in the",
             "environment; use auth_mode ambient for the Google credential chain"
           ))
-        }
         config
       },
-      endpoint_identity = function(config) config$base_url,
+      endpoint_identity = llm_config_base_url,
       auth_command = function(config) {
         if (identical(config$auth_mode %||% "ambient", "ambient")) {
           "gcloud auth application-default login"
-        } else NULL
+        }
       },
       access_context = function(config) {
         if (identical(config$auth_mode, "api_key")) {
@@ -602,11 +505,8 @@ build_llm_provider_registry <- function() {
         credentials = tracked_llm_credentials(config$credentials)
       ),
       normalize_config = function(config) {
-        if (!is.null(config$credentials)) {
-          llm_config_abort(
-            "Vertex chat uses Application Default Credentials; a credentials callback is not supported"
-          )
-        }
+        llm_config_abort_if(!is.null(config$credentials),
+          "Vertex chat uses Application Default Credentials; a credentials callback is not supported")
         config$project_id <- llm_scalar_string(
           config$project_id, "project_id", TRUE
         )
@@ -616,7 +516,7 @@ build_llm_provider_registry <- function() {
       endpoint_identity = function(config) {
         if (!is.null(config$project_id) && !is.null(config$location)) {
           paste0("vertex:", config$project_id, ":", config$location)
-        } else NULL
+        }
       },
       auth_command = function(config) "gcloud auth application-default login",
       access_context = function(config) {
@@ -640,7 +540,7 @@ build_llm_provider_registry <- function() {
         config$base_url <- llm_scalar_url(config$base_url, "base_url", TRUE)
         config
       },
-      endpoint_identity = function(config) config$base_url
+      endpoint_identity = llm_config_base_url
     ),
     posit = new_llm_provider_spec(
       id = "posit",
@@ -666,7 +566,7 @@ build_llm_provider_registry <- function() {
         config$cache <- llm_provider_cache(config$cache, "Posit")
         config
       },
-      endpoint_identity = function(config) config$base_url,
+      endpoint_identity = llm_config_base_url,
       access_context = function(config) {
         paste0(
           "gateway ", config$base_url %||% "<default>",
@@ -698,12 +598,9 @@ build_llm_provider_registry <- function() {
         # argument entirely so `chat_snowflake()` keeps its public
         # `snowflake_account()` default.
         config$account <- llm_scalar_string(config$account, "account")
-        if (!is.null(config$account) &&
-            !grepl("^[A-Za-z0-9][A-Za-z0-9_.-]*$", config$account)) {
-          llm_config_abort(
-            "Snowflake llm account must be one plain account identifier"
-          )
-        }
+        llm_config_abort_if(!is.null(config$account) &&
+            !grepl("^[A-Za-z0-9][A-Za-z0-9_.-]*$", config$account),
+          "Snowflake llm account must be one plain account identifier")
         config
       },
       inventory_available = function(config) FALSE,
@@ -833,19 +730,16 @@ ellmer_discovered_provider <- function(provider) {
       }
       if (provider == "cloudflare" && !is.null(config$account)) {
         config$account <- llm_scalar_string(config$account, "account")
-        if (!grepl("^[A-Za-z0-9][A-Za-z0-9_-]*$", config$account)) {
-          llm_config_abort("Cloudflare llm account must be one plain account identifier")
-        }
-        if (llm_installed_ellmer_version() < "0.5.1") {
-          llm_config_abort(c(
+        llm_config_abort_if(!grepl("^[A-Za-z0-9][A-Za-z0-9_-]*$", config$account),
+          "Cloudflare llm account must be one plain account identifier")
+        llm_config_abort_if(llm_installed_ellmer_version() < "0.5.1",
+          c(
             "Cloudflare's explicit account selector requires ellmer >= 0.5.1.",
             "i" = "Set CLOUDFLARE_ACCOUNT_ID and omit account on older ellmer versions."
           ))
-        }
       }
-      if (identical(config$auth_mode, "none") && !is.null(config$credentials)) {
-        llm_config_abort("Set auth_mode to api_key to use a credentials callback")
-      }
+      llm_config_abort_if(identical(config$auth_mode, "none") && !is.null(config$credentials),
+        "Set auth_mode to api_key to use a credentials callback")
       config
     },
     endpoint_identity = function(config) {
@@ -902,16 +796,14 @@ llm_assert_provider_available <- function(provider) {
 llm_provider_spec <- function(provider) {
   provider <- llm_scalar_string(provider, "provider", TRUE)
   spec <- llm_provider_spec_or_null(provider)
-  if (is.null(spec)) {
-    llm_config_abort("Unknown LLM provider {.val {provider}}")
-  }
+  llm_config_abort_if(is.null(spec), "Unknown LLM provider {.val {provider}}")
   spec
 }
 
 # Tolerant lookup for diagnostics that also run for adapters outside the
 # production registry, such as the offline `mock` adapter.
 llm_provider_spec_or_null <- function(provider) {
-  if (!is.character(provider) || length(provider) != 1L || is.na(provider)) {
+  if (!is_scalar_character(provider, TRUE)) {
     return(NULL)
   }
   provider <- llm_canonical_provider(provider)

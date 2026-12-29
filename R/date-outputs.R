@@ -156,7 +156,7 @@ parse_format_declaration <- function(text) {
 #' @return The upper-case format name without its period, or `NA_character_`.
 #' @noRd
 declared_date_format_name <- function(token) {
-  if (!is.character(token) || length(token) != 1L || is.na(token)) return(NA_character_)
+  if (!is_scalar_character(token, TRUE)) return(NA_character_)
   name <- toupper(sub("[.][0-9]*$", "", trimws(token)))
   if (is_sas_date_format(name)) name else NA_character_
 }
@@ -175,10 +175,10 @@ declared_date_format_name <- function(token) {
 #' @noRd
 declared_write_formats <- function(code) {
   code <- paste(code %||% "", collapse = "\n")
-  exprs <- if (nzchar(trimws(code))) tryCatch(parse(text = code, keep.source = FALSE), error = function(e) NULL)
+  exprs <- if (nzchar(trimws(code))) or_null(parse(text = code, keep.source = FALSE))
   if (is.null(exprs)) return(list())
   found <- list()
-  string <- function(x) is.character(x) && length(x) == 1L && !is.na(x)
+  string <- function(x) is_scalar_character(x, TRUE)
   # The parts of a call, without the empty argument of one such as x[, "a"].
   parts <- function(x) {
     x <- as.list(x)
@@ -216,7 +216,7 @@ declared_write_formats <- function(code) {
     }
     if (is.call(e) || is.expression(e) || is.pairlist(e)) for (child in parts(e)) visit(child)
   }
-  tryCatch(visit(exprs), error = function(e) NULL)
+  or_null(visit(exprs))
   found
 }
 
@@ -238,7 +238,7 @@ output_date_registry <- function(code = list()) {
       if (is.na(call$dataset) || is.null(call$formats)) next
       dates <- vapply(call$formats, declared_date_format_name, "")
       # A later write of the same dataset replaces what an earlier one stored.
-      registry[[call$dataset]] <- if (any(!is.na(dates))) dates[!is.na(dates)] else NULL
+      registry[[call$dataset]] <- if (any(!is.na(dates))) dates[!is.na(dates)]
     }
     if (length(registry)) registry else list()
   }, error = function(e) list())
@@ -331,11 +331,11 @@ check_declared_date_formats <- function(code, project) {
 #' @noRd
 reference_column_kinds <- function(path) {
   if (!is_scalar_character(path) || is.na(path) || !nzchar(path) || !file.exists(path) || dir.exists(path)) return(NULL)
-  data <- tryCatch(switch(tolower(tools::file_ext(path)),
+  data <- or_null(switch(tolower(tools::file_ext(path)),
     rds = readRDS(path),
     xpt = haven::read_xpt(path, n_max = 0L),
     sas7bdat = haven::read_sas(path, n_max = 0L),
-    NULL), error = function(e) NULL)
+    NULL))
   if (!inherits(data, "data.frame")) return(NULL)
   stats::setNames(vapply(data, col_kind, character(1)), tolower(names(data)))
 }

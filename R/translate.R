@@ -135,11 +135,11 @@ sas_translate <- function(
   max_parallel_translations = NULL
 ) {
   if (!is.null(max_parallel_translations)) max_parallel_translations <- normalize_max_parallel_translations(max_parallel_translations)
-  max_bundle_repair_rounds <- bundle_repair_limit(max_bundle_repair_rounds,
+  max_bundle_repair_rounds <- count_limit(max_bundle_repair_rounds,
     "max_bundle_repair_rounds", allow_null = TRUE)
-  max_bundle_repairs_per_component <- bundle_repair_limit(max_bundle_repairs_per_component,
+  max_bundle_repairs_per_component <- count_limit(max_bundle_repairs_per_component,
     "max_bundle_repairs_per_component")
-  max_program_repair_rounds <- bundle_repair_limit(max_program_repair_rounds, "max_program_repair_rounds")
+  max_program_repair_rounds <- count_limit(max_program_repair_rounds, "max_program_repair_rounds")
   agent_evidence <- if (is.character(agent_evidence)) match.arg(agent_evidence, c("code_only", "bounded")) else "code_only"
 
   # Resolve budget and configuration before output/cache writes or providers.
@@ -167,7 +167,8 @@ sas_translate <- function(
   translation_limit <- setup$max_parallel_translations
   dir.create(paths$state, recursive = TRUE, showWarnings = FALSE)
   run_lock <- filelock::lock(file.path(paths$state, "run.lock"), timeout = 0)
-  if (is.null(run_lock)) cli::cli_abort("Another migration is using this output directory", class = "sas2r_run_locked")
+  abort_if(is.null(run_lock),
+    "Another migration is using this output directory", "sas2r_run_locked")
   on.exit(filelock::unlock(run_lock), add = TRUE)
   if (isTRUE(resume) && file.exists(budget$ledger_path)) {
     reconstruct_usage_budget(budget, read_usage_records(budget$ledger_path))
@@ -185,8 +186,8 @@ sas_translate <- function(
     flush(stderr())
   }
   require_complete_pipeline(setup$plan$pipeline)
-  if (!nrow(setup$plan$schedule)) cli::cli_abort("No active source code is available to translate.",
-    class = "sas2r_no_translation_source")
+  abort_if(!nrow(setup$plan$schedule),
+    "No active source code is available to translate.", "sas2r_no_translation_source")
   readiness_lines <- readiness_warning_lines(setup$project$readiness)
   if (length(readiness_lines)) {
     cli::cli_inform("Translation will continue with preflight warnings:")
@@ -305,7 +306,7 @@ sas_translate <- function(
   bundle_dir <- paths$bundle
   state$bundle_dir <- bundle_dir
   state$saved_outputs <- materialize_run_outputs(state)
-  outputs_dir <- if (length(state$saved_outputs)) paths$outputs else NULL
+  outputs_dir <- if (length(state$saved_outputs)) paths$outputs
   state$outputs_dir <- outputs_dir
 
   # Preserve bundle assessment unless drafting/check failures prevent it.
@@ -328,16 +329,16 @@ sas_translate <- function(
     state$status_reason <- "Execution disabled (execute = FALSE); outputs unverified"
   }
 
-  # A run whose LLM calls failed must not read like a successful deterministic
-  # run: name the components that kept the baseline because the agent was
-  # unreachable.
-  degraded <- state$diagnostics$agent_degraded %||% list()
-  if (length(degraded)) {
+  # agent_degraded records the initial translation. Only a fallback still
+  # selected after repair and bundle selection affects the final status.
+  retained <- Filter(function(rev) identical(revision_origin(rev), "rule_based_model_unavailable"),
+    state$selected_revisions)
+  if (length(retained)) {
     if (state$status %in% c("migration_ready", "validated")) state$status <- state$current_run_status <- "needs_review"
     note <- sprintf(
       "LLM agent unavailable for %d component(s) (%s); deterministic baseline kept",
-      length(degraded),
-      paste(unique(unlist(degraded)), collapse = ", ")
+      length(retained),
+      paste(unique(vapply(retained, `[[`, "", "agent_status")), collapse = ", ")
     )
     state$status_reason <- if (is.null(state$status_reason) ||
                                !nzchar(state$status_reason %||% "")) {
@@ -396,7 +397,7 @@ sas_translate <- function(
   }, error = function(error) {
     state <- error$migration_state %||% state
     if (identical(stage, "preflight") && inherits(error, c("sas2r_invalid_argument",
-        "sas2r_config_error", "sas2r_llm_config_error", "sas2r_output_contract_error", "sas2r_budget_config_error", "sas2r_run_locked"))) stop(error)
+        "sas2r_config_error", "sas2r_stale_project", "sas2r_llm_config_error", "sas2r_output_contract_error", "sas2r_budget_config_error", "sas2r_run_locked"))) stop(error)
     if (stage %in% c("translation", "bundle execution and repair"))
       state$package_bug_diagnosis <- migration_package_bug_diagnosis(state, llm = resolved_llm,
         failure = error, stage = stage)
@@ -413,7 +414,7 @@ sas_translate <- function(
         partial <- snapshot_selected_bundle(state, file.path(paths$diagnostics, "partial_bundle"))
         materialize_user_bundle(partial, paths$bundle, state$project)
       }
-      state$bundle_dir <- if (dir.exists(paths$bundle)) paths$bundle else NULL
+      state$bundle_dir <- if (dir.exists(paths$bundle)) paths$bundle
       write_migration_report(state, emit_outcome = TRUE)
       message("Blocked run: ", paths$start_here)
     }, error = function(report_error) {
@@ -447,7 +448,7 @@ print.sas2r_translation <- function(x, ...) {
 
   if (length(x$component_evidence) > 0L) {
     levels <- vapply(x$component_evidence, function(h) {
-      ev <- tryCatch(current_component_evidence(h), error = function(e) NULL)
+      ev <- or_null(current_component_evidence(h))
       ev$level %||% ev$evidence_level %||% "pending"
     }, character(1))
     tab <- table(levels)
@@ -497,11 +498,12 @@ print.sas2r_translation <- function(x, ...) {
 sas_write <- function(x, dir, overwrite = FALSE) {
   stopifnot(inherits(x, "sas2r_translation"))
   if (dir.exists(dir) && length(list.files(dir, all.files = TRUE, no.. = TRUE))) {
-    if (!isTRUE(overwrite) || !file.exists(file.path(dir, ".sas2r-export")))
-      cli::cli_abort("Destination is not empty; choose an empty directory or use overwrite = TRUE for a previous sas2r export", class = "sas2r_export_exists")
-    manifest <- tryCatch(read_json_record(file.path(dir, ".sas2r-export")), error = function(e) NULL)
-    if (is.null(manifest$files)) cli::cli_abort(
-      "This older export has no file inventory; choose a new empty destination", class = "sas2r_export_exists")
+    abort_if(!isTRUE(overwrite) || !file.exists(file.path(dir, ".sas2r-export")),
+      "Destination is not empty; choose an empty directory or use overwrite = TRUE for a previous sas2r export",
+      "sas2r_export_exists")
+    manifest <- or_null(read_json_record(file.path(dir, ".sas2r-export")))
+    abort_if(is.null(manifest$files),
+      "This older export has no file inventory; choose a new empty destination", "sas2r_export_exists")
     staged <- tempfile("sas2r-export-")
     on.exit(unlink(staged, recursive = TRUE), add = TRUE)
     sas_write(x, staged)
@@ -515,15 +517,16 @@ sas_write <- function(x, dir, overwrite = FALSE) {
     })))
     conflicts <- unique(c(conflicts, parents[file.exists(file.path(dir, parents)) & !dir.exists(file.path(dir, parents))],
       next_files[dir.exists(file.path(dir, next_files))]))
-    if (length(conflicts)) cli::cli_abort("Export conflicts with unrelated destination paths: {.val {conflicts}}", class = "sas2r_export_exists")
+    abort_if(length(conflicts),
+      "Export conflicts with unrelated destination paths: {.val {conflicts}}", "sas2r_export_exists")
     # Remove files, never recursively remove directories a person may have used.
     owned <- file.path(dir, manifest$files)
     unlink(owned[!dir.exists(owned)])
     for (file in c(next_files, ".sas2r-export")) {
       target <- file.path(dir, file)
       dir.create(dirname(target), recursive = TRUE, showWarnings = FALSE)
-      if (!file.copy(file.path(staged, file), target, overwrite = TRUE))
-        cli::cli_abort("Could not export {.file {target}}", class = "sas2r_write_failed")
+      abort_if(!file.copy(file.path(staged, file), target, overwrite = TRUE),
+        "Could not export {.file {target}}", "sas2r_write_failed")
     }
     return(invisible(dir))
   }
@@ -577,9 +580,8 @@ sas_write <- function(x, dir, overwrite = FALSE) {
 sas_code <- function(x, file = 1L) {
   stopifnot(inherits(x, "sas2r_translation"))
   b_dir <- x$bundle_dir
-  if (is.null(b_dir) || !dir.exists(b_dir)) {
-    cli::cli_abort("Bundle directory not found: {.file {b_dir}}", class = "sas2r_file_not_found")
-  }
+  abort_if(is.null(b_dir) || !dir.exists(b_dir),
+    "Bundle directory not found: {.file {b_dir}}", "sas2r_file_not_found")
 
   all_files <- list.files(b_dir, pattern = "\\.R$", recursive = TRUE, full.names = TRUE)
   run_order_path <- file.path(b_dir, "run-order.json")
@@ -592,16 +594,14 @@ sas_code <- function(x, file = 1L) {
                               startsWith(all_files, paste0(b_dir, "/macros/"))]
     all_files <- prog_files
   }
-  if (!length(prog_files)) {
-    cli::cli_abort("No program code generated in {.file {b_dir}}", class = "sas2r_file_not_found")
-  }
+  abort_if(!length(prog_files),
+    "No program code generated in {.file {b_dir}}", "sas2r_file_not_found")
 
   target <- NULL
   if (is.numeric(file)) {
     idx <- as.integer(file)
-    if (idx < 1L || idx > length(prog_files)) {
-      cli::cli_abort("File index {file} out of range (1..{length(prog_files)})", class = "sas2r_file_not_found")
-    }
+    abort_if(idx < 1L || idx > length(prog_files),
+      "File index {file} out of range (1..{length(prog_files)})", "sas2r_file_not_found")
     target <- prog_files[[idx]]
   } else if (is.character(file)) {
     rel_paths <- substring(all_files, nchar(b_dir) + 2L)
@@ -622,9 +622,8 @@ sas_code <- function(x, file = 1L) {
       character(0)
     }
 
-    if (length(matched) == 0L) {
-      cli::cli_abort("File {.val {file}} not found in bundle directory {.file {b_dir}}", class = "sas2r_file_not_found")
-    }
+    abort_if(length(matched) == 0L,
+      "File {.val {file}} not found in bundle directory {.file {b_dir}}", "sas2r_file_not_found")
     target <- matched[[1L]]
   } else {
     cli::cli_abort("file must be an integer index or character file/component name", class = "sas2r_invalid_argument")

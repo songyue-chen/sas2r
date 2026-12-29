@@ -126,7 +126,7 @@ repair_bundle_component <- function(state, packet, attempt_rec, round, prior_rep
       list(list(component_id = primary_cid, revision_id = fixed_rev$revision_id,
         reference_triggered_review = reference_triggered,
         revisions = rejected_revisions,
-        r_path = fixed_rev$r_path, helper_path = if (has_helper_patch) hp_dest else NULL,
+        r_path = fixed_rev$r_path, helper_path = if (has_helper_patch) hp_dest,
         errors = rejection)))
     signal_bundle_event("bundle_repair_rejected", component_id = primary_cid,
       attempt_id = attempt_rec$attempt_id, reason = paste(rejection, collapse = "; "))
@@ -170,18 +170,6 @@ bundle_repair_outcome <- function(state, attempt, revision, reference_triggered,
     reference_triggered_review = reference_triggered,
     diagnosis = revision$diagnosis, remaining_uncertainty = revision$remaining_uncertainty,
     evidence_ids = revision$evidence_ids, rejection_reasons = rejection_reasons)
-}
-
-# Repair ceilings are counts, not timeouts or unlimited-loop switches.
-bundle_repair_limit <- function(value, name, allow_null = FALSE) {
-  if (is.null(value) && allow_null) return(NULL)
-  if (!is.numeric(value) || length(value) != 1L || is.na(value) ||
-      !is.finite(value) || value < 0 || value != floor(value) ||
-      value > .Machine$integer.max) {
-    cli::cli_abort("{.arg {name}} must be a non-negative finite integer",
-                   class = "sas2r_invalid_argument")
-  }
-  as.integer(value)
 }
 
 # A failed authoritative run remains failed. Diagnose unvisited branches using
@@ -232,7 +220,7 @@ collect_bundle_diagnostics <- function(state, attempt) {
 # and dynamic/ambiguous calls stay on the existing caller repair path.
 runtime_callee_component <- function(state, caller, condition) {
   text <- execution_call_text(condition$call)
-  call <- if (!is.null(text)) tryCatch(parse(text = text), error = function(e) NULL)
+  call <- if (!is.null(text)) or_null(parse(text = text))
   call_names <- unique(c(rev(condition$call_names), execution_call_names(call)))
   if (!length(call_names)) return(NULL)
   related <- intersect(context_component_dependencies(state$graph, caller), names(state$selected_revisions))
@@ -246,7 +234,7 @@ runtime_callee_component <- function(state, caller, condition) {
         error = function(e) list())
       name %in% names(definitions)
     }, related)
-    if (length(candidates)) return(if (length(candidates) == 1L) candidates[[1L]] else NULL)
+    if (length(candidates)) return(if (length(candidates) == 1L) candidates[[1L]])
   }
   NULL
 }
@@ -418,7 +406,7 @@ bundle_repair_queue <- function(state, attempt, assessment, diagnostic,
     history <- state$histories[[cid]]
     active <- current_component_evidence(history)
     reviews <- Filter(function(ev) identical(ev$type, "review_completed"), active$events %||% list())
-    review <- if (length(reviews)) reviews[[length(reviews)]] else NULL
+    review <- if (length(reviews)) reviews[[length(reviews)]]
     pending_review <- identical(component_review_verdict(history), "repair_required") &&
       length(source_grounded_review_findings(review)) > 0L
     checks <- state$selected_revisions[[cid]]$checks

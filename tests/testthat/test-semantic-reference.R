@@ -24,15 +24,10 @@ test_that("semantic reference corpus preserves values or explicitly defers a who
       env$lib_read <- function(libref, member) semantic_frame(file.path(dir, paste0(member, ".csv")))
       actual <- NULL
       env$lib_write <- function(df, libref, member) { actual <<- df; invisible(df) }
-      if (case$status == "runtime_deferred") {
-        expect_error(eval(parse(text = code$code), env), "duplicate keys with shared non-key columns")
-        expect_null(actual)
-      } else {
-        expect_no_error(eval(parse(text = code$code), env))
-        expect_equal(as.data.frame(actual), expected, ignore_attr = TRUE, info = case$id)
-        for (nm in intersect(names(expected), c("flag", "lt", "eq", "gt"))) {
-          expect_type(actual[[nm]], "double")
-        }
+      expect_no_error(eval(parse(text = code$code), env))
+      expect_equal(as.data.frame(actual), expected, ignore_attr = TRUE, info = case$id)
+      for (nm in intersect(names(expected), c("flag", "lt", "eq", "gt"))) {
+        expect_type(actual[[nm]], "double")
       }
     }
     # Optional real-SAS collection is an independent comparison, never generated

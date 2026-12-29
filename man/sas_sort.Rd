@@ -4,7 +4,7 @@
 \alias{sas_sort}
 \title{Sort a dataset the way PROC SORT does}
 \usage{
-sas_sort(df, by, descending = character(), ...)
+sas_sort(df, by, descending = character(), nodupkey = FALSE, ...)
 }
 \arguments{
 \item{df}{A data frame.}
@@ -13,10 +13,16 @@ sas_sort(df, by, descending = character(), ...)
 
 \item{descending}{Character vector of those BY variables to sort descending.}
 
+\item{nodupkey}{\code{TRUE} for \verb{PROC SORT NODUPKEY}: after sorting, keep the
+first row of each BY value. BY values are equal as SAS compares them:
+trailing blanks are ignored, a blank character value equals a missing
+one, and special missing values are distinct.}
+
 \item{...}{Ignored.}
 }
 \value{
-\code{df} reordered.
+\code{df} reordered, without the later rows of a repeated BY value when
+\code{nodupkey} is \code{TRUE}.
 }
 \description{
 Stable, with missing values lowest under SAS collation; \code{by} is matched to
@@ -30,6 +36,7 @@ no rows to sort.
 \examples{
 sas_sort(data.frame(id = c(2, NA, 1)), by = "id")
 sas_sort(data.frame(id = c(2, NA, 1)), by = "id", descending = "id")
+sas_sort(data.frame(id = c("B", "A ", "A"), row = 1:3), by = "id", nodupkey = TRUE)
 }
 \seealso{
 Other runtime helpers:

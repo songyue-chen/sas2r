@@ -12,6 +12,45 @@ USAGE_TOTAL_TOKEN_FIELDS <- c(
   "total_input_tokens", "total_output_tokens", "total_tokens"
 )
 
+# The record type that closes a tool call, by outcome.
+USAGE_TOOL_OUTCOMES <- c(
+  completed = "tool_executed", refused = "tool_refused", failed = "tool_failed"
+)
+
+# What the ledger adds up over a run, and which counts start at zero.
+USAGE_SUMMED_TOKENS <- c(USAGE_TOKEN_FIELDS, USAGE_TOTAL_TOKEN_FIELDS)
+USAGE_CALL_COUNTS <- c(
+  "request_count", "retry_count", "tool_request_count", "tool_count",
+  "tool_completed_count", "tool_refused_count", "tool_failed_count"
+)
+
+nonnegative_number_or_zero <- function(value) {
+  value <- nonnegative_number_or_na(value)
+  if (is.na(value)) 0 else value
+}
+
+usage_records_of <- function(records, type) {
+  Filter(function(record) identical(record$record_type, type), records)
+}
+
+usage_has_summary <- function(records, run_id) {
+  any(vapply(usage_records_of(records, "run_summary"),
+             function(record) identical(record$run_id, run_id), logical(1)))
+}
+
+# Add one request's cost and tokens to the running totals.
+add_usage_totals <- function(budget, amount, status, usage) {
+  if (status %in% USAGE_COST_STATES && !identical(status, "unknown") && !is.na(amount)) {
+    kind <- if (identical(status, "billed_amount")) "billed_amount" else "estimated_amount"
+    for (field in c("known_amount", kind)) budget[[field]] <- budget[[field]] + amount
+  } else {
+    budget$unknown_count <- budget$unknown_count + 1L
+  }
+  for (field in USAGE_SUMMED_TOKENS) {
+    budget[[field]] <- budget[[field]] + nonnegative_number_or_zero(usage[[field]])
+  }
+}
+
 usage_cache_read_rate <- function(total_input_tokens, cached_input_tokens) {
   total <- nonnegative_number_or_na(total_input_tokens)
   cached <- nonnegative_number_or_na(cached_input_tokens)
@@ -22,7 +61,7 @@ usage_cache_read_rate <- function(total_input_tokens, cached_input_tokens) {
 }
 
 usage_safe_request_failure_value <- function(value, allowed) {
-  if (!is.character(value) || length(value) != 1L || is.na(value) ||
+  if (!is_scalar_character(value, TRUE) ||
       !value %in% allowed) return(NULL)
   value
 }
@@ -46,13 +85,9 @@ new_usage_run_id <- function() {
 usage_limit <- function(value, name, integer = FALSE) {
   if (is.null(value) || identical(value, Inf)) return(Inf)
   value <- suppressWarnings(as.numeric(value))
-  if (length(value) != 1L || is.na(value) || value < 0 ||
-      (!is.finite(value) && !identical(value, Inf))) {
-    cli::cli_abort(
-      "usage limit {.field {name}} must be one non-negative number",
-      class = "sas2r_budget_config_error"
-    )
-  }
+  abort_if(length(value) != 1L || is.na(value) || value < 0 ||
+      (!is.finite(value) && !identical(value, Inf)),
+    "usage limit {.field {name}} must be one non-negative number", "sas2r_budget_config_error")
   if (integer && is.finite(value)) value <- floor(value)
   value
 }
@@ -62,10 +97,8 @@ normalize_usage_rates <- function(rates) {
   if (is.data.frame(rates)) {
     return(lapply(seq_len(nrow(rates)), function(i) as.list(rates[i, , drop = FALSE])))
   }
-  if (!is.list(rates)) {
-    cli::cli_abort("pricing rates must be a list or data frame",
-                   class = "sas2r_budget_config_error")
-  }
+  abort_if(!is.list(rates),
+    "pricing rates must be a list or data frame", "sas2r_budget_config_error")
   if (length(rates) && !is.list(rates[[1]])) rates <- list(rates)
   rates
 }
@@ -82,15 +115,10 @@ new_usage_budget <- function(mode = c("observe", "soft", "strict"),
                              max_input_tokens = Inf,
                              max_output_tokens = Inf) {
   mode <- match.arg(mode)
-  if (!is.character(pricing_source) || length(pricing_source) != 1L ||
-      is.na(pricing_source) || !pricing_source %in% c(
+  abort_if(!is_scalar_character(pricing_source, TRUE) || !pricing_source %in% c(
         "adapter", "organization", "external"
-      )) {
-    cli::cli_abort(
-      "pricing_source must be adapter, organization, or external",
-      class = "sas2r_budget_config_error"
-    )
-  }
+      ),
+    "pricing_source must be adapter, organization, or external", "sas2r_budget_config_error")
   budget <- new.env(parent = emptyenv())
   budget$mode <- mode
   budget$max_usd <- usage_limit(max_usd, "max_usd")
@@ -99,45 +127,14 @@ new_usage_budget <- function(mode = c("observe", "soft", "strict"),
   budget$ledger_path <- ledger_path
   budget$run_id <- run_id %||% new_usage_run_id()
   budget$start_time <- Sys.time()
-  budget$max_calls <- usage_limit(max_calls, "max_calls", integer = TRUE)
-  budget$max_retries <- usage_limit(max_retries, "max_retries", integer = TRUE)
-  budget$max_tool_calls <- usage_limit(
-    max_tool_calls, "max_tool_calls", integer = TRUE
-  )
-  budget$max_wall_time <- usage_limit(max_wall_time, "max_wall_time")
-  budget$max_request_bytes <- usage_limit(
-    max_request_bytes, "max_request_bytes", integer = TRUE
-  )
-  budget$max_request_chars <- usage_limit(
-    max_request_chars, "max_request_chars", integer = TRUE
-  )
-  budget$max_input_tokens <- usage_limit(
-    max_input_tokens, "max_input_tokens", integer = TRUE
-  )
-  budget$max_output_tokens <- usage_limit(
-    max_output_tokens, "max_output_tokens", integer = TRUE
-  )
-  budget$known_amount <- 0
-  budget$billed_amount <- 0
-  budget$estimated_amount <- 0
-  budget$unknown_count <- 0L
-  budget$reserved_amount <- 0
+  for (name in c("max_calls", "max_retries", "max_tool_calls", "max_wall_time", "max_request_bytes",
+                 "max_request_chars", "max_input_tokens", "max_output_tokens")) {
+    budget[[name]] <- usage_limit(get(name), name, integer = name != "max_wall_time")
+  }
+  for (name in c(USAGE_CALL_COUNTS, "unknown_count")) budget[[name]] <- 0L
+  for (name in c("known_amount", "billed_amount", "estimated_amount", "reserved_amount",
+                 USAGE_SUMMED_TOKENS)) budget[[name]] <- 0
   budget$reservations <- list()
-  budget$request_count <- 0L
-  budget$retry_count <- 0L
-  budget$tool_request_count <- 0L
-  budget$tool_count <- 0L
-  budget$tool_completed_count <- 0L
-  budget$tool_refused_count <- 0L
-  budget$tool_failed_count <- 0L
-  budget$input_tokens <- 0
-  budget$output_tokens <- 0
-  budget$cached_input_tokens <- 0
-  budget$cache_write_tokens <- 0
-  budget$reasoning_tokens <- 0
-  budget$total_input_tokens <- 0
-  budget$total_output_tokens <- 0
-  budget$total_tokens <- 0
   budget$records <- list()
   budget$tool_events <- list()
   # Raw tool names may be needed transiently to reconcile a private pricing
@@ -157,10 +154,8 @@ new_usage_budget <- function(mode = c("observe", "soft", "strict"),
 }
 
 assert_usage_budget <- function(budget) {
-  if (!inherits(budget, "sas2r_usage_budget")) {
-    cli::cli_abort("expected a sas2r usage budget",
-                   class = "sas2r_budget_config_error")
-  }
+  abort_if(!inherits(budget, "sas2r_usage_budget"),
+    "expected a sas2r usage budget", "sas2r_budget_config_error")
   invisible(budget)
 }
 
@@ -220,12 +215,8 @@ sanitize_usage_metadata_strings <- function(value) {
 sanitize_usage_record <- function(record, redactor = redact_llm_secrets) {
   if (!is.function(redactor)) redactor <- redact_llm_secrets
   sanitized <- redactor(record)
-  if (!is.list(sanitized)) {
-    cli::cli_abort(
-      "usage audit redactor must return a metadata record",
-      class = "sas2r_llm_redaction_error"
-    )
-  }
+  abort_if(!is.list(sanitized),
+    "usage audit redactor must return a metadata record", "sas2r_llm_redaction_error")
   sanitize_usage_metadata_strings(sanitized)
 }
 
@@ -242,7 +233,7 @@ append_usage_record <- function(budget, record, redactor = NULL) {
     )
     dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
     lock <- filelock::lock(paste0(path, ".lock"), timeout = 10000)
-    if (is.null(lock)) cli::cli_abort("Usage ledger is busy", class = "sas2r_usage_ledger_error")
+    abort_if(is.null(lock), "Usage ledger is busy", "sas2r_usage_ledger_error")
     tryCatch(cat(as.character(json), "\n", file = path, append = TRUE, sep = ""),
              finally = filelock::unlock(lock))
   }
@@ -269,30 +260,12 @@ reconstruct_usage_budget <- function(budget, records) {
     !is.null(record$retry_of) && nzchar(record$retry_of)
   }, logical(1)))
   for (record in completed) {
-    amount <- nonnegative_number_or_na(
-      record$per_call_amount %||% record$amount_usd
-    )
-    status <- record$cost_status %||% "unknown"
-    if (status %in% USAGE_COST_STATES && !identical(status, "unknown") &&
-        !is.na(amount)) {
-      budget$known_amount <- budget$known_amount + amount
-      if (identical(status, "billed_amount")) {
-        budget$billed_amount <- budget$billed_amount + amount
-      } else {
-        budget$estimated_amount <- budget$estimated_amount + amount
-      }
-    } else {
-      budget$unknown_count <- budget$unknown_count + 1L
-    }
-    for (field in c(USAGE_TOKEN_FIELDS, USAGE_TOTAL_TOKEN_FIELDS)) {
-      value <- nonnegative_number_or_na(record[[field]])
-      if (!is.na(value)) budget[[field]] <- budget[[field]] + value
-    }
+    add_usage_totals(budget, nonnegative_number_or_na(record$per_call_amount %||% record$amount_usd),
+      record$cost_status %||% "unknown", record)
   }
   for (record in starts) {
     if (record$request_id %in% completed_ids) next
-    amount <- nonnegative_number_or_na(record$reserved_amount)
-    if (is.na(amount)) amount <- 0
+    amount <- nonnegative_number_or_zero(record$reserved_amount)
     budget$reservations[[record$request_id]] <- list(
       request_id = record$request_id,
       amount = amount,
@@ -308,9 +281,7 @@ reconstruct_usage_budget <- function(budget, records) {
     }
   }
   tool_events <- Filter(function(record) {
-    record$record_type %in% c(
-      "tool_attempted", "tool_executed", "tool_refused", "tool_failed"
-    ) &&
+    record$record_type %in% c("tool_attempted", USAGE_TOOL_OUTCOMES) &&
       is.character(record$tool_event_id) && length(record$tool_event_id) == 1L
   }, records)
   if (length(tool_events)) {
@@ -320,55 +291,24 @@ reconstruct_usage_budget <- function(budget, records) {
     tool_events <- tool_events[!duplicated(event_ids, fromLast = TRUE)]
   }
   budget$tool_events <- tool_events
-  summary_tool_request_counts <- vapply(Filter(function(record) {
-    identical(record$record_type, "run_summary")
-  }, records), function(record) {
-    value <- nonnegative_number_or_na(
-      record$tool_request_count %||% record$tool_count
-    )
-    if (is.na(value)) 0 else value
-  }, numeric(1))
-  budget$tool_request_count <- as.integer(max(
-    length(tool_events), summary_tool_request_counts, 0, na.rm = TRUE
-  ))
-  summary_tool_counts <- vapply(Filter(function(record) {
-    identical(record$record_type, "run_summary")
-  }, records), function(record) {
-    value <- nonnegative_number_or_na(record$tool_count)
-    if (is.na(value)) 0 else value
-  }, numeric(1))
-  admitted_events <- sum(!vapply(tool_events, function(record) {
-    isFALSE(record$admitted %||% TRUE)
-  }, logical(1)))
-  budget$tool_count <- as.integer(max(
-    admitted_events, summary_tool_counts, 0, na.rm = TRUE
-  ))
-  terminal_counts <- function(record_type, summary_field) {
-    event_count <- sum(vapply(tool_events, function(record) {
-      identical(record$record_type, record_type)
-    }, logical(1)))
-    summary_counts <- vapply(Filter(function(record) {
-      identical(record$record_type, "run_summary")
-    }, records), function(record) {
-      value <- nonnegative_number_or_na(record[[summary_field]])
-      if (is.na(value)) 0 else value
-    }, numeric(1))
-    as.integer(max(event_count, summary_counts, 0, na.rm = TRUE))
+  # A finished run's own summary can count calls whose events are not listed.
+  recorded_count <- function(events, count) {
+    summaries <- vapply(usage_records_of(records, "run_summary"),
+                        function(record) nonnegative_number_or_zero(count(record)), numeric(1))
+    as.integer(max(length(events), summaries, 0, na.rm = TRUE))
   }
-  budget$tool_completed_count <- terminal_counts(
-    "tool_executed", "tool_completed_count"
-  )
-  budget$tool_refused_count <- terminal_counts(
-    "tool_refused", "tool_refused_count"
-  )
-  budget$tool_failed_count <- terminal_counts(
-    "tool_failed", "tool_failed_count"
-  )
+  budget$tool_request_count <- recorded_count(tool_events, function(record) {
+    record$tool_request_count %||% record$tool_count
+  })
+  admitted <- Filter(function(record) !isFALSE(record$admitted %||% TRUE), tool_events)
+  budget$tool_count <- recorded_count(admitted, function(record) record$tool_count)
+  for (outcome in c("completed", "refused", "failed")) {
+    field <- paste0("tool_", outcome, "_count")
+    budget[[field]] <- recorded_count(usage_records_of(tool_events, USAGE_TOOL_OUTCOMES[[outcome]]),
+                                      function(record) record[[field]])
+  }
   budget$records <- records
-  budget$summary_written <- any(vapply(records, function(record) {
-    identical(record$record_type, "run_summary") &&
-      identical(record$run_id, budget$run_id)
-  }, logical(1)))
+  budget$summary_written <- usage_has_summary(records, budget$run_id)
   update_usage_remaining(budget)
   invisible(budget)
 }
@@ -379,9 +319,9 @@ request_text_metrics <- function(request) {
   if (!is.null(request$text_metrics)) return(request$text_metrics)
   tool_contracts <- lapply(request$tools %||% list(), function(tool) {
     list(
-      name = tool$name %||% NULL,
-      description = tool$description %||% NULL,
-      schema = tool$schema %||% NULL
+      name = tool$name,
+      description = tool$description,
+      schema = tool$schema
     )
   })
   payload <- list(
@@ -423,7 +363,12 @@ usage_rate_for_request <- function(budget, request, audit_context = list()) {
       rate_match_value(rate$region, region) &&
       rate_match_value(rate$service_tier %||% rate$tier, tier)
   }, budget$rates)
-  if (length(matches) == 1L) matches[[1]] else NULL
+  if (length(matches) == 1L) matches[[1]]
+}
+
+request_tool_names <- function(request) {
+  names <- vapply(request$tools %||% list(), function(tool) tool$name %||% "", character(1))
+  names[nzchar(names)]
 }
 
 complete_rate_dimensions <- function(rate, request, audit_context) {
@@ -432,29 +377,20 @@ complete_rate_dimensions <- function(rate, request, audit_context) {
     "cached_input_per_million", "cache_write_per_million",
     "reasoning_per_million"
   )
-  valid <- !is.null(rate) && all(vapply(numeric_dimensions, function(field) {
-    value <- scalar_number_or_na(rate[[field]])
-    !is.na(value) && value >= 0
-  }, logical(1))) && all(vapply(
+  priced <- function(rates, fields) {
+    all(vapply(fields, function(field) !is.na(nonnegative_number_or_na(rates[[field]])), logical(1)))
+  }
+  valid <- !is.null(rate) && priced(rate, numeric_dimensions) && all(vapply(
     c("currency", "source", "source_version", "effective_date"),
-    function(field) {
-      value <- rate[[field]]
-      is.character(value) && length(value) == 1L && !is.na(value) && nzchar(value)
-    }, logical(1)
+    function(field) is_scalar_character(rate[[field]]), logical(1)
   )) && identical(toupper(rate$currency), "USD")
   if (!valid) return(FALSE)
-  tool_names <- vapply(request$tools %||% list(), function(tool) {
-    tool$name %||% ""
-  }, character(1))
-  tool_names <- tool_names[nzchar(tool_names)]
+  tool_names <- request_tool_names(request)
   if (!length(tool_names)) return(TRUE)
   tool_rates <- rate$tool_rates
   max_tool_calls <- audit_context$max_tool_calls %||% Inf
   is.list(tool_rates) && all(tool_names %in% names(tool_rates)) &&
-    all(vapply(tool_names, function(name) {
-      value <- scalar_number_or_na(tool_rates[[name]])
-      !is.na(value) && value >= 0
-    }, logical(1))) && is.finite(max_tool_calls)
+    priced(tool_rates, tool_names) && is.finite(max_tool_calls)
 }
 
 rate_reservation_amount <- function(rate, input_tokens, output_tokens,
@@ -469,10 +405,7 @@ rate_reservation_amount <- function(rate, input_tokens, output_tokens,
       reasoning_tokens = output_tokens
     )
   } else {
-    usage <- lapply(USAGE_TOKEN_FIELDS, function(field) {
-      value <- nonnegative_number_or_na(actual_usage[[field]])
-      if (is.na(value)) 0 else value
-    })
+    usage <- lapply(USAGE_TOKEN_FIELDS, function(field) nonnegative_number_or_zero(actual_usage[[field]]))
     names(usage) <- USAGE_TOKEN_FIELDS
   }
   amount <- (
@@ -482,28 +415,19 @@ rate_reservation_amount <- function(rate, input_tokens, output_tokens,
       usage$cache_write_tokens * rate$cache_write_per_million +
       usage$reasoning_tokens * rate$reasoning_per_million
   ) / 1e6
-  tool_names <- vapply(request$tools %||% list(), function(tool) {
-    tool$name %||% ""
-  }, character(1))
-  tool_names <- tool_names[nzchar(tool_names)]
+  tool_names <- request_tool_names(request)
   if (length(tool_names)) {
+    tool_rate <- function(names) {
+      vapply(names, function(name) scalar_number_or_na(rate$tool_rates[[name]]), numeric(1))
+    }
     if (is.null(actual_usage)) {
       max_tool_calls <- audit_context$max_tool_calls %||% 0
-      max_rate <- max(vapply(tool_names, function(name) {
-        scalar_number_or_na(rate$tool_rates[[name]])
-      }, numeric(1)))
-      amount <- amount + max_tool_calls * max_rate
+      amount <- amount + max_tool_calls * max(tool_rate(tool_names))
     } else {
       actual_tools <- audit_context$actual_tool_names %||% character()
       actual_tools <- actual_tools[actual_tools %in% names(rate$tool_rates)]
-      if (length(actual_tools)) {
-        amount <- amount + sum(vapply(actual_tools, function(name) {
-          scalar_number_or_na(rate$tool_rates[[name]])
-        }, numeric(1)))
-      } else {
-        explicit_charge <- nonnegative_number_or_na(actual_usage$tool_charges)
-        if (!is.na(explicit_charge)) amount <- amount + explicit_charge
-      }
+      amount <- amount + if (length(actual_tools)) sum(tool_rate(actual_tools)) else
+        nonnegative_number_or_zero(actual_usage$tool_charges)
     }
   }
   amount
@@ -519,25 +443,25 @@ usage_budget_condition <- function(class, message, reason) {
 usage_reservation_quote <- function(budget, request, audit_context = list()) {
   assert_usage_budget(budget)
   metrics <- request_text_metrics(request)
-  retry_of <- audit_context$retry_of %||% request$retry_of %||% NULL
+  retry_of <- audit_context$retry_of %||% request$retry_of
   elapsed <- as.numeric(difftime(Sys.time(), budget$start_time, units = "secs"))
-  deny <- function(class, message, reason) list(
+  deny <- function(message, reason, class = "sas2r_budget_exhausted") list(
     ok = FALSE, error = usage_budget_condition(class, message, reason)
   )
   if (budget$request_count >= budget$max_calls) {
-    return(deny("sas2r_budget_exhausted", "LLM call ceiling reached", "calls"))
+    return(deny("LLM call ceiling reached", "calls"))
   }
   if (!is.null(retry_of) && budget$retry_count >= budget$max_retries) {
-    return(deny("sas2r_budget_exhausted", "LLM retry ceiling reached", "retries"))
+    return(deny("LLM retry ceiling reached", "retries"))
   }
   if (elapsed >= budget$max_wall_time) {
-    return(deny("sas2r_budget_exhausted", "LLM wall-time ceiling reached", "wall_time"))
+    return(deny("LLM wall-time ceiling reached", "wall_time"))
   }
   if (metrics$chars > budget$max_request_chars) {
-    return(deny("sas2r_budget_exhausted", "LLM request character ceiling exceeded", "request_chars"))
+    return(deny("LLM request character ceiling exceeded", "request_chars"))
   }
   if (metrics$bytes > budget$max_request_bytes) {
-    return(deny("sas2r_budget_exhausted", "LLM request byte ceiling exceeded", "request_bytes"))
+    return(deny("LLM request byte ceiling exceeded", "request_bytes"))
   }
   exact_input <- scalar_number_or_na(audit_context$exact_input_tokens)
   input_bound <- if (is.na(exact_input)) metrics$conservative_input_tokens else exact_input
@@ -547,17 +471,17 @@ usage_reservation_quote <- function(budget, request, audit_context = list()) {
     "exact_provider_tokenizer"
   }
   if (input_bound > budget$max_input_tokens) {
-    return(deny("sas2r_budget_exhausted", "LLM input ceiling exceeded", "input_tokens"))
+    return(deny("LLM input ceiling exceeded", "input_tokens"))
   }
   output_bound <- scalar_number_or_na(request$parameters$max_output_tokens)
   if (is.na(output_bound)) output_bound <- budget$max_output_tokens
   if (is.finite(budget$max_output_tokens) && is.finite(output_bound) &&
       output_bound > budget$max_output_tokens) {
-    return(deny("sas2r_budget_exhausted", "LLM output ceiling exceeded", "output_tokens"))
+    return(deny("LLM output ceiling exceeded", "output_tokens"))
   }
   if (identical(budget$mode, "soft") && is.finite(budget$max_usd) &&
       budget$known_amount >= budget$max_usd) {
-    return(deny("sas2r_budget_exhausted", "soft dollar threshold reached", "soft_dollars"))
+    return(deny("soft dollar threshold reached", "soft_dollars"))
   }
   rate <- usage_rate_for_request(budget, request, audit_context)
   amount <- 0
@@ -565,29 +489,23 @@ usage_reservation_quote <- function(budget, request, audit_context = list()) {
   if (identical(budget$mode, "strict")) {
     if (identical(budget$pricing_source, "external") && is.null(rate)) {
       return(deny(
-        "sas2r_budget_unmeterable",
         "strict dollar enforcement is unavailable for external pricing without organization rates",
-        "external_pricing"
+        "external_pricing", "sas2r_budget_unmeterable"
       ))
     }
     if (!is.finite(output_bound) || !complete_rate_dimensions(
       rate, request, audit_context
     )) {
       return(deny(
-        "sas2r_budget_unmeterable",
         "strict mode requires a finite provider output ceiling and complete organization rates",
-        "missing_rate_dimension"
+        "missing_rate_dimension", "sas2r_budget_unmeterable"
       ))
     }
     amount <- rate_reservation_amount(
       rate, input_bound, output_bound, request, audit_context
     )
     if (!is.finite(amount) || amount > budget$remaining_usd) {
-      return(deny(
-        "sas2r_budget_exhausted",
-        "strict worst-case reservation exceeds the remaining budget",
-        "strict_dollars"
-      ))
+      return(deny("strict worst-case reservation exceeds the remaining budget", "strict_dollars"))
     }
     cost_status <- "contract_estimate"
   }
@@ -605,28 +523,28 @@ usage_audit_identity <- function(budget, request, audit_context = list(),
     record_type = record_type,
     run_id = budget$run_id,
     request_id = request$request_id,
-    invocation_id = audit_context$invocation_id %||% NULL,
+    invocation_id = audit_context$invocation_id,
     parent_request_id = audit_context$parent_request_id %||%
-      request$parent_request_id %||% NULL,
-    retry_of = audit_context$retry_of %||% request$retry_of %||% NULL,
+      request$parent_request_id,
+    retry_of = audit_context$retry_of %||% request$retry_of,
     timestamp = usage_timestamp(),
     provider = audit_context$provider %||% "unknown",
-    endpoint = audit_context$endpoint %||% NULL,
+    endpoint = audit_context$endpoint,
     endpoint_region = audit_context$endpoint_region %||%
-      audit_context$region %||% NULL,
-    requested_model = request$model %||% audit_context$requested_model %||% NULL,
-    resolved_model = audit_context$resolved_model %||% request$model %||% NULL,
+      audit_context$region,
+    requested_model = request$model %||% audit_context$requested_model,
+    resolved_model = audit_context$resolved_model %||% request$model,
     agent = audit_context$agent %||% "agent",
     role = audit_context$role %||% audit_context$agent %||% "agent",
-    component_id = audit_context$component_id %||% NULL,
-    revision_id = audit_context$revision_id %||% NULL,
-    round = if (!is.null(audit_context$round)) as.integer(audit_context$round) else NULL,
-    attempt_id = audit_context$attempt_id %||% NULL,
-    prompt_hash = audit_context$prompt_hash %||% NULL,
-    skill_hash = audit_context$skill_hash %||% NULL,
+    component_id = audit_context$component_id,
+    revision_id = audit_context$revision_id,
+    round = if (!is.null(audit_context$round)) as.integer(audit_context$round),
+    attempt_id = audit_context$attempt_id,
+    prompt_hash = audit_context$prompt_hash,
+    skill_hash = audit_context$skill_hash,
     # Which unit the spend belongs to. Absent for run-level requests such as
     # the connectivity probe, which are not about any one unit.
-    unit_id = audit_context$unit_id %||% NULL,
+    unit_id = audit_context$unit_id,
     tier = request$tier %||% audit_context$tier %||% "frontier",
     service_tier = audit_context$service_tier %||% request$tier %||%
       audit_context$tier %||% "frontier",
@@ -635,11 +553,11 @@ usage_audit_identity <- function(budget, request, audit_context = list(),
     status = status,
     schema_name = request$schema_name,
     agent_schema_version = request$schema_version,
-    capability_version = audit_context$capability_version %||% NULL,
-    capability_hash = audit_context$capability_hash %||% NULL,
-    timeout_scope = audit_context$timeout_scope %||% NULL,
-    timeout_seconds = audit_context$timeout_seconds %||% NULL,
-    transport_max_tries = audit_context$transport_max_tries %||% NULL,
+    capability_version = audit_context$capability_version,
+    capability_hash = audit_context$capability_hash,
+    timeout_scope = audit_context$timeout_scope,
+    timeout_seconds = audit_context$timeout_seconds,
+    transport_max_tries = audit_context$transport_max_tries,
     cost_status = "unknown",
     currency = NULL,
     rate_source = NULL,
@@ -649,8 +567,18 @@ usage_audit_identity <- function(budget, request, audit_context = list(),
     per_call_amount = NA_real_,
     reserved_amount = reserved_amount,
     cumulative_amount = budget$known_amount,
-    skill_provenance = audit_context$skill_provenance %||% NULL
+    skill_provenance = audit_context$skill_provenance
   )
+}
+
+# Say which rate priced a record.
+with_rate_identity <- function(record, rate) {
+  record$currency <- rate$currency
+  record$rate_source <- rate$source
+  record$source_version <- rate$source_version
+  record$effective_date <- rate$effective_date
+  record$rate_dimensions <- names(rate)
+  record
 }
 
 reserve_usage_request <- function(budget, request, audit_context = list()) {
@@ -684,14 +612,10 @@ reserve_usage_request <- function(budget, request, audit_context = list()) {
     quote$output_bound
   } else NA_real_
   if (!is.null(quote$rate)) {
-    record$currency <- quote$rate$currency
-    record$rate_source <- quote$rate$source
-    record$source_version <- quote$rate$source_version
-    record$effective_date <- quote$rate$effective_date
-    record$rate_dimensions <- names(quote$rate)
+    record <- with_rate_identity(record, quote$rate)
   }
   append_usage_record(
-    budget, record, redactor = audit_context$.usage_redactor %||% NULL
+    budget, record, redactor = audit_context$.usage_redactor
   )
   budget$request_count <- budget$request_count + 1L
   if (!is.null(audit_context$retry_of %||% request$retry_of)) {
@@ -727,24 +651,23 @@ normalized_response_cost_record <- function(response) {
   if (is.null(status)) {
     status <- if (is.na(amount)) "unknown" else "catalog_estimate"
   }
-  if (!is.character(status) || length(status) != 1L || is.na(status) ||
+  if (!is_scalar_character(status, TRUE) ||
       !status %in% USAGE_COST_STATES) status <- "unknown"
   if (is.na(amount)) status <- "unknown"
   currency <- cost$currency %||% if (is.na(amount)) NULL else "USD"
   if (!is.na(amount) &&
-      (!is.character(currency) || length(currency) != 1L ||
-       is.na(currency) || !identical(toupper(currency), "USD"))) {
+      (!is_scalar_character(currency, TRUE) || !identical(toupper(currency), "USD"))) {
     status <- "unknown"
   }
   if (identical(status, "unknown")) amount <- NA_real_
   list(
     amount = amount, status = status,
     currency = if (identical(status, "unknown")) NULL else currency,
-    rate_source = cost$rate_source %||% cost$source %||% NULL,
-    source_version = cost$source_version %||% NULL,
-    effective_date = cost$effective_date %||% NULL,
-    rate_dimensions = cost$rate_dimensions %||% NULL,
-    provenance = cost$provenance %||% cost$source %||% NULL
+    rate_source = cost$rate_source %||% cost$source,
+    source_version = cost$source_version,
+    effective_date = cost$effective_date,
+    rate_dimensions = cost$rate_dimensions,
+    provenance = cost$provenance %||% cost$source
   )
 }
 
@@ -784,8 +707,7 @@ reconcile_usage_request <- function(budget, reservation, response) {
     actual_tool_names <- vapply(request_tool_events, function(event) {
       event_id <- event$tool_event_id %||% ""
       if (inherits(budget$tool_pricing_names, "environment") &&
-          is.character(event_id) && length(event_id) == 1L &&
-          !is.na(event_id) && nzchar(event_id)) {
+          is_scalar_character(event_id)) {
         return(get0(
           event_id, envir = budget$tool_pricing_names, inherits = FALSE,
           ifnotfound = event$tool_name %||% ""
@@ -796,8 +718,7 @@ reconcile_usage_request <- function(budget, reservation, response) {
     actual_tool_names <- actual_tool_names[nzchar(actual_tool_names)]
     if (!length(actual_tool_names) &&
         identical(response$action, "tool_call") &&
-        is.character(response$tool_name) && length(response$tool_name) == 1L &&
-        !is.na(response$tool_name) && nzchar(response$tool_name)) {
+        is_scalar_character(response$tool_name)) {
       actual_tool_names <- response$tool_name
     }
     actual_context$actual_tool_names <- actual_tool_names
@@ -806,131 +727,70 @@ reconcile_usage_request <- function(budget, reservation, response) {
       reservation$request, actual_context,
       actual_usage = usage
     )
-    input_accounting_status <- attr(
-      usage, "input_accounting_status", exact = TRUE
-    ) %||% "unavailable"
-    total_accounting_status <- attr(
-      usage, "total_accounting_status", exact = TRUE
-    ) %||% "unavailable"
+    mismatched <- function(side) {
+      identical(attr(usage, paste0(side, "_accounting_status"), exact = TRUE), "mismatch")
+    }
     complete_usage <- all(vapply(USAGE_TOKEN_FIELDS, function(field) {
       !is.na(nonnegative_number_or_na(usage[[field]]))
-    }, logical(1))) &&
-      !identical(input_accounting_status, "mismatch") &&
-      !identical(total_accounting_status, "mismatch")
+    }, logical(1))) && !mismatched("input") && !mismatched("total")
     cost$status <- if (complete_usage) "contract_estimate" else
       "incomplete_estimate"
     if (!complete_usage && identical(budget$mode, "strict")) {
       cost$amount <- max(cost$amount, held)
     }
-    cost$currency <- reservation$rate$currency
-    cost$rate_source <- reservation$rate$source
-    cost$source_version <- reservation$rate$source_version
-    cost$effective_date <- reservation$rate$effective_date
-    cost$rate_dimensions <- names(reservation$rate)
+    cost <- with_rate_identity(cost, reservation$rate)
     cost$provenance <- "organization pricing table"
   }
-  known_increment <- 0
-  billed_increment <- 0
-  estimated_increment <- 0
-  unknown_increment <- 0L
-  if (!is.na(cost$amount) && !identical(cost$status, "unknown")) {
-    known_increment <- cost$amount
-    if (identical(cost$status, "billed_amount")) {
-      billed_increment <- cost$amount
-    } else {
-      estimated_increment <- cost$amount
-    }
-  } else {
-    unknown_increment <- 1L
-  }
-  aggregate_fields <- c(USAGE_TOKEN_FIELDS, USAGE_TOTAL_TOKEN_FIELDS)
-  token_increments <- lapply(aggregate_fields, function(field) {
-    value <- nonnegative_number_or_na(usage[[field]])
-    if (is.na(value)) 0 else value
-  })
-  names(token_increments) <- aggregate_fields
-  next_known_amount <- budget$known_amount + known_increment
+  cost_known <- !is.na(cost$amount) && !identical(cost$status, "unknown")
   record <- usage_audit_identity(
     budget, reservation$request, reservation$audit_context,
     "request_completed", response$status %||% "failed",
     reservation$attempt, reserved_amount = held
   )
   record$resolved_model <- response$resolved_model %||% record$resolved_model
-  record$input_tokens <- nonnegative_number_or_na(usage$input_tokens)
-  record$output_tokens <- nonnegative_number_or_na(usage$output_tokens)
-  record$total_input_tokens <- nonnegative_number_or_na(
-    usage$total_input_tokens
-  )
-  record$total_output_tokens <- nonnegative_number_or_na(
-    usage$total_output_tokens
-  )
-  record$total_tokens <- nonnegative_number_or_na(usage$total_tokens)
-  record$cached_input_tokens <- nonnegative_number_or_na(usage$cached_input_tokens)
-  record$cache_write_tokens <- nonnegative_number_or_na(usage$cache_write_tokens)
-  record$reasoning_tokens <- nonnegative_number_or_na(usage$reasoning_tokens)
-  record$tool_charges <- nonnegative_number_or_na(usage$tool_charges)
+  for (field in c("input_tokens", "output_tokens", USAGE_TOTAL_TOKEN_FIELDS, "cached_input_tokens",
+                  "cache_write_tokens", "reasoning_tokens", "tool_charges")) {
+    record[[field]] <- nonnegative_number_or_na(usage[[field]])
+  }
   record$cache_read_rate <- usage_cache_read_rate(
     usage$total_input_tokens, usage$cached_input_tokens
   )
-  record$input_accounting_status <- attr(
-    usage, "input_accounting_status", exact = TRUE
-  ) %||% "unavailable"
-  record$input_accounting_delta_tokens <- scalar_number_or_na(attr(
-    usage, "input_accounting_delta_tokens", exact = TRUE
-  ))
-  record$total_accounting_status <- attr(
-    usage, "total_accounting_status", exact = TRUE
-  ) %||% "unavailable"
-  record$total_accounting_delta_tokens <- scalar_number_or_na(attr(
-    usage, "total_accounting_delta_tokens", exact = TRUE
-  ))
+  for (side in c("input_accounting", "total_accounting")) {
+    status_field <- paste0(side, "_status")
+    delta_field <- paste0(side, "_delta_tokens")
+    record[[status_field]] <- attr(usage, status_field, exact = TRUE) %||% "unavailable"
+    record[[delta_field]] <- scalar_number_or_na(attr(usage, delta_field, exact = TRUE))
+  }
   record$raw_usage_provenance <- attr(
     usage, "token_provenance", exact = TRUE
   ) %||% cost$provenance
   record$cost_provenance <- cost$provenance
   record$cost_status <- cost$status
-  record$currency <- cost$currency
-  record$rate_source <- cost$rate_source
-  record$source_version <- cost$source_version
-  record$effective_date <- cost$effective_date
-  record$rate_dimensions <- cost$rate_dimensions
+  for (field in c("currency", "rate_source", "source_version", "effective_date", "rate_dimensions")) {
+    record[[field]] <- cost[[field]]
+  }
   record$per_call_amount <- cost$amount
-  record$cumulative_amount <- next_known_amount
+  record$cumulative_amount <- budget$known_amount + if (cost_known) cost$amount else 0
   duration_ms <- (
     unname(proc.time()[["elapsed"]]) - reservation$started_elapsed
   ) * 1000
   record$duration_ms <- max(0, duration_ms)
-  if (identical(response$status, "failed")) {
-    record["error_class"] <- list(usage_safe_request_failure_value(
-      response$error$class %||% NULL, names(LLM_FAILURE_REASONS)
-    ))
-    allowed_reasons <- if (is.null(record$error_class)) {
-      character()
-    } else {
-      LLM_FAILURE_REASONS[[record$error_class]]
-    }
-    record["error_reason"] <- list(usage_safe_request_failure_value(
-      response$error$reason %||% NULL,
-      allowed_reasons
-    ))
-  } else {
-    record["error_class"] <- list(NULL)
-    record["error_reason"] <- list(NULL)
+  failed <- identical(response$status, "failed")
+  error_class <- if (failed) {
+    usage_safe_request_failure_value(response$error$class, names(LLM_FAILURE_REASONS))
   }
+  record["error_class"] <- list(error_class)
+  record["error_reason"] <- list(if (!is.null(error_class)) {
+    usage_safe_request_failure_value(response$error$reason, LLM_FAILURE_REASONS[[error_class]])
+  })
   record <- append_usage_record(
     budget, record,
-    redactor = reservation$audit_context$.usage_redactor %||% NULL
+    redactor = reservation$audit_context$.usage_redactor
   )
 
   budget$reserved_amount <- max(0, budget$reserved_amount - held)
   budget$reservations[[request_id]] <- NULL
-  budget$known_amount <- next_known_amount
-  budget$billed_amount <- budget$billed_amount + billed_increment
-  budget$estimated_amount <- budget$estimated_amount + estimated_increment
-  budget$unknown_count <- budget$unknown_count + unknown_increment
-  for (field in aggregate_fields) {
-    budget[[field]] <- budget[[field]] + token_increments[[field]]
-  }
+  add_usage_totals(budget, cost$amount, cost$status, usage)
   update_usage_remaining(budget)
   invisible(record)
 }
@@ -938,7 +798,7 @@ reconcile_usage_request <- function(budget, reservation, response) {
 apply_reconciled_usage_cost <- function(value, record) {
   amount <- nonnegative_number_or_na(record$per_call_amount)
   status <- record$cost_status %||% "unknown"
-  if (!is.character(status) || length(status) != 1L || is.na(status) ||
+  if (!is_scalar_character(status, TRUE) ||
       !status %in% USAGE_COST_STATES || is.na(amount)) {
     status <- "unknown"
     amount <- NA_real_
@@ -947,39 +807,21 @@ apply_reconciled_usage_cost <- function(value, record) {
     amount_usd = amount,
     status = status,
     currency = if (identical(status, "unknown")) NULL else record$currency,
-    source = record$rate_source %||% NULL,
-    source_version = record$source_version %||% NULL,
-    effective_date = record$effective_date %||% NULL,
-    rate_dimensions = record$rate_dimensions %||% NULL,
+    source = record$rate_source,
+    source_version = record$source_version,
+    effective_date = record$effective_date,
+    rate_dimensions = record$rate_dimensions,
     provenance = record$cost_provenance %||%
-      record$raw_usage_provenance %||% NULL
+      record$raw_usage_provenance
   )
   if (inherits(value, "sas2r_llm_response")) {
     value$cost <- cost
-    attr(value, "cost_usd") <- NULL
-    if (!is.na(amount)) attr(value, "cost_usd") <- amount
+    attr(value, "cost_usd") <- if (!is.na(amount)) amount
     return(value)
   }
-  for (attribute in c(
-    "cost_usd", "cost_status", "cost_currency", "cost_source",
-    "cost_source_version", "cost_effective_date", "cost_rate_dimensions",
-    "cost_provenance"
-  )) attr(value, attribute) <- NULL
-  if (!is.na(amount)) attr(value, "cost_usd") <- amount
-  attr(value, "cost_status") <- status
-  if (!is.null(cost$currency)) attr(value, "cost_currency") <- cost$currency
-  if (!is.null(cost$source)) attr(value, "cost_source") <- cost$source
-  if (!is.null(cost$source_version)) {
-    attr(value, "cost_source_version") <- cost$source_version
-  }
-  if (!is.null(cost$effective_date)) {
-    attr(value, "cost_effective_date") <- cost$effective_date
-  }
-  if (!is.null(cost$rate_dimensions)) {
-    attr(value, "cost_rate_dimensions") <- cost$rate_dimensions
-  }
-  if (!is.null(cost$provenance)) {
-    attr(value, "cost_provenance") <- cost$provenance
+  attr(value, "cost_usd") <- if (!is.na(amount)) amount
+  for (attribute in names(LLM_COST_ATTRIBUTES)) {
+    attr(value, attribute) <- cost[[LLM_COST_ATTRIBUTES[[attribute]]]]
   }
   value
 }
@@ -1004,13 +846,15 @@ prepare_budget_request <- function(request, budget) {
   request
 }
 
+requires_output_ceiling <- function(budget) {
+  identical(budget$mode, "strict") || is.finite(budget$max_output_tokens)
+}
+
 effective_output_ceiling_error <- function(budget, request, params) {
-  requires_output_enforcement <- identical(budget$mode, "strict") ||
-    is.finite(budget$max_output_tokens)
   requested_ceiling <- nonnegative_number_or_na(
     request$parameters$max_output_tokens
   )
-  if (!requires_output_enforcement || !is.finite(requested_ceiling)) {
+  if (!requires_output_ceiling(budget) || !is.finite(requested_ceiling)) {
     return(NULL)
   }
   effective_ceiling <- nonnegative_number_or_na(params$max_output_tokens)
@@ -1025,10 +869,7 @@ effective_output_ceiling_error <- function(budget, request, params) {
 }
 
 with_usage_managed_request <- function(llm) {
-  if (!inherits(llm, "sas2r_llm")) {
-    cli::cli_abort("expected a sas2r_llm adapter",
-                   class = "sas2r_llm_error")
-  }
+  abort_if(!inherits(llm, "sas2r_llm"), "expected a sas2r_llm adapter", "sas2r_llm_error")
   attr(llm, "usage_managed_request") <- TRUE
   llm
 }
@@ -1066,22 +907,21 @@ call_llm_transport <- function(llm, request, context) {
 .usage_attempt_scope$tool_audit_context <- NULL
 .usage_attempt_scope$native_meter <- NULL
 
-with_usage_attempt_callback <- function(callback, expr) {
-  previous <- .usage_attempt_scope$callback
-  .usage_attempt_scope$callback <- callback
-  on.exit(.usage_attempt_scope$callback <- previous, add = TRUE)
+with_usage_scope <- function(name, value, expr) {
+  previous <- .usage_attempt_scope[[name]]
+  assign(name, value, envir = .usage_attempt_scope)
+  on.exit(assign(name, previous, envir = .usage_attempt_scope), add = TRUE)
   expr
 }
+
+with_usage_attempt_callback <- function(callback, expr) with_usage_scope("callback", callback, expr)
 
 current_usage_attempt_callback <- function() {
   .usage_attempt_scope$callback
 }
 
 with_usage_tool_audit_context <- function(context, expr) {
-  previous <- .usage_attempt_scope$tool_audit_context
-  .usage_attempt_scope$tool_audit_context <- context
-  on.exit(.usage_attempt_scope$tool_audit_context <- previous, add = TRUE)
-  expr
+  with_usage_scope("tool_audit_context", context, expr)
 }
 
 current_usage_tool_audit_context <- function() {
@@ -1148,7 +988,7 @@ attempt_native_usage_transport <- function(request, provider, budget, context, t
     .usage_attempt_scope$tool_audit_context <- previous_context
   }, add = TRUE)
   raw <- tryCatch(transport(), error = identity)
-  meter$finish(if (inherits(raw, "condition")) raw else NULL)
+  meter$finish(if (inherits(raw, "condition")) raw)
   response <- normalize_provider_response(raw, request = request, provider = provider)
   amounts <- vapply(meter$records, function(record) nonnegative_number_or_na(record$per_call_amount), numeric(1))
   statuses <- vapply(meter$records, function(record) record$cost_status, "")
@@ -1162,10 +1002,8 @@ attempt_native_usage_transport <- function(request, provider, budget, context, t
 
 attempt_llm_request <- function(request, llm, usage_budget = NULL,
                                 audit_context = list()) {
-  if (!inherits(request, "sas2r_llm_request")) {
-    cli::cli_abort("attempt_llm_request requires a sas2r_llm_request",
-                   class = "sas2r_llm_request_error")
-  }
+  abort_if(!inherits(request, "sas2r_llm_request"),
+    "attempt_llm_request requires a sas2r_llm_request", "sas2r_llm_request_error")
   if (is.null(usage_budget)) usage_budget <- new_usage_budget()
   assert_usage_budget(usage_budget)
   request <- prepare_budget_request(request, usage_budget)
@@ -1180,7 +1018,7 @@ attempt_llm_request <- function(request, llm, usage_budget = NULL,
     endpoint = adapter_identity$endpoint %||% adapter_identity$base_url %||%
       llm$endpoint,
     endpoint_region = adapter_identity$region %||%
-      adapter_identity$location %||% NULL,
+      adapter_identity$location,
     requested_model = request$model %||% llm$model,
     resolved_model = request$model %||% llm$model,
     tier = request$tier,
@@ -1190,14 +1028,9 @@ attempt_llm_request <- function(request, llm, usage_budget = NULL,
   context <- utils::modifyList(
     context, llm$request_policy %||% list()
   )
-  requires_output_enforcement <- identical(usage_budget$mode, "strict") ||
-    is.finite(usage_budget$max_output_tokens)
-  if (requires_output_enforcement &&
+  if (requires_output_ceiling(usage_budget) &&
       is.finite(scalar_number_or_na(request$parameters$max_output_tokens))) {
-    capabilities <- tryCatch(
-      llm_request_capabilities(llm, request),
-      error = function(error) NULL
-    )
+    capabilities <- or_null(llm_request_capabilities(llm, request))
     if (is.null(capabilities) ||
         !identical(capabilities$max_output_tokens, "supported")) {
       error <- usage_budget_condition(
@@ -1326,13 +1159,13 @@ usage_value_fingerprint <- function(value) {
   )
 }
 
+usage_short_digest <- function(prefix, value) {
+  paste0(prefix, "_sha256_", substr(as.character(cli::hash_sha256(value)), 1L, 16L))
+}
+
 usage_safe_field_name <- function(name) {
-  if (!is.character(name) || length(name) != 1L || is.na(name)) {
-    name <- "<missing-field-name>"
-  }
-  paste0("field_sha256_", substr(
-    as.character(cli::hash_sha256(as.character(name)[1L])), 1L, 16L
-  ))
+  if (!is_scalar_character(name, TRUE)) name <- "<missing-field-name>"
+  usage_short_digest("field", name)
 }
 
 usage_safe_tool_name <- function(tool_name) {
@@ -1345,9 +1178,7 @@ usage_safe_tool_name <- function(tool_name) {
   if (tool_name %in% known_tools) {
     return(tool_name)
   }
-  paste0("tool_sha256_", substr(
-    as.character(cli::hash_sha256(tool_name)), 1L, 16L
-  ))
+  usage_short_digest("tool", tool_name)
 }
 
 USAGE_SAFE_RESULT_STATUSES <- c(
@@ -1369,14 +1200,12 @@ usage_safe_terminal_value <- function(value, allowed, prefix) {
   value <- as.character(value)[1L]
   if (!is.na(value) && value %in% allowed) return(value)
   if (is.na(value)) value <- "<missing-terminal-value>"
-  paste0(prefix, "_sha256_", substr(
-    as.character(cli::hash_sha256(value)), 1L, 16L
-  ))
+  usage_short_digest(prefix, value)
 }
 
 usage_tool_argument_digest <- function(arguments, tool_name = NULL,
                                        limit = 300L) {
-  if (is.null(arguments) || !length(arguments)) return(NULL)
+  if (!length(arguments)) return(NULL)
   if (!is.list(arguments)) {
     projected <- list(
       argument_count = length(arguments),
@@ -1384,13 +1213,8 @@ usage_tool_argument_digest <- function(arguments, tool_name = NULL,
     )
   } else {
     argument_names <- names(arguments) %||% rep("", length(arguments))
-    tool_key <- if (is.character(tool_name) && length(tool_name) == 1L &&
-                    !is.na(tool_name)) tool_name else ""
-    allowed <- if (tool_key %in% names(USAGE_TOOL_IDENTIFIER_ARGUMENTS)) {
-      USAGE_TOOL_IDENTIFIER_ARGUMENTS[[tool_key]]
-    } else {
-      character()
-    }
+    tool_key <- if (is_scalar_character(tool_name, TRUE)) tool_name else ""
+    allowed <- USAGE_TOOL_IDENTIFIER_ARGUMENTS[[tool_key]] %||% character()
     projected <- list(argument_count = length(arguments))
     for (field in intersect(argument_names, allowed)) {
       value <- arguments[[field]]
@@ -1415,10 +1239,7 @@ usage_tool_argument_digest <- function(arguments, tool_name = NULL,
       projected$argument_fingerprints <- fingerprints
     }
   }
-  text <- tryCatch(
-    jsonlite::toJSON(projected, auto_unbox = TRUE, null = "null", force = TRUE),
-    error = function(error) NULL
-  )
+  text <- or_null(jsonlite::toJSON(projected, auto_unbox = TRUE, null = "null", force = TRUE))
   if (is.null(text)) return(NULL)
   text <- as.character(text)[1]
   if (nchar(text) <= limit) return(text)
@@ -1434,43 +1255,37 @@ begin_usage_tool_call <- function(budget, tool_name = NULL,
   next_count <- budget$tool_count + as.integer(isTRUE(admitted))
   event_id <- paste0("tool_", new_request_id())
   started_at <- Sys.time()
-  pricing_tool_name <- if (is.character(tool_name) && length(tool_name) == 1L &&
-                           !is.na(tool_name) && nzchar(tool_name)) {
-    tool_name
-  } else {
-    NULL
-  }
   event <- append_usage_record(budget, list(
     record_type = "tool_attempted", run_id = budget$run_id,
     tool_event_id = event_id,
-    invocation_id = audit_context$invocation_id %||% NULL,
-    component_id = audit_context$component_id %||% NULL,
-    revision_id = audit_context$revision_id %||% NULL,
-    round = audit_context$round %||% NULL,
-    attempt_id = audit_context$attempt_id %||% NULL,
-    request_id = audit_context$request_id %||% NULL,
-    parent_request_id = audit_context$parent_request_id %||% NULL,
+    invocation_id = audit_context$invocation_id,
+    component_id = audit_context$component_id,
+    revision_id = audit_context$revision_id,
+    round = audit_context$round,
+    attempt_id = audit_context$attempt_id,
+    request_id = audit_context$request_id,
+    parent_request_id = audit_context$parent_request_id,
     timestamp = usage_timestamp(started_at),
     tool_name = usage_safe_tool_name(tool_name),
     tool_arguments = usage_tool_argument_digest(arguments, tool_name),
     tool_request_count = next_request_count,
     tool_count = next_count,
     admitted = isTRUE(admitted),
-    provider = audit_context$provider %||% NULL,
-    requested_model = audit_context$requested_model %||% NULL,
-    resolved_model = audit_context$resolved_model %||% NULL,
-    agent = audit_context$agent %||% NULL,
-    unit_id = audit_context$unit_id %||% NULL,
-    tier = audit_context$tier %||% NULL,
-    purpose = audit_context$purpose %||% NULL,
-    phase = audit_context$phase %||% NULL,
+    provider = audit_context$provider,
+    requested_model = audit_context$requested_model,
+    resolved_model = audit_context$resolved_model,
+    agent = audit_context$agent,
+    unit_id = audit_context$unit_id,
+    tier = audit_context$tier,
+    purpose = audit_context$purpose,
+    phase = audit_context$phase,
     status = "attempted"
   ))
   budget$tool_request_count <- next_request_count
   budget$tool_count <- next_count
   budget$tool_events[[length(budget$tool_events) + 1L]] <- event
-  if (!is.null(pricing_tool_name)) {
-    assign(event_id, pricing_tool_name, envir = budget$tool_pricing_names)
+  if (is_scalar_character(tool_name)) {
+    assign(event_id, tool_name, envir = budget$tool_pricing_names)
   }
   invisible(list(
     tool_event_id = event_id,
@@ -1530,20 +1345,14 @@ complete_usage_tool_call <- function(budget, reservation,
   outcome <- match.arg(outcome)
   event_id <- reservation$tool_event_id
   already_done <- any(vapply(budget$records, function(record) {
-    identical(record$tool_event_id %||% NULL, event_id) &&
-      record$record_type %in% c("tool_executed", "tool_refused", "tool_failed")
+    identical(record$tool_event_id, event_id) &&
+      record$record_type %in% USAGE_TOOL_OUTCOMES
   }, logical(1)))
   if (already_done) return(invisible(NULL))
 
-  terminal_type <- switch(
-    outcome,
-    completed = "tool_executed",
-    refused = "tool_refused",
-    failed = "tool_failed"
-  )
   completed_at <- Sys.time()
   event <- reservation$event
-  event$record_type <- terminal_type
+  event$record_type <- USAGE_TOOL_OUTCOMES[[outcome]]
   event$timestamp <- usage_timestamp(completed_at)
   event$status <- outcome
   event$outcome <- outcome
@@ -1559,7 +1368,7 @@ complete_usage_tool_call <- function(budget, reservation,
   event <- append_usage_record(budget, event)
 
   matched <- which(vapply(budget$tool_events, function(candidate) {
-    identical(candidate$tool_event_id %||% NULL, event_id)
+    identical(candidate$tool_event_id, event_id)
   }, logical(1)))
   if (length(matched)) budget$tool_events[[matched[[1L]]]] <- event
   counter <- paste0("tool_", outcome, "_count")
@@ -1584,37 +1393,17 @@ usage_budget_allows_future <- function(budget) {
 finalize_usage_run <- function(budget, terminal_status = "completed") {
   assert_usage_budget(budget)
   if (isTRUE(budget$summary_written)) return(invisible(NULL))
-  existing <- c(
-    budget$records,
-    if (!is.null(budget$ledger_path) && file.exists(budget$ledger_path)) {
-      read_usage_records(budget$ledger_path)
-    } else list()
-  )
-  if (any(vapply(existing, function(record) {
-    identical(record$record_type, "run_summary") &&
-      identical(record$run_id, budget$run_id)
-  }, logical(1)))) {
+  recorded <- if (!is.null(budget$ledger_path)) read_usage_records(budget$ledger_path)
+  if (usage_has_summary(c(budget$records, recorded), budget$run_id)) {
     budget$summary_written <- TRUE
     return(invisible(NULL))
   }
-  record <- list(
+  totals <- c(USAGE_CALL_COUNTS, "input_tokens", "output_tokens", USAGE_TOTAL_TOKEN_FIELDS,
+              "cached_input_tokens", "cache_write_tokens", "reasoning_tokens")
+  record <- c(list(
     record_type = "run_summary", schema_version = "usage-ledger-v1",
-    run_id = budget$run_id, timestamp = usage_timestamp(),
-    request_count = budget$request_count,
-    retry_count = budget$retry_count,
-    tool_request_count = budget$tool_request_count,
-    tool_count = budget$tool_count,
-    tool_completed_count = budget$tool_completed_count,
-    tool_refused_count = budget$tool_refused_count,
-    tool_failed_count = budget$tool_failed_count,
-    input_tokens = budget$input_tokens,
-    output_tokens = budget$output_tokens,
-    total_input_tokens = budget$total_input_tokens,
-    total_output_tokens = budget$total_output_tokens,
-    total_tokens = budget$total_tokens,
-    cached_input_tokens = budget$cached_input_tokens,
-    cache_write_tokens = budget$cache_write_tokens,
-    reasoning_tokens = budget$reasoning_tokens,
+    run_id = budget$run_id, timestamp = usage_timestamp()
+  ), mget(totals, envir = budget), list(
     cache_read_rate = usage_cache_read_rate(
       budget$total_input_tokens, budget$cached_input_tokens
     ),
@@ -1626,7 +1415,7 @@ finalize_usage_run <- function(budget, terminal_status = "completed") {
     cost_unknown = budget$unknown_count > 0L || length(budget$reservations) > 0L,
     terminal_status = terminal_status,
     finished_at = usage_timestamp()
-  )
+  ))
   append_usage_record(budget, record)
   budget$summary_written <- TRUE
   invisible(record)
@@ -1637,7 +1426,8 @@ validate_ellmer_budget <- function(llm, budget) {
   limits <- c("max_calls", "max_request_bytes", "max_request_chars", "max_input_tokens", "max_output_tokens")
   unsupported <- c(if (identical(budget$mode, "strict")) "strict mode",
     limits[vapply(limits, function(name) is.finite(budget[[name]] %||% Inf), logical(1))])
-  if (isTRUE(attr(llm, "is_ellmer", exact = TRUE)) && length(unsupported) && !ellmer_has_request_callbacks())
-    cli::cli_abort("This ellmer version cannot enforce {.val {unsupported}} across tool turns; update ellmer to a version with request callbacks", class = "sas2r_budget_unmeterable")
+  abort_if(isTRUE(attr(llm, "is_ellmer", exact = TRUE)) && length(unsupported) && !ellmer_has_request_callbacks(),
+    "This ellmer version cannot enforce {.val {unsupported}} across tool turns; update ellmer to a version with request callbacks",
+    "sas2r_budget_unmeterable")
   invisible(NULL)
 }

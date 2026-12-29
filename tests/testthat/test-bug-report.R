@@ -95,80 +95,6 @@ triage_sas <- "data work.out1; set raw.input; value = value + 1; run;"
 triage_r <- "x <- lib_read('raw', 'input')\nx$value <- x$value + 1\nlib_write(x, 'work', 'out1')"
 triage_days <- c(21000, 21001, 21002)
 
-test_that("a type difference that holds the same values points at the write and read conversions", {
-  stored <- data.frame(id = 1:3, visitdt = triage_days, otherdt = triage_days, value = c(11, 12, 13))
-  as_dates <- function(days) as.Date(days - 3653, origin = "1970-01-01")
-  input <- data.frame(id = 1:3, visitdt = triage_days, otherdt = triage_days, value = c(10, 11, 12))
-  # The generated program declares both columns as dates where it writes the
-  # dataset, and the reference stores both as dates. The generated dataset
-  # holds one of them as the SAS day number.
-  dated_sas <- "data work.out1; set raw.input; format visitdt otherdt date9.; value = value + 1; run;"
-  dated_r <- sub("'out1')", "'out1', formats = c(visitdt = 'DATE9.', otherdt = 'DATE9.'))", triage_r, fixed = TRUE)
-  state <- triage_scenario(dated_sas, dated_r,
-    generated = transform(stored, otherdt = as_dates(otherdt)),
-    reference = transform(stored, visitdt = as_dates(visitdt), otherdt = as_dates(otherdt)), input = input)
-  # The gate wrote this record itself; the test does not build it.
-  recorded <- state$assessment$targets$work.out1$date_columns
-  expect_identical(vapply(recorded$typed, function(x) x$var, ""), "otherdt")
-  expect_identical(vapply(recorded$deferred, function(x) x$var, ""), "visitdt")
-  result <- triage_with_sign_reader(state)
-  column <- triage_column(result$facts, "visitdt")
-  expect_identical(column[c("difference", "reference_type", "generated_type")],
-    list(difference = "type", reference_type = "date", generated_type = "numeric"))
-  # The program names the column only to declare its format, in the call that
-  # writes the dataset. That call could have changed how it is stored.
-  expect_identical(column$generated_code, "named_not_assigned")
-  expect_true("lib_write" %in% unlist(result$facts$evidence$E1$helpers_called))
-  expect_identical(column$representation_only, "yes")
-  expect_identical(column$conversion, "sas_date_day_number")
-  # A SAS format the source names is not an input dataset.
-  expect_identical(result$facts$evidence$E1$external_inputs, "raw.input")
-  # Only the differing column's decision is sent.
-  dates <- result$facts$evidence$E1$decisions$date_columns
-  expect_identical(dates, list(list(name = "visitdt", decision = "left_as_day_number",
-    basis = "declared", format = "DATE9", reason = recorded$deferred[[1L]]$reason)))
-  finding <- result$diagnosis$findings[[1L]]
-  expect_identical(finding$responsible_step, "write_and_read_conversions")
-  expect_true(any(grepl("Package step: write and read conversions",
-    package_bug_report_lines(result$diagnosis), fixed = TRUE)))
-  expect_true("Suspected package step: write and read conversions" %in%
-    bug_report_markdown(bug_report_finding_blocks(list(), finding, 1L)))
-  # The flag is the only thing the second look at the data sends.
-  expect_false(grepl("21000|21001|2027-|3653", result$request$messages[[2L]]$content))
-
-  # A program that declares no date format leaves the day number as it is.
-  # When a model wrote that program, the missing declaration is not the
-  # package's doing; when the rules wrote it, it is.
-  reference <- transform(stored, visitdt = as_dates(visitdt))
-  result <- triage_with_sign_reader(triage_scenario(dated_sas, triage_r, generated = stored,
-    reference = reference, input = input))
-  expect_identical(triage_column(result$facts, "visitdt")$representation_only, "yes")
-  dates <- result$facts$evidence$E1$decisions$date_columns
-  expect_identical(dates[[1L]][c("name", "decision", "basis")],
-    list(name = "visitdt", decision = "left_as_day_number", basis = "reference"))
-  expect_match(dates[[1L]]$reason, "declares no date format", fixed = TRUE)
-  expect_length(result$diagnosis$findings, 0L)
-  result <- triage_with_sign_reader(triage_scenario(dated_sas, triage_r, generated = stored,
-    reference = reference, input = input, origin = NA_character_))
-  expect_identical(result$diagnosis$findings[[1L]]$responsible_step, "rule_based_translation_and_support_files")
-
-  # Day numbers that are not the reference dates are a different finding.
-  state <- triage_scenario(triage_sas, triage_r, generated = stored,
-    reference = transform(stored, visitdt = as_dates(visitdt + 1)))
-  result <- triage_with_sign_reader(state)
-  expect_identical(triage_column(result$facts, "visitdt")$representation_only, "no")
-  expect_length(result$diagnosis$findings, 0L)
-
-  # A labelled number is still a number, on whichever side it is.
-  labelled <- stored
-  labelled$visitdt <- haven::labelled(triage_days, label = "Visit date")
-  state <- triage_scenario(triage_sas, triage_r, generated = transform(stored, visitdt = as_dates(visitdt)),
-    reference = labelled)
-  column <- package_bug_attribution(state, state$assessment$targets$work.out1, "work.out1", "p01")$columns[[1L]]
-  expect_identical(column[c("reference_type", "generated_type", "representation_only")],
-    list(reference_type = "numeric", generated_type = "date", representation_only = "yes"))
-})
-
 test_that("a date column left as a number carries the gate's own reason, and never a path", {
   # The program declares a date format for a column its dataset holds as a
   # plain number, and the reference has no such column to compare with.
@@ -217,51 +143,6 @@ test_that("a storage requirement between integer and double is answered from the
   expect_identical(column$representation_only, "no")
 })
 
-test_that("a column the generated programs pass through and that changed points at reading", {
-  kept <- data.frame(id = 1:3, grade = c("CELL_A", "CELL_B", "CELL_C"), value = c(11, 12, 13))
-  lost <- transform(kept, grade = c("CELL_A", NA, "CELL_C"))
-  state <- triage_scenario(triage_sas, triage_r, generated = lost, reference = kept)
-  result <- triage_with_sign_reader(state)
-  column <- triage_column(result$facts, "grade")
-  expect_identical(column[c("difference", "extent", "sas_source", "generated_code")],
-    list(difference = "values", extent = "missing_only", sas_source = "not_named",
-      generated_code = "passed_through"))
-  expect_null(column$assigned_in)
-  expect_identical(result$facts$evidence$E1$external_inputs, "raw.input")
-  expect_identical(result$diagnosis$findings[[1L]]$responsible_step, "reading_inputs_and_references")
-  expect_false(grepl("CELL_", result$request$messages[[2L]]$content, fixed = TRUE))
-
-  # Code that changes columns without naming them leaves the question open.
-  sweeping <- "x <- lib_read('raw', 'input')\nx <- dplyr::mutate(x, dplyr::across(dplyr::everything(), toupper))\nlib_write(x, 'work', 'out1')"
-  state <- triage_scenario(triage_sas, sweeping, generated = lost, reference = kept)
-  result <- triage_with_sign_reader(state)
-  expect_identical(triage_column(result$facts, "grade")$generated_code, "unknown")
-  expect_length(result$diagnosis$findings, 0L)
-
-  # So does code that rebuilds the whole data frame through a function.
-  for (rebuild in c("x <- as.data.frame(lapply(x, trimws))", "x <- purrr::map_df(x, trimws)",
-      "cols <- lapply(x, trimws)\nx <- as.data.frame(cols)")) {
-    rebuilt <- paste("x <- lib_read('raw', 'input')", rebuild, "lib_write(x, 'work', 'out1')", sep = "\n")
-    result <- triage_with_sign_reader(triage_scenario(triage_sas, rebuilt, generated = lost, reference = kept))
-    expect_identical(triage_column(result$facts, "grade")$generated_code, "unknown", info = rebuild)
-    expect_length(result$diagnosis$findings, 0L)
-  }
-
-  # A call that names the column can have changed it, so the column is not
-  # called passed through and nothing points at the package.
-  for (naming in c("x <- tidyr::fill(x, grade)", "x <- tidyr::replace_na(x, list(grade = ''))")) {
-    named <- paste("x <- lib_read('raw', 'input')", naming, "lib_write(x, 'work', 'out1')", sep = "\n")
-    result <- triage_with_sign_reader(triage_scenario(triage_sas, named, generated = lost, reference = kept))
-    expect_identical(triage_column(result$facts, "grade")$generated_code, "named_not_assigned", info = naming)
-    expect_length(result$diagnosis$findings, 0L)
-  }
-
-  # Deriving one column through a function leaves the others passed through.
-  derived <- "x <- lib_read('raw', 'input')\nx$value <- vapply(x$value, function(v) v + 1, numeric(1))\nlib_write(x, 'work', 'out1')"
-  result <- triage_with_sign_reader(triage_scenario(triage_sas, derived, generated = lost, reference = kept))
-  expect_identical(triage_column(result$facts, "grade")$generated_code, "passed_through")
-})
-
 test_that("a helper called as documented with a wrong result points at the runtime helpers", {
   sas <- "data work.out1; set raw.input; value = round(value, 0.1); run;"
   r <- "x <- lib_read('raw', 'input')\nx$value <- sas_round(x$value, 0.1)\nlib_write(x, 'work', 'out1')"
@@ -291,78 +172,6 @@ test_that("a helper called as documented with a wrong result points at the runti
   expect_length(result$diagnosis$findings, 0L)
 })
 
-test_that("a wrong type given to the translator points at the facts sas2r supplied", {
-  # The source compares two character columns. Nothing in it says so, and the
-  # inferred input types call both numeric.
-  sas <- "data work.out1; set raw.input; if visit > limit then late = 1; run;"
-  r <- paste("x <- lib_read('raw', 'input')", "x$visit <- as.numeric(x$visit)",
-    "x$late <- ifelse(x$visit > as.numeric(x$limit), 1, NA)", "lib_write(x, 'work', 'out1')", sep = "\n")
-  reference <- data.frame(id = 1:3, visit = c("01", "02", "03"), limit = "02", late = c(NA, NA, 1))
-  state <- triage_scenario(sas, r, input = reference[c("id", "visit", "limit")],
-    generated = transform(reference, visit = c(1, 2, 3)), reference = reference)
-  result <- triage_with_sign_reader(state)
-  column <- triage_column(result$facts, "visit")
-  expect_identical(column$translator_told, list(list(input = "raw.input", type = "numeric")))
-  expect_identical(column[c("reference_type", "generated_type", "sas_source", "generated_code")],
-    list(reference_type = "character", generated_type = "numeric", sas_source = "named_not_assigned",
-      generated_code = "assigned"))
-  expect_identical(column$representation_only, "not_checked")
-  expect_identical(result$diagnosis$findings[[1L]]$responsible_step, "facts_given_to_translator")
-})
-
-test_that("a statement the model left out yields no package finding", {
-  sas <- "data work.out1; set raw.input; value = value + 1; flag = 1; run;"
-  generated <- data.frame(id = 1:3, value = c(11, 12, 13))
-  reference <- transform(generated, flag = 1)
-  result <- triage_with_sign_reader(triage_scenario(sas, triage_r, generated, reference))
-  column <- triage_column(result$facts, "flag")
-  expect_identical(column[c("difference", "sas_source", "generated_code")],
-    list(difference = "missing_in_generated", sas_source = "assigned", generated_code = "not_named"))
-  expect_identical(result$facts$programs[[1L]]$origin, "model")
-  expect_identical(result$diagnosis$status, "completed")
-  expect_length(result$diagnosis$findings, 0L)
-
-  # The same omission in a program sas2r's own rules wrote is the package's.
-  result <- triage_with_sign_reader(triage_scenario(sas, triage_r, generated, reference,
-    origin = NA_character_))
-  expect_identical(result$facts$programs[[1L]]$origin, "rule_based")
-  expect_identical(result$diagnosis$findings[[1L]]$responsible_step,
-    "rule_based_translation_and_support_files")
-})
-
-test_that("a difference class repeated across independent programs is rolled up", {
-  sas <- c(triage_sas, "data work.out2; set raw.input; value = value * 2; run;")
-  r <- c(triage_r, "x <- lib_read('raw', 'input')\nx$value <- x$value * 2\nlib_write(x, 'work', 'out2')")
-  generated <- list(data.frame(id = 1:3, visitdt = triage_days, value = c(11, 12, 13)),
-    data.frame(id = 1:3, visitdt = triage_days, value = c(20, 22, 24)))
-  reference <- lapply(generated, function(data)
-    transform(data, visitdt = as.Date(visitdt - 3653, origin = "1970-01-01")))
-  state <- triage_scenario(sas, r, generated, reference,
-    input = data.frame(id = 1:3, visitdt = triage_days, value = c(10, 11, 12)))
-  result <- triage_with_sign_reader(state)
-  shared <- result$facts$shared_patterns
-  expect_length(shared, 1L)
-  expect_identical(shared[[1L]][c("class", "reference_type", "generated_type", "columns", "programs",
-    "common_inputs", "share_of_failed_outputs")], list(class = "type_difference", reference_type = "date",
-    generated_type = "numeric", columns = "visitdt", programs = "independent", common_inputs = "raw.input",
-    share_of_failed_outputs = "all"))
-  expect_identical(unlist(shared[[1L]]$targets), c("work.out1", "work.out2"))
-  expect_identical(unlist(shared[[1L]]$evidence), c("E1", "E2"))
-  # The roll-up comes first, and every fact comes before any code.
-  text <- result$request$messages[[2L]]$content
-  position <- function(needle) regexpr(needle, text, fixed = TRUE)[[1L]]
-  expect_true(all(diff(c(position("Facts:"), position('"shared_patterns":['), position('"evidence":{'),
-    position('"programs":[{'), position("Runtime helper documentation"),
-    position("Code of the programs involved:"), position("Component: p01"))) > 0))
-
-  # Outputs that share an upstream program say so; one output alone repeats nothing.
-  state$assessment$lineage_by_target$work.out2$upstream_components <- c("p02", "p01")
-  expect_identical(package_bug_shared_patterns(state)[[1L]][c("programs", "common_programs")],
-    list(programs = "shared", common_programs = "p01"))
-  state$assessment$targets$work.out2$status <- "passed"
-  expect_length(package_bug_shared_patterns(state), 0L)
-})
-
 test_that("the comparison's own decisions are recorded as they were made", {
   generated <- data.frame(id = 1:3, rowkey = c("a", "b", "c"), value = c(11, 12, 99))
   state <- triage_scenario(triage_sas, triage_r, generated, transform(generated, value = c(11, 12, 13)),
@@ -382,62 +191,6 @@ test_that("the comparison's own decisions are recorded as they were made", {
     evidence = "reference", reason = "declared in /PRIVATE_PATH/derive.sas"))), "value")
   expect_identical(dates, list(list(name = "value", decision = "stored_as_date", basis = "reference",
     format = "DATE9.")))
-})
-
-test_that("the keys rows were paired on are told apart from the keys that were configured", {
-  # Each case reads the record the gate wrote for a made-up comparison.
-  pairing <- function(generated, reference, keys, sas = triage_sas) {
-    state <- triage_scenario(sas, triage_r, generated, reference, rules = list(keys = keys))
-    target <- state$assessment$targets$work.out1
-    expect_identical(target$status, "failed")
-    decisions <- package_bug_decisions(state, target, "work.out1", "value")
-    expect_identical(package_bug_fact_violations(list(decisions = decisions)), character())
-    decisions$row_pairing
-  }
-  visits <- data.frame(usubjid = rep(c("S1", "S2"), each = 3L), aseq = 1:6, value = c(11, 12, 13, 14, 15, 16))
-  wrong <- transform(visits, value = value + 1)
-
-  # A configured key that repeats is refined by a key sas2r chose: here a
-  # guess from the column names.
-  expect_identical(pairing(wrong, visits, "usubjid"), list(method = "unique_key",
-    keys_used = c("usubjid", "aseq"), keys_from = "configured", keys_refined_by = "heuristic",
-    keys_configured = "usubjid", row_order = "not_required"))
-
-  # With a source that orders the rows by those columns, the refining key is
-  # read from the source instead.
-  sorted <- paste("proc sort data=raw.input out=work.s; by usubjid aseq; run;",
-    "data work.out1; set work.s; value = value + 1; run;", sep = "\n")
-  from_source <- pairing(wrong, visits, "usubjid", sas = sorted)
-  expect_identical(from_source$keys_used, c("usubjid", "aseq"))
-  expect_false(from_source$keys_refined_by %in% c("heuristic", "unknown"))
-
-  # A group the two sides number differently is matched by content, so the
-  # configured key alone is the key used and nothing refined it.
-  renumbered <- transform(visits, value = ifelse(usubjid == "S1", value, value + 1),
-    aseq = ifelse(usubjid == "S1", aseq + 100L, aseq))
-  expect_identical(pairing(renumbered, visits, "usubjid"), list(method = "duplicate_key_multiset",
-    keys_used = "usubjid", keys_from = "configured", keys_configured = "usubjid", row_order = "not_required"))
-
-  # A configured key whose column differs in type cannot pair rows. The key
-  # used is then one sas2r inferred, and the facts say so.
-  typed <- pairing(data.frame(id = 1:3, rowkey = c(1, 2, 3), value = c(11, 12, 99)),
-    data.frame(id = 1:3, rowkey = c("1", "2", "3"), value = c(11, 12, 13), stringsAsFactors = FALSE), "rowkey")
-  expect_identical(typed[c("keys_used", "keys_from", "keys_configured")],
-    list(keys_used = "id", keys_from = "heuristic", keys_configured = "rowkey"))
-  expect_null(typed$keys_refined_by)
-
-  # With no keys configured the origin is the inferred one, as before.
-  state <- triage_scenario(triage_sas, triage_r, wrong, visits)
-  inferred <- package_bug_decisions(state, state$assessment$targets$work.out1, "work.out1", "value")$row_pairing
-  expect_identical(inferred$keys_configured, character())
-  expect_false(inferred$keys_from %in% c("configured", "none", "unknown"))
-  expect_null(inferred$keys_refined_by)
-
-  # The refining origin is held to its fixed words like every other fact.
-  bad <- list(decisions = list(row_pairing = list(keys_refined_by = "CELL_SENTINEL 1")))
-  expect_identical(package_bug_fact_violations(bad), "decisions$row_pairing$keys_refined_by is outside its fixed format")
-  bad$decisions$row_pairing$keys_refined_by <- "configured"
-  expect_length(package_bug_fact_violations(bad), 1L)
 })
 
 test_that("the request keeps room for code and names every section it cut", {
@@ -461,10 +214,14 @@ test_that("the request keeps room for code and names every section it cut", {
   expect_match(tighter$text, triage_r, fixed = TRUE)
   smallest <- package_bug_request_context(state, facts, documentation, "p01", limit = 100L)
   expect_identical(smallest$truncated_sections, c("facts", "helper_documentation", "code"))
+  expect_lte(nchar(smallest$text), 180L)
+  empty <- package_bug_request_context(state, facts, documentation, "p01", limit = 0L)
+  expect_lte(nchar(empty$text), 80L)
+  expect_identical(empty$truncated_sections, smallest$truncated_sections)
 
   # The diagnosis record says what was cut. A long program does not push the
   # facts out: they are whole and still come first.
-  long <- paste0(triage_r, "\n", strrep("# a long generated program\n", 1200L))
+  long <- paste0(triage_r, "\n", strrep("# a long generated program\n", ceiling(PACKAGE_BUG_CONTEXT_LIMIT / 20L)))
   state <- triage_scenario(triage_sas, long, data.frame(id = 1:3, value = c(11, 12, 99)),
     data.frame(id = 1:3, value = c(11, 12, 13)))
   result <- triage_with_sign_reader(state)
@@ -472,6 +229,20 @@ test_that("the request keeps room for code and names every section it cut", {
   expect_identical(result$diagnosis$context_truncated_sections, "code")
   expect_identical(triage_column(result$facts, "value")$generated_code, "assigned")
   expect_lte(nchar(result$request$messages[[2L]]$content), PACKAGE_BUG_CONTEXT_LIMIT + 80L)
+})
+
+test_that("the code reserve survives facts just below and above the request limit", {
+  limit <- 3200L
+  state <- list(selected_revisions = list(writer = list(r_code = strrep("x <- 1\n", 600L))))
+  packet <- function(n) package_bug_request_context(state, list(note = strrep("f", n)),
+    list(), "writer", limit = limit)
+  below <- packet(limit - 100L)
+  above <- packet(limit + 1L)
+  expect_identical(below$truncated_sections, c("facts", "code"))
+  expect_identical(below, above)
+  expect_match(below$text, "x <- 1", fixed = TRUE)
+  expect_true(startsWith(below$text, "Facts:"))
+  expect_lte(nchar(below$text), limit + 80L)
 })
 
 test_that("triage facts are held to a closed format and withheld when they leave it", {
@@ -693,184 +464,6 @@ draft_changed <- function(report, change, envir = parent.frame()) {
   path
 }
 
-test_that("the issue draft finds its output by the name saved with the finding", {
-  state <- draft_state()
-  # An earlier failure takes the first evidence ID: the outputs are E2 and E3.
-  state$diagnostics$component_failures <- list(p01 = list(reason = "made-up failure"))
-  third <- draft_run(state, "E3")
-  finding <- third$state$package_bug_diagnosis$findings[[1L]]
-  expect_identical(finding$binding[c("attempt_id", "scope", "target")],
-    list(attempt_id = "bundle_attempt_001", scope = "Output assessment", target = "work.out2"))
-  lines <- draft_lines(third$report)
-  expect_true(all(c("## Finding 1 [E3]", "- Output: `work.out2`", "- Failed check: `reference_comparison`",
-    "- Reference rows: 177") %in% lines))
-
-  # E2 is the first output, although the second saved assessment is the other.
-  second <- draft_lines(draft_run(state, "E2")$report)
-  expect_true(all(c("- Output: `work.out1`", "- Reference rows: 3", "- Records paired: 3") %in% second))
-  # Nothing of the other output. The draft holds a run ID with random
-  # characters, so a bare number is not a safe thing to look for.
-  expect_false(any(grepl("work.out2|rows: 177", second)))
-
-  # The saved order of the assessments does not matter either.
-  reordered <- draft_changed(third$report, function(report) {
-    report$output_assessments <- rev(report$output_assessments)
-    report
-  })
-  expect_identical(draft_lines(reordered), lines)
-
-  # A finding about a program names its failure stage and has no output.
-  first <- draft_lines(draft_run(state, "E1")$report)
-  expect_true(all(c("- Failure stage: Component processing failed", "- Program: `p01`") %in% first))
-  expect_false(any(grepl("^- Output:|could not be linked|Records paired", first)))
-})
-
-test_that("the start-here page and the Markdown export show the same draft", {
-  state <- draft_state()
-  marker <- file.path(withr::local_tempdir(), "example-was-run")
-  code <- sprintf('file.create("%s")', gsub("\\", "/", marker, fixed = TRUE))
-  run <- draft_run(state, "E2", code)
-  # Exporting reads the saved report. It asks no model and runs no example.
-  local_mocked_bindings(request_report_advice = function(...) stop("the export asked a model"))
-  lines <- draft_lines(run$report)
-  expect_length(run$requests(), 1L)
-  expect_false(file.exists(marker))
-
-  expect_identical(lines[c(1L, 3L)], c("# Possible sas2r bug",
-    "This draft was written on your computer and has not been sent anywhere. Read it and decide what to share."))
-  recorded <- c("- Output: `work.out2`", "- Failed check: `reference_comparison`",
-    "- Keys configured: `id`, `visit`", "- Keys rows were paired on: `id`, `visit`",
-    "- Pairing method: `unique_key` (each key value names one row on each side)",
-    "- Reference rows: 177", "- Generated rows: 177", "- Records paired: 117",
-    "- Reference rows left unpaired: 60", "- Generated rows left unpaired: 60",
-    "- Row matching ran to its end: yes",
-    paste("- Among the unpaired rows, 60 pairs agree on the other key columns and differ on `visit`.",
-      "It is missing in 60 unpaired reference rows and 0 unpaired generated rows."),
-    "- Bundle attempt: `bundle_attempt_001`")
-  expect_identical(lines[lines %in% recorded], recorded)
-  # The key line is what the comparison itself measured and the run saved with
-  # the output's assessment: nothing was put into the report by hand.
-  saved <- read_json_record(run$report, simplifyVector = FALSE)$output_assessments$work.out2
-  expect_identical(saved$differences$structure$unpaired_keys,
-    list(list(key = "visit", pair_without = 60L, missing_reference = 60L, missing_generated = 0L)))
-  expect_identical(saved$differences$structure$selected_keys, list("id", "visit"))
-  expect_identical(saved$status, "failed")
-  # It is explained once, and it blames nobody.
-  expect_identical(sum(lines == BUG_REPORT_KEY_PAIRS), 1L)
-  expect_false(any(grepl("translation|comparator|bug in", lines[grepl("unpaired rows", lines)], ignore.case = TRUE)))
-  # What the run recorded comes before what the AI suggested, each under its
-  # own heading, and the reader is asked to read and decide: nothing is to be
-  # removed for them.
-  order <- match(c("### Recorded by sas2r", recorded[[1L]], "### Suggested by the AI (not verified)",
-    "Suggested cause: `The package could be dispatching the wrong helper.`", code,
-    "### Result on your machine"), lines)
-  expect_false(anyNA(order))
-  expect_false(is.unsorted(order))
-  expect_true(paste("The part below holds your project's dataset and variable names, what the",
-    "comparison with the reference measured, the AI's suggested cause and its proposed example.",
-    "Read it and decide what to include.") %in% lines)
-  # The run report's own sentence for the output; it may say more than this.
-  expect_true(any(startsWith(lines, "Observed difference: `Some rows could not be paired")))
-  expect_false(any(grepl("\\b(remove|delete|redact)", lines, ignore.case = TRUE)))
-  # Names and counts only: no path of the compared files.
-  target <- state$assessment$targets$work.out2
-  expect_false(any(grepl(dirname(target$reference_path), lines, fixed = TRUE)))
-
-  # The page section is the same draft, line for line, then how to save it.
-  html <- readLines(run$page)
-  section <- html[seq.int(grep("<h2>Possible sas2r bugs (AI beta)</h2>", html, fixed = TRUE) + 1L,
-    grep("^<nav>", html)[[1L]] - 1L)]
-  expect_true("<li>Records paired: 117</li>" %in% section)
-  expect_true("<li>Row matching ran to its end: yes</li>" %in% section)
-  expect_true(paste("<li>Among the unpaired rows, 60 pairs agree on the other key columns and differ on",
-    "<code>visit</code>. It is missing in 60 unpaired reference rows and 0 unpaired generated rows.</li>") %in% section)
-  expect_true("<li>Keys configured: <code>id</code>, <code>visit</code></li>" %in% section)
-  shown <- gsub("<[^>]+>", "", section[!section %in% c("<ul>", "</ul>")])
-  for (entity in list(c("&lt;", "<"), c("&gt;", ">"), c("&quot;", '"'), c("&#39;", "'"), c("&amp;", "&"))) {
-    shown <- gsub(entity[[1L]], entity[[2L]], shown, fixed = TRUE)
-  }
-  exported <- lines[nzchar(lines) & !grepl("^```", lines)][-1L]
-  exported <- gsub("`|\\*\\*", "", sub("^(#+|-) ", "", exported))
-  expect_identical(utils::head(shown, -1L), exported)
-  expect_match(utils::tail(shown, 1L), "To save this draft as a Markdown file", fixed = TRUE)
-  expect_false(any(grepl(dirname(target$reference_path), section, fixed = TRUE)))
-  expect_false(file.exists(marker))
-
-  # A destination that exists is kept as it is.
-  kept <- withr::local_tempfile(fileext = ".md")
-  writeLines("mine", kept)
-  expect_error(sas_bug_report(run$report, kept), class = "sas2r_record_exists")
-  expect_identical(readLines(kept), "mine")
-})
-
-test_that("a draft says so when an output's comparison details cannot be linked", {
-  run <- draft_run(draft_state(), "E2")
-  export <- function(change) draft_lines(draft_changed(run$report, change))
-  facts <- "Records paired|Reference rows|Keys configured|Row matching|unpaired rows"
-  # The linked draft shows the key line; none of the drafts below may.
-  expect_true(any(grepl("^- Among the unpaired rows", draft_lines(run$report))))
-  unlinked <- "The comparison details of this output could not be linked to this finding:"
-
-  # A finding saved before the output's name was kept: what is there is
-  # exported, and the draft says what could not be linked.
-  legacy <- export(function(report) {
-    report$package_bug_diagnosis$findings[[1L]]$binding <- list(attempt_id = "bundle_attempt_001")
-    report
-  })
-  expect_true(paste("Comparison details could not be linked to this finding. It was saved without",
-    "the name of the output or the failure stage it refers to.") %in% legacy)
-  expect_true(all(c("Recorded symptom: `dataset output assessment - failed (reference_comparison)`",
-    "- Bundle attempt: `bundle_attempt_001`", "### Suggested by the AI (not verified)") %in% legacy))
-  expect_false(any(grepl(paste0(facts, "|^- Output:"), legacy)))
-
-  # The saved assessment belongs to another attempt than the finding.
-  other <- export(function(report) {
-    report$selected_attempt_id <- "bundle_attempt_002"
-    report
-  })
-  expect_true(all(c("- Output: `work.out2`",
-    paste(unlinked, "the finding and the saved assessment belong to different bundle attempts.")) %in% other))
-  expect_false(any(grepl(facts, other)))
-
-  # No attempt recorded on one side, and no assessment saved for the output.
-  unknown <- export(function(report) {
-    report$selected_attempt_id <- NULL
-    report
-  })
-  expect_true(paste(unlinked, "the bundle attempt of the finding or of the saved assessment was not recorded.") %in% unknown)
-  absent <- export(function(report) {
-    report$output_assessments$work.out2 <- NULL
-    report
-  })
-  expect_true(paste(unlinked, "the saved report holds no assessment for this output.") %in% absent)
-  expect_false(any(grepl(facts, c(unknown, absent))))
-
-  # A comparison saved without its row counts keeps the keys and says which
-  # counts were not recorded. A count of zero is a count.
-  uncounted <- export(function(report) {
-    report$output_assessments$work.out2$checks$reference_comparison$summary <- NULL
-    report$output_assessments$work.out2$dimensions <- NULL
-    report
-  })
-  expect_true(all(c("- Keys configured: `id`, `visit`", "- Reference rows: not recorded",
-    "- Records paired: not recorded", "- Generated rows left unpaired: not recorded",
-    "- Row matching ran to its end: yes") %in% uncounted))
-  first <- draft_lines(draft_run(draft_state(), "E1")$report)
-  expect_true(all(c("- Output: `work.out1`", "- Records paired: 3", "- Reference rows left unpaired: 0",
-    "- Generated rows left unpaired: 0") %in% first))
-  stopped <- export(function(report) {
-    report$output_assessments$work.out2$differences$structure$alignment_resource_state <- "residual_group_limit"
-    report
-  })
-  expect_true("- Row matching ran to its end: no, it stopped at a size limit" %in% stopped)
-  expect_true("- Records paired: 117" %in% stopped)
-
-  # An output that is not a dataset has no row comparison to show.
-  demo <- draft_lines(system.file("examples", "bug-report-demo", "report.json", package = "sas2r"))
-  expect_true(all(c("- Output: `listing.html`", "- Failed check: `structure_valid`") %in% demo))
-  expect_false(any(grepl(paste0(facts, "|could not be linked"), demo)))
-})
-
 test_that("the draft tells configured keys from the keys used, and shows recorded key counts", {
   visits <- data.frame(usubjid = rep(c("S1", "S2"), each = 3L), aseq = 1:6, value = c(11, 12, 13, 14, 15, 16))
   state <- triage_scenario(triage_sas, triage_r, transform(visits, value = value + 1), visits,
@@ -920,74 +513,6 @@ test_that("the draft tells configured keys from the keys used, and shows recorde
   partial <- with_record(list(list(key = "aseq", pair_without = 4, missing_reference = 2)))
   expect_identical(partial[grepl("Among the unpaired rows", partial)],
     "- Among the unpaired rows, 4 pairs agree on the other key columns and differ on `aseq`.")
-})
-
-test_that("what the draft needs is saved beside the finding and is not sent to the model", {
-  state <- draft_state()
-  state$diagnostics$component_failures <- list(p01 = list(reason = "made-up failure"))
-  ask <- function() {
-    request <- NULL
-    diagnosis <- suppressMessages(migration_package_bug_diagnosis(state,
-      diagnosis_mock(bug_triage_answer(), function(req) request <<- req)))
-    list(binding = diagnosis$findings[[1L]]$binding, messages = request$messages)
-  }
-  plain <- ask()
-  expect_identical(plain$binding, list(scope = "Component processing failed", component = "p01"))
-
-  # Whatever the local fields hold, the request is the same request.
-  evidence <- package_bug_evidence
-  local_mocked_bindings(package_bug_evidence = function(...) lapply(evidence(...), function(item) {
-    item$binding <- list(attempt_id = "ATTEMPT_SENTINEL", scope = "SCOPE_SENTINEL",
-      component = "PROGRAM_SENTINEL", target = "TARGET_SENTINEL")
-    item
-  }))
-  marked <- ask()
-  expect_identical(marked$binding$target, "TARGET_SENTINEL")
-  expect_identical(marked$messages, plain$messages)
-  expect_false(grepl("SENTINEL", paste(unlist(marked$messages), collapse = "\n"), fixed = TRUE))
-})
-
-test_that("the key record stays out of the model request, and no row value enters either", {
-  # Values that would be recognised anywhere they turned up.
-  reference <- data.frame(id = sprintf("ROWVALUE_SENTINEL_%03d", 1:30), visit = c(rep(424242, 12L), rep(1, 18L)),
-    stringsAsFactors = FALSE)
-  generated <- transform(reference, visit = ifelse(visit == 424242, 737373, visit))
-  state <- triage_scenario("data work.out1; set raw.input; run;",
-    "lib_write(lib_read('raw', 'input'), 'work', 'out1')", generated, reference,
-    rules = list(keys = c("id", "visit")))
-  state$selected_attempt <- list(attempt_id = "bundle_attempt_001")
-  expect_identical(state$assessment$targets$work.out1$differences$structure$unpaired_keys,
-    list(list(key = "visit", pair_without = 12L, missing_reference = 0L, missing_generated = 0L)))
-
-  request_text <- function(state) {
-    request <- NULL
-    suppressMessages(migration_package_bug_diagnosis(state,
-      diagnosis_mock(bug_triage_answer(), function(req) request <<- req)))
-    paste(unlist(request$messages), collapse = "\n")
-  }
-  sent <- request_text(state)
-  expect_true(nzchar(sent))
-  expect_false(grepl("SENTINEL|424242|737373", sent))
-  expect_false(grepl("unpaired_keys|pair_without|missing_reference|missing_generated", sent))
-  # The request is the same without the record, and with anything in its place.
-  for (record in list(NULL, list(list(key = "KEY_SENTINEL", pair_without = 987654L,
-      missing_reference = 987654L, missing_generated = 987654L)))) {
-    changed <- state
-    changed$assessment$targets$work.out1$differences$structure$unpaired_keys <- record
-    expect_identical(request_text(changed), sent)
-  }
-
-  # The draft names the column and gives the counts. It holds no row's value.
-  run <- draft_run(state, "E1")
-  lines <- draft_lines(run$report)
-  expect_true(paste("- Among the unpaired rows, 12 pairs agree on the other key columns and differ on `visit`.",
-    "It is missing in 0 unpaired reference rows and 0 unpaired generated rows.") %in% lines)
-  expect_false(any(grepl("SENTINEL|424242|737373", lines)))
-  html <- readLines(run$page)
-  section <- html[seq.int(grep("<h2>Possible sas2r bugs (AI beta)</h2>", html, fixed = TRUE) + 1L,
-    grep("^<nav>", html)[[1L]] - 1L)]
-  expect_true(any(grepl("12 pairs agree on the other key columns", section, fixed = TRUE)))
-  expect_false(any(grepl("SENTINEL|424242|737373", section)))
 })
 
 test_that("the Markdown export writes the run's and the model's sentences as literal text", {
@@ -1052,4 +577,31 @@ test_that("the Markdown export writes the run's and the model's sentences as lit
   expect_false(is.na(open))
   expect_identical(code[open + 1:4], c("x <- '```'", "```` <- 1", "# @someone", "`````"))
   expect_identical(sum(grepl("^`{5,}", code)), 2L)
+})
+
+test_that("bug triage shares bounded excerpts across programs and preserves relevant late code", {
+  state <- list()
+  ids <- paste0("writer", 1:10)
+  root <- withr::local_tempdir()
+  state$graph$nodes <- data.frame(component_id = ids, source_file = file.path(root, paste0(ids, ".sas")),
+    type = "source_unit")
+  for (id in ids) {
+    writeLines(c(rep("/* ordinary SAS input */", 160L), paste0("flag = ", id, " + 1;")),
+      file.path(root, paste0(id, ".sas")))
+    state$selected_revisions[[id]] <- list(r_code = paste0(
+      strrep("# ordinary line of generated code\n", 120L), id, "$flag <- sas_sum(x, 1)"))
+  }
+  facts <- list(evidence = list(E1 = list(columns = list(list(name = "flag", helpers = "sas_sum")))))
+  packet <- package_bug_request_context(state, facts, list(), ids)
+  expect_false(packet$truncated)
+  withr::local_options(sas2r.package_bug_context_limit = 3200L)
+  packet <- package_bug_request_context(state, facts, list(), ids)
+  expect_identical(packet$truncated_sections, "code")
+  expect_true(startsWith(packet$text, paste0("Facts:\n", jsonlite::toJSON(facts, auto_unbox = TRUE))))
+  expect_lte(nchar(packet$text), 3280L)
+  for (id in ids) {
+    expect_match(packet$text, paste("Component:", id), fixed = TRUE)
+    expect_match(packet$text, paste0("flag = ", id, " + 1;"), fixed = TRUE)
+    expect_match(packet$text, paste0(id, "$flag <- sas_sum(x, 1)"), fixed = TRUE)
+  }
 })

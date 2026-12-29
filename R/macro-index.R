@@ -84,8 +84,5 @@ project_macro_index <- function(project, config = list()) {
   } else {
     character()
   }
-  tryCatch(
-    build_macro_index(dirs, cache_dir = project_cache_dir(project$project_dir)),
-    error = function(e) NULL
-  )
+  or_null(build_macro_index(dirs, cache_dir = project_cache_dir(project$project_dir)))
 }

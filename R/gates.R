@@ -68,7 +68,7 @@ check_program_revision <- function(r_path, contract = NULL, registry = NULL, hel
     code_for_lint <- deparse_expressions(drop_module_bootstrap(parsed))
   }
 
-  lint_res <- lint_r_code(code_for_lint, allowlist = allowlist)
+  lint_res <- lint_for_component(lint_r_code(code_for_lint, allowlist = allowlist), project, contract$component_id)
   if (!is.null(helper_patch)) {
     helper_lint <- lint_helper_patch(helper_patch$content %||% "", allowlist = allowlist)
     if (nrow(helper_lint)) helper_lint$detail <- paste0(helper_patch$path %||% "candidate helpers", ": ", helper_lint$detail)
@@ -90,7 +90,7 @@ check_program_revision <- function(r_path, contract = NULL, registry = NULL, hel
   }
 
   # 3. Helper name check
-  if (!is.null(contract) && !is.null(contract$helper_use) && length(contract$helper_use) > 0L) {
+  if (!is.null(contract) && length(contract$helper_use) > 0L) {
     helpers_used <- reconcile_helper_use(code_text, contract$helper_use, contract$dependency_functions,
       allowlist = allowlist)
     custom_helpers <- tryCatch(names(helper_definitions(helper_patch$content %||% "")), error = function(e) character())

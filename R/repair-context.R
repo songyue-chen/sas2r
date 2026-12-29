@@ -35,12 +35,10 @@ repair_startup_context <- function(bundle, helper_code, limit = 12000L) {
   path <- file.path(directory, "autoexec.R")
   if (!file.exists(path)) return(paste(scope, "startup snapshot unavailable at", path,
     "; absence alone does not establish pruning."))
-  startup <- tryCatch(paste(readLines(path, warn = FALSE), collapse = "\n"),
-    error = function(e) NULL)
+  startup <- or_null(paste(readLines(path, warn = FALSE), collapse = "\n"))
   if (is.null(startup)) return(paste(scope, "startup snapshot unreadable at", path))
   helper_path <- file.path(directory, "sas2r-helpers.R")
-  executed_helpers <- if (file.exists(helper_path))
-    tryCatch(paste(readLines(helper_path, warn = FALSE), collapse = "\n"), error = function(e) NULL) else NULL
+  executed_helpers <- if (file.exists(helper_path)) or_null(paste(readLines(helper_path, warn = FALSE), collapse = "\n"))
   helper_note <- if (is.null(executed_helpers)) "Helper snapshot unavailable." else
     paste("Shown current helpers", if (identical(executed_helpers, helper_code)) "match" else "differ from",
       "the execution snapshot at", helper_path, ".")

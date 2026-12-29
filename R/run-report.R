@@ -64,9 +64,9 @@ write_run_navigation <- function(state, report) {
     targets <- unique(c(names(comparison), state$output_contracts$target_key[
       state$output_contracts$source_file %in% source]))
     components[[id]] <- list(component_id = id, source = source,
-      code = if (generated) code_path else NULL, code_listing = code_listing,
+      code = if (generated) code_path, code_listing = code_listing,
       source_links = unname(source_links[source]),
-      revision_id = rev$revision_id %||% NULL, revision_path = rev$r_path %||% NULL,
+      revision_id = rev$revision_id, revision_path = rev$r_path,
       dependencies = I(deps),
       generated = generated, mechanical_checks = evidence$mechanical_checks,
       review = evidence$review_status %||% "not reviewed",
@@ -102,7 +102,7 @@ write_run_navigation <- function(state, report) {
   manifest <- list(schema_version = 1L, run_id = report$run_id, status = report$status,
     status_reason = report$status_reason, outcome = report$outcome,
     selected_attempt_id = report$selected_attempt_id,
-    executed_bundle = if (!is.null(state$selected_attempt$attempt_dir)) file.path(state$selected_attempt$attempt_dir, "bundle") else NULL,
+    executed_bundle = if (!is.null(state$selected_attempt$attempt_dir)) file.path(state$selected_attempt$attempt_dir, "bundle"),
     paths = list(start_here = "START_HERE.html", bundle = "bundle", report = "report/translation.md",
       machine_report = "report/report.json", outputs = "outputs", diagnostics = "diagnostics"),
     settings = settings, components = components, outputs = state$saved_outputs %||% list(), comparisons = comparisons,
@@ -110,9 +110,9 @@ write_run_navigation <- function(state, report) {
   atomic_write_json(manifest, paths$manifest)
   link <- function(path, label) run_html_link(path, label, paths$run_root)
   log_link <- function(path, label) {
-    root <- paste0(normalizePath(paths$run_root, winslash = "/", mustWork = FALSE), "/")
-    full <- if (!is.null(path)) normalizePath(path, winslash = "/", mustWork = FALSE) else ""
-    relative <- if (startsWith(full, root)) substring(full, nchar(root) + 1L) else NULL
+    root <- paste0(slash_path(paths$run_root), "/")
+    full <- if (!is.null(path)) slash_path(path) else ""
+    relative <- if (startsWith(full, root)) substring(full, nchar(root) + 1L)
     link(relative, label)
   }
   rows <- vapply(components, function(component) {
@@ -204,7 +204,7 @@ write_run_navigation <- function(state, report) {
     '<p>Acceptance for rerun is separate from output validation. Remaining blockers and the stopping reason appear in the run outcome and component checks.</p>',
     '<h2>Warnings and diagnostics</h2>', run_advisory_groups(report$outcome$details),
     if (length(log_note_sentences(report$log_notes))) c('<h2>SAS log notes</h2>',
-      paste0('<p>', run_html_escape(LOG_NOTES_INTRODUCTION), '</p>'),
+      paste0('<p>', run_html_escape(log_note_introductions(report$log_notes)), '</p>'),
       '<ul>', paste0('<li>', run_html_escape(log_note_sentences(report$log_notes)), '</li>'), '</ul>'),
     '<h2 id="components">Programs and called macros</h2>',
     if (length(rows)) c('<div style="overflow-x:auto"><table><thead><tr><th>Component / source</th><th>Dependencies</th><th>Checks</th><th>Review</th><th>Execution</th><th>Output assessment</th><th>Next action</th></tr></thead><tbody>', rows, '</tbody></table></div>') else '<p>No component code was generated.</p>',

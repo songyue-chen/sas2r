@@ -43,6 +43,14 @@ dimensions, pairing totals, mismatch counts, offset magnitudes or numeric target
 The same projection serves focused investigation, terminal report explanation
 and AI bug triage.
 
+Focused investigation can also include `upstream_failed_columns`. This
+maps upstream dataset names to column names from the same checked projection
+when the upstream and downstream comparisons failed in the same attempt.
+For a deferred read, the named dataset must have a single known output
+writer that the scanner lists as a possible source of that read. Execution
+order alone is insufficient. Reviewers still check the local SAS and R.
+These clues leave the comparison and its outcome unchanged.
+
 The saved comparison of an output may also hold `unpaired_keys`: for a key
 column that alone keeps unpaired rows apart, its name, the number of pairs of
 unpaired rows that agree on every other key column (`pair_without`), and the
@@ -132,9 +140,15 @@ names the target and the fields at fault, and the omission is recorded as
 
 The request puts these facts first, then the documentation of up to four
 runtime helpers, then the SAS and selected R of the programs involved. It is
-limited to 24,000 characters. Code keeps a reserved share of at most 8,000
-characters, and the diagnosis record names each section that was cut
-(`context_truncated_sections`).
+limited to 96,000 characters by default, plus a short notice if truncated.
+Set `options(sas2r.package_bug_context_limit = 24000L)` to restore the
+previous size limit. Larger limits can increase provider charges. Code
+gets a reserved share of up to 24,000 characters, capped at half the
+configured limit. Code can also use any space left by the facts and helper
+documentation. Short programs give unused space to longer ones.
+Oversized SAS and R excerpts favor differing column names and relevant
+helpers. The diagnosis records which sections were cut in
+`context_truncated_sections`.
 
 Execution failures are sent to the model as classified facts, not as R error
 messages. Recognized
