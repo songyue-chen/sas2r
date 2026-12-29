@@ -634,9 +634,10 @@ test_that("sas_set takes the label and format of each variable in input order", 
 test_that("a value cut to a declared length is recorded as counts, never as values", {
   in_each_runtime(function() {
     .sas2r_registry <- list()
+    .sas2r_log_notes <- list()
     recorded <- function() {
-      notes <- Filter(function(n) identical(n$note, "character_truncation"), get0(".sas2r_log_notes", ifnotfound = list()))
-      .sas2r_log_notes <<- NULL
+      notes <- Filter(function(n) identical(n$note, "character_truncation"), .sas2r_log_notes)
+      .sas2r_log_notes <<- list()
       notes
     }
     shell <- sas_attrib(data.frame(), lengths = c(id = "$4", code = "$2"))
