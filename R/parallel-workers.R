@@ -471,6 +471,12 @@ parallel_apply_result <- function(state, result) {
   for (cid in names(result$repair_counts)) state$repair_counts[[cid]] <-
     max(state$repair_counts[[cid]] %||% 0L, result$repair_counts[[cid]])
   state$events <- c(state$events, result$events)
+  # Concurrent drafts can share an older snapshot of sibling fallbacks.
+  if (length(result$diagnostics$agent_degraded)) {
+    cid <- result$component_id
+    state$diagnostics$agent_degraded[[cid]] <- result$diagnostics$agent_degraded[[cid]]
+    result$diagnostics$agent_degraded <- NULL
+  }
   if (length(result$diagnostics$rejected_repairs)) {
     state$diagnostics$rejected_repairs <- c(state$diagnostics$rejected_repairs, result$diagnostics$rejected_repairs)
     result$diagnostics$rejected_repairs <- NULL

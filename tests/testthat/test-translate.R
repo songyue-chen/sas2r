@@ -149,3 +149,24 @@ test_that("a selected repair supersedes the initial translation fallback", {
   expect_identical(report$current_run_status, "migration_ready")
   expect_null(report$outcome$reason)
 })
+
+test_that("parallel translation preserves each component's initial fallback reason", {
+  root <- withr::local_tempdir()
+  ids <- c("first", "second")
+  for (id in ids) {
+    writeLines(sprintf("data work.%s; set raw.src; retain total 0; total + x; run;", id),
+      file.path(root, paste0(id, ".sas")))
+  }
+  saveRDS(data.frame(x = 1:2), file.path(root, "src.rds"))
+  llm <- parallel_test_llm(list(translator = list(type = "incomplete", finish_reason = "max_tokens"),
+    reviewer = valid_program_review_response()), delay = 0)
+  result <- sas_translate(root, out_dir = withr::local_tempdir(), execute = FALSE,
+    config = list(libraries = list(raw = list(path = root, engine = "rds"))),
+    llm = llm, max_parallel_translations = 2L, max_program_repair_rounds = 0L)
+  report <- jsonlite::read_json(result$report_json_path)
+  expected <- list(first = "incomplete", second = "incomplete")
+  expect_identical(result$diagnostics$parallel$observed$peak_workers, 2L)
+  expect_identical(result$diagnostics$agent_degraded[ids], expected)
+  expect_identical(report$diagnostics$agent_degraded[ids], expected)
+  expect_match(result$status_reason, "2 component(s) (incomplete); deterministic baseline kept", fixed = TRUE)
+})

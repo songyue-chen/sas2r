@@ -1,8 +1,9 @@
 # sas2r (development version)
 
-- When a selected repair replaces a translation fallback, the initial
-  failure stays in the diagnostics. It no longer triggers a baseline
-  warning or changes a passing run to `needs_review`.
+- Translation diagnostics retain each component's initial fallback reason,
+  including when several parallel workers fall back at once. Once a selected
+  repair replaces the fallback, the initial failure no longer triggers a
+  baseline warning or changes a passing run to `needs_review`.
 
 - Reports identify unavailable source mismatch reviews separately from
   translation failures. Resume retries unavailable reviews and reuses
