@@ -2,7 +2,7 @@
 
 This update follows the published 0.6.2 release. The package implementation
 and complete development tests come from
-`98c183ccb871a4b912655ee3cd41919f331be3f3`.
+`9900745480ae0eeab497352d08de581647ef6f79`.
 
 ## Earlier review feedback
 
