@@ -329,16 +329,16 @@ sas_translate <- function(
     state$status_reason <- "Execution disabled (execute = FALSE); outputs unverified"
   }
 
-  # A run whose LLM calls failed must not read like a successful deterministic
-  # run: name the components that kept the baseline because the agent was
-  # unreachable.
-  degraded <- state$diagnostics$agent_degraded %||% list()
-  if (length(degraded)) {
+  # agent_degraded records the initial translation. Only a fallback still
+  # selected after repair and bundle selection affects the final status.
+  retained <- Filter(function(rev) identical(revision_origin(rev), "rule_based_model_unavailable"),
+    state$selected_revisions)
+  if (length(retained)) {
     if (state$status %in% c("migration_ready", "validated")) state$status <- state$current_run_status <- "needs_review"
     note <- sprintf(
       "LLM agent unavailable for %d component(s) (%s); deterministic baseline kept",
-      length(degraded),
-      paste(unique(unlist(degraded)), collapse = ", ")
+      length(retained),
+      paste(unique(vapply(retained, `[[`, "", "agent_status")), collapse = ", ")
     )
     state$status_reason <- if (is.null(state$status_reason) ||
                                !nzchar(state$status_reason %||% "")) {

@@ -1,5 +1,9 @@
 # sas2r (development version)
 
+- When a selected repair replaces a translation fallback, the initial
+  failure stays in the diagnostics. It no longer triggers a baseline
+  warning or changes a passing run to `needs_review`.
+
 - Reports identify unavailable source mismatch reviews separately from
   translation failures. Resume retries unavailable reviews and reuses
   completed reviews when their context still matches. Stored provider

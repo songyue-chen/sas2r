@@ -198,10 +198,8 @@ initialize_program_component <- function(state, component_id) {
     state$events <- c(state$events, gen_ev)
     signal_immediate_coordinator_event("program_generated", component_id, rev_id)
 
-    # The revision fell back to the deterministic baseline because the agent
-    # was unreachable; record it so the run cannot read as purely deterministic.
-    if (!is.null(rev$agent_status) && !is.na(rev$agent_status) &&
-        !identical(rev$agent_status, "ok")) {
+    # Preserve the initial fallback even if a later repair replaces it.
+    if (identical(revision_origin(rev), "rule_based_model_unavailable")) {
       if (is.null(state$diagnostics)) state$diagnostics <- list()
       state$diagnostics$agent_degraded[[component_id]] <- rev$agent_status
       signal_immediate_coordinator_event(

@@ -421,6 +421,11 @@ produce `validated`; it does not mean all three were compared.
 
 **THIS IS NOT PARITY.** `validated` means your configured reference comparisons passed under the tolerances you declared. It is not proof of SAS equivalence, and it does not replace double programming or independent statistical QC.
 
+If translation falls back to the deterministic baseline, the original
+reason remains in `diagnostics$agent_degraded`. The final status counts
+only components that still use that fallback. When a repair replaces it,
+the selected revision's checks determine the outcome.
+
 A source mismatch review can be unavailable even after a program passed
 its initial review and ran successfully. Check
 `diagnostics$source_mismatch_review_unavailable` for the affected components,
