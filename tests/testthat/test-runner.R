@@ -1267,3 +1267,19 @@ test_that("a gathering answer that leaves out a field which may be null is compl
   expect_identical(checked$reason, "missing field: evidence_ids")
   expect_null(gathered_final_answer(list(gathered = "{\"r_code\": 1}"), "program_fix_v1"))
 })
+
+test_that("a failed call that has consumed its timeout is not repeated", {
+  withr::local_options(sas2r.agent_backoff_base = 0)
+  attempts <- 0L
+  llm <- new_llm(function(request) {
+    attempts <<- attempts + 1L
+    Sys.sleep(0.02)
+    stop(structure(list(message = "provider timed out"),
+      class = c("sas2r_llm_timeout", "error", "condition")))
+  }, provider = "mock", request_policy = list(timeout_scope = "http_attempt_absolute",
+    timeout_seconds = 0.01, transport_max_tries = 1L))
+  result <- run_agent(spec_min(), llm, list(), "unit", log_dir = withr::local_tempdir())
+  expect_identical(result$status, "timed_out")
+  expect_gte(result$failure_seconds, 0.01)
+  expect_identical(attempts, 1L)
+})

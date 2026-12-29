@@ -82,7 +82,10 @@ helper_call_misuse <- function(call, name, docs) {
 
 # Contract metadata is derived from code and resolved project interfaces. A
 # model's helper_use must never turn a project macro into a runtime helper.
-r_call_names <- function(code) {
+r_call_names <- function(code) r_code_references(code)$calls
+
+r_code_references <- function(code) {
+  formats <- character()
   exprs <- or_null(parse(text = code))
   calls <- character()
   walk <- function(e) {
@@ -93,6 +96,11 @@ r_call_names <- function(code) {
                as.character(head[[1L]]) %in% c("::", ":::")) {
         calls <<- c(calls, paste0(head[[2L]], "::", head[[3L]]))
         if (identical(head[[2L]], as.name("sas2r"))) calls <<- c(calls, as.character(head[[3L]]))
+        head <- head[[3L]]
+      }
+      if (is.name(head) && as.character(head) %in% c("sas_put", "apply_format")) {
+        fmt <- or_null(match.call(sas_put, e)$fmt)
+        if (is_scalar_character(fmt)) formats <<- c(formats, tolower(sub("[.]$", "", fmt)))
       }
     }
     if (is.call(e) || is.expression(e) || is.pairlist(e)) {
@@ -102,7 +110,7 @@ r_call_names <- function(code) {
     }
   }
   walk(exprs)
-  unique(calls)
+  list(calls = unique(calls), formats = unique(formats))
 }
 
 reconcile_helper_use <- function(code, declared = character(),

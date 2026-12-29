@@ -122,18 +122,51 @@ migration_package_bug_diagnosis <- function(state, llm = state$reviewer_llm, fai
 # involved, then SAS and R code. Facts are bounded where they are built. Code
 # keeps a reserved share of the limit, so facts and documentation cannot crowd
 # it out, and every section that was cut is named.
-PACKAGE_BUG_CONTEXT_LIMIT <- 24000L
-PACKAGE_BUG_CODE_RESERVE <- 8000L
+PACKAGE_BUG_CONTEXT_LIMIT <- 96000L
+PACKAGE_BUG_CODE_RESERVE <- 24000L
+
+# Give short programs their full text first, sharing what remains equally.
+bug_code_shares <- function(sizes, room) {
+  shares <- sizes
+  pending <- length(sizes)
+  for (i in order(sizes)) {
+    shares[i] <- min(sizes[i], floor(room / pending))
+    room <- room - shares[i]
+    pending <- pending - 1L
+  }
+  shares
+}
+
+bug_code_excerpt <- function(code, size, terms) {
+  if (nchar(code) <= size) return(code)
+  if (size <= 10L) return(substr(code, 1L, size))
+  lower <- tolower(code)
+  for (term in terms) {
+    at <- regexpr(term, lower, fixed = TRUE)[1L]
+    if (at < 1L) next
+    start <- max(1L, at - floor(size / 3L))
+    if (start == 1L) break
+    if (start + size - 5L >= nchar(code))
+      return(paste0("...\n", substring(code, nchar(code) - size + 5L)))
+    return(paste0("...\n", substr(code, start, start + size - 9L), "\n..."))
+  }
+  paste0(substr(code, 1L, size - 4L), "\n...")
+}
 
 package_bug_request_context <- function(state, facts, helper_contracts, ids,
-                                        limit = PACKAGE_BUG_CONTEXT_LIMIT) {
-  blocks <- vapply(ids, function(cid) paste0("\nComponent: ", cid, "\nSAS:\n",
-    component_source_text(state$graph, cid), "\nSelected R:\n",
-    state$selected_revisions[[cid]]$r_code %||% "Unavailable"), "")
-  if (length(blocks)) blocks[[1L]] <- paste0("\nCode of the programs involved:", blocks[[1L]])
-  reserve <- min(PACKAGE_BUG_CODE_RESERVE, sum(nchar(blocks)), limit)
+                                        limit = getOption("sas2r.package_bug_context_limit", PACKAGE_BUG_CONTEXT_LIMIT)) {
+  limit <- count_limit(limit, "sas2r.package_bug_context_limit")
+  programs <- lapply(ids, function(cid) c(component_source_text(state$graph, cid),
+    state$selected_revisions[[cid]]$r_code %||% "Unavailable"))
+  headers <- vapply(ids, function(cid) paste0("\nComponent: ", cid, "\nSAS:\n"), "")
+  if (length(ids)) headers[1L] <- paste0("\nCode of the programs involved:", headers[1L])
+  divider <- "\nSelected R:\n"
+  overhead <- nchar(headers) + nchar(divider)
+  sizes <- overhead + vapply(programs, function(x) sum(nchar(x)), numeric(1))
   cut <- character()
   text <- paste0("Facts:\n", jsonlite::toJSON(facts, auto_unbox = TRUE, null = "null"))
+  reserve <- min(PACKAGE_BUG_CODE_RESERVE, sum(sizes), limit)
+  if (nchar(text) <= limit) reserve <- min(reserve, limit - nchar(text))
   if (nchar(text) > limit - reserve) {
     text <- substr(text, 1L, limit - reserve)
     cut <- c(cut, "facts")
@@ -145,13 +178,25 @@ package_bug_request_context <- function(state, facts, helper_contracts, ids,
     if (nchar(documentation) > room) cut <- c(cut, "helper_documentation")
     text <- paste0(text, substr(documentation, 1L, room))
   }
-  for (block in blocks) {
-    remaining <- max(0L, limit - nchar(text))
-    text <- paste0(text, substr(block, 1L, remaining))
-    if (nchar(block) > remaining) { cut <- c(cut, "code"); break }
+  shares <- bug_code_shares(sizes, limit - nchar(text))
+  if (any(shares < sizes)) cut <- c(cut, "code")
+  terms <- unique(tolower(unlist(lapply(facts$evidence, function(item) c(
+    unlist(lapply(item$columns, function(column) c(column$name, column$helpers))),
+    item$runtime_helpers, item$identifiers)), use.names = FALSE)))
+  terms <- terms[!is.na(terms) & nzchar(terms)]
+  for (i in seq_along(programs)) {
+    if (shares[i] < overhead[i]) next
+    code <- programs[[i]]
+    spans <- bug_code_shares(nchar(code), shares[i] - overhead[i])
+    text <- paste0(text, headers[i], bug_code_excerpt(code[1L], spans[1L], terms),
+      divider, bug_code_excerpt(code[2L], spans[2L], terms))
   }
-  list(text = paste0(text, if (length(cut)) paste0("\n[Context truncated (", paste(cut, collapse = ", "),
-    "); omitted content is unknown.]")), truncated = length(cut) > 0L, truncated_sections = cut)
+  if (length(cut)) {
+    notice <- paste0("\n[Context truncated (", paste(cut, collapse = ", "), "); omitted content is unknown.]")
+    if (nchar(notice) > limit + 80) notice <- "\n[Context truncated. Omitted content is unknown.]"
+    text <- paste0(substr(text, 1L, limit + 80 - nchar(notice)), notice)
+  }
+  list(text = text, truncated = length(cut) > 0L, truncated_sections = cut)
 }
 
 # `attribute` adds, for each failed dataset target, the attribution facts and

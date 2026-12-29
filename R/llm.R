@@ -21,8 +21,11 @@ sanitize_llm_public <- function(value, redactor = redact_llm_secrets) {
       "status", "status_code", "stage", "requested_model", "resolved_model"
     )
     public_value <- unclass(value)[intersect(allowed, names(value))]
-    public_value$message <- conditionMessage(value)
+    public_value$message <- cli::ansi_strip(conditionMessage(value))
     public_value$call <- NULL
+  } else if (inherits(value, "sas2r_llm_response") && is.list(public_value$error) &&
+             is.character(public_value$error$message)) {
+    public_value$error$message <- cli::ansi_strip(public_value$error$message)
   }
   sanitized <- redactor(public_value)
   if (is.null(sanitized)) return(NULL)

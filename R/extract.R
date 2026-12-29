@@ -412,9 +412,11 @@ extract_format_defs <- function(units) {
 #' Extract format uses
 #'
 #' @param units A tibble from [sas_units()].
+#' @param keep_prefix Preserve the character format prefix for catalog lookup.
 #' @return A tibble with columns name, line, unit_id, file.
 #' @noRd
-extract_format_uses <- function(units) {
+extract_format_uses <- function(units, keep_prefix = FALSE) {
+  format_name <- function(x) tolower(if (keep_prefix) x else sub("^[$]", "", x))
   empty <- tibble::tibble(
     name = character(), line = integer(), unit_id = integer(), file = character()
   )
@@ -439,7 +441,7 @@ extract_format_uses <- function(units) {
       rest <- sub("^format\\s+", "", txt, ignore.case = TRUE)
       fmt_tokens <- regmatches(rest, gregexpr("([A-Za-z_$]\\w*)\\.", rest))[[1]]
       for (ft in fmt_tokens) {
-        clean_fmt <- tolower(sub("\\.$", "", sub("^\\$", "", ft)))
+        clean_fmt <- format_name(sub("[.]$", "", ft))
         if (nzchar(clean_fmt)) {
           rows[[length(rows) + 1L]] <- list(
             name = clean_fmt, line = line_val, unit_id = u_id, file = src_f
@@ -454,7 +456,7 @@ extract_format_uses <- function(units) {
       for (ch in call_hits) {
         m <- regmatches(ch, regexec("\\b(?:put|input)\\s*\\([^,]+,\\s*([A-Za-z_$]\\w*)\\.", ch, ignore.case = TRUE))[[1]]
         if (length(m) >= 2L && nzchar(m[2])) {
-          clean_fmt <- tolower(sub("^\\$", "", m[2]))
+          clean_fmt <- format_name(m[2])
           rows[[length(rows) + 1L]] <- list(
             name = clean_fmt, line = line_val, unit_id = u_id, file = src_f
           )

@@ -629,10 +629,14 @@ test_that("the request keeps room for code and names every section it cut", {
   expect_match(tighter$text, triage_r, fixed = TRUE)
   smallest <- package_bug_request_context(state, facts, documentation, "p01", limit = 100L)
   expect_identical(smallest$truncated_sections, c("facts", "helper_documentation", "code"))
+  expect_lte(nchar(smallest$text), 180L)
+  empty <- package_bug_request_context(state, facts, documentation, "p01", limit = 0L)
+  expect_lte(nchar(empty$text), 80L)
+  expect_identical(empty$truncated_sections, smallest$truncated_sections)
 
   # The diagnosis record says what was cut. A long program does not push the
   # facts out: they are whole and still come first.
-  long <- paste0(triage_r, "\n", strrep("# a long generated program\n", 1200L))
+  long <- paste0(triage_r, "\n", strrep("# a long generated program\n", ceiling(PACKAGE_BUG_CONTEXT_LIMIT / 20L)))
   state <- triage_scenario(triage_sas, long, data.frame(id = 1:3, value = c(11, 12, 99)),
     data.frame(id = 1:3, value = c(11, 12, 13)))
   result <- triage_with_sign_reader(state)
@@ -1220,4 +1224,31 @@ test_that("the Markdown export writes the run's and the model's sentences as lit
   expect_false(is.na(open))
   expect_identical(code[open + 1:4], c("x <- '```'", "```` <- 1", "# @someone", "`````"))
   expect_identical(sum(grepl("^`{5,}", code)), 2L)
+})
+
+test_that("bug triage shares bounded excerpts across programs and preserves relevant late code", {
+  state <- list()
+  ids <- paste0("writer", 1:10)
+  root <- withr::local_tempdir()
+  state$graph$nodes <- data.frame(component_id = ids, source_file = file.path(root, paste0(ids, ".sas")),
+    type = "source_unit")
+  for (id in ids) {
+    writeLines(c(rep("/* ordinary SAS input */", 160L), paste0("flag = ", id, " + 1;")),
+      file.path(root, paste0(id, ".sas")))
+    state$selected_revisions[[id]] <- list(r_code = paste0(
+      strrep("# ordinary line of generated code\n", 120L), id, "$flag <- sas_sum(x, 1)"))
+  }
+  facts <- list(evidence = list(E1 = list(columns = list(list(name = "flag", helpers = "sas_sum")))))
+  packet <- package_bug_request_context(state, facts, list(), ids)
+  expect_false(packet$truncated)
+  withr::local_options(sas2r.package_bug_context_limit = 3200L)
+  packet <- package_bug_request_context(state, facts, list(), ids)
+  expect_identical(packet$truncated_sections, "code")
+  expect_true(startsWith(packet$text, paste0("Facts:\n", jsonlite::toJSON(facts, auto_unbox = TRUE))))
+  expect_lte(nchar(packet$text), 3280L)
+  for (id in ids) {
+    expect_match(packet$text, paste("Component:", id), fixed = TRUE)
+    expect_match(packet$text, paste0("flag = ", id, " + 1;"), fixed = TRUE)
+    expect_match(packet$text, paste0(id, "$flag <- sas_sum(x, 1)"), fixed = TRUE)
+  }
 })

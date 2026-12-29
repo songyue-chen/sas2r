@@ -123,12 +123,16 @@ lib_call_misuse <- function(e, fname) {
       if (length(positional) > 3L) {
         return(sprintf("lib_write() takes formats by name; use %s with %s", canonical, written))
       }
-      if ("formats" %in% nms) {
+      if ("formats" %in% nms && !is.null(args[["formats"]])) {
         declared <- declared_write_formats(paste(deparse(e), collapse = "\n"))
         declared <- if (length(declared)) declared[[1L]]
         if (is.null(declared$formats)) {
-          return(sprintf("lib_write(): write formats out with a name and a string for each column; use %s with %s",
-                         canonical, written))
+          actual <- substr(paste(deparse(args[["formats"]]), collapse = " "), 1L, 100L)
+          return(sprintf(paste0("lib_write(): invalid formats = %s. ",
+            "In %s, write formats out with a name and a string for each column. ",
+            "Use an inline named character vector such as %s. Variables, list(), empty or unnamed vectors ",
+            "and computed values fail this check. Omit formats or use formats = NULL when SAS declares none."),
+            actual, canonical, written))
         }
       }
     }

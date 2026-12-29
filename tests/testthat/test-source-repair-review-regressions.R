@@ -166,3 +166,115 @@ test_that("focused-review reassessment reuses immutable target observations", {
   expect_equal(calls, 1L)
   expect_identical(result$status, "blocked")
 })
+
+mismatch_workflow <- function(n, chain = FALSE, envir = parent.frame()) {
+  fx <- repair_workflow_fixture(n, failures = integer(), chain = chain, envir = envir)
+  ref <- file.path(fx$root, "reference.rds")
+  saveRDS(data.frame(id = 1:3, value = 91:93), ref)
+  fx$state$comparison_rules <- list(references = stats::setNames(
+    rep(list(ref), n), paste0("work.out", seq_len(n))))
+  fx$state
+}
+
+review_timeout <- function() {
+  stop(structure(list(message = "\033[33mTimeout\033[39m reading /api/review"),
+    class = c("sas2r_llm_timeout", "error", "condition")))
+}
+
+test_that("failed mismatch reviews are visible and retried on resume, completed ones are reused", {
+  withr::local_options(sas2r.agent_backoff_base = 0)
+  state <- mismatch_workflow(2L)
+  state$reviewer_llm <- recording_reviewer(function(req) {
+    if (req$component_id == "p02") review_timeout()
+    valid_program_review_response()
+  })
+  fingerprint <- migration_resume_fingerprint(state)
+  result <- run_bundle_pipeline(state)
+  write_migration_report(result)
+  report <- jsonlite::read_json(result$paths$report_json)
+  expect_match(report$status_reason, "no_source_grounded_repair.*unavailable.*p02")
+  expect_true(any(grepl("mismatch review unavailable.*p02", unlist(report$outcome$details))))
+  expect_null(report$diagnostics$agent_degraded)
+  expect_identical(report$component_evidence$p02$review_status, "reviewed_no_material_finding")
+  expect_identical(report$component_evidence$p02$review_observations[[1]]$reason,
+    "Timeout reading /api/review")
+  failed <- report$diagnostics$source_mismatch_review_unavailable$p02
+  expect_identical(failed$attempt_id, "bundle_attempt_001")
+  expect_identical(failed$targets, "work.out2")
+  expect_identical(failed$reason, "Timeout reading /api/review")
+  expect_false(any(grepl("\\u001b", readLines(file.path(state$paths$logs, "llm_log.jsonl")), fixed = TRUE)))
+
+  write_migration_checkpoint(result, fingerprint)
+  fresh <- new_migration_state(state$project, state$paths$root, config = state$config)
+  fresh$output_contracts <- state$output_contracts
+  fresh$comparison_rules <- state$comparison_rules
+  fresh$fixer_llm <- state$fixer_llm
+  seen <- character()
+  fresh$reviewer_llm <- recording_reviewer(function(req) {
+    seen <<- c(seen, req$component_id)
+    valid_program_review_response()
+  })
+  recovered <- run_bundle_pipeline(restore_migration_checkpoint(fresh, fingerprint))
+  expect_identical(seen, "p02")
+  expect_false(grepl("upstream_failed_columns", fresh$reviewer_llm$requests()[[1]]$messages[[2]]$content))
+  expect_length(recovered$diagnostics$source_mismatch_review_unavailable, 0L)
+  expect_identical(recovered$status_reason, "no_source_grounded_repair")
+})
+
+test_that("consecutive provider failures stop the pass and identify skipped reviews", {
+  withr::local_options(sas2r.agent_backoff_base = 0, sas2r.agent_transient_retry_limit = 0L)
+  state <- mismatch_workflow(3L)
+  state$reviewer_llm <- recording_reviewer(function(req) review_timeout())
+  result <- run_bundle_pipeline(state)
+  expect_length(state$reviewer_llm$requests(), 2L)
+  expect_identical(result$diagnostics$stop_reason, "source_mismatch_review_unavailable")
+  expect_false(grepl("no_source_grounded_repair", result$status_reason))
+  failed <- result$diagnostics$source_mismatch_review_unavailable
+  expect_named(failed, c("p01", "p02", "p03"))
+  expect_false(failed$p02$skipped)
+  expect_true(failed$p03$skipped)
+  expect_match(failed$p03$reason, "Skipped.*provider")
+  expect_identical(failed$p03$targets, "work.out3")
+})
+
+test_that("one prolonged transport outage stops the remaining mismatch requests", {
+  state <- mismatch_workflow(2L)
+  calls <- 0L
+  local_mocked_bindings(run_agent = function(...) {
+    calls <<- calls + 1L
+    list(status = "timed_out", failure_seconds = 620,
+      error = list(class = "sas2r_llm_timeout", message = "provider timed out"))
+  })
+  result <- run_bundle_pipeline(state)
+  expect_identical(calls, 1L)
+  failed <- result$diagnostics$source_mismatch_review_unavailable
+  expect_false(failed$p01$skipped)
+  expect_true(failed$p02$skipped)
+})
+
+test_that("inconclusive model answers do not trigger a provider outage", {
+  state <- mismatch_workflow(3L)
+  state$reviewer_llm <- recording_reviewer(function(req)
+    valid_program_review_response(verdict = "review_unavailable"))
+  result <- run_bundle_pipeline(state)
+  expect_length(state$reviewer_llm$requests(), 3L)
+  expect_identical(result$diagnostics$stop_reason, "source_mismatch_review_unavailable")
+})
+
+test_that("upstream comparison patterns inform but do not suppress downstream investigations", {
+  state <- mismatch_workflow(2L, chain = TRUE)
+  attempt <- run_bundle_attempt(state, sequence = 1L)
+  assessment <- assess_final_outputs(state$output_contracts, attempt, state$graph,
+    state$histories, state$comparison_rules)
+  reviewed <- review_bundle_mismatches(state, attempt, assessment, 0L)
+  requests <- state$reviewer_llm$requests()
+  expect_length(requests, 2L)
+  text <- requests[[2L]]$messages[[2L]]$content
+  expect_match(text, 'upstream_failed_columns.*work[.]out1.*value')
+  expect_false(grepl("reference.rds", text, fixed = TRUE))
+  assessment$targets$work.out1$differences$digest$vars$var <- "flag"
+  changed <- review_bundle_mismatches(reviewed, attempt, assessment, 0L)
+  events <- Filter(function(x) identical(x$type, "source_mismatch_review"),
+    current_component_evidence(changed$histories$p02)$events)
+  expect_length(unique(vapply(events, `[[`, "", "context_key")), 2L)
+})

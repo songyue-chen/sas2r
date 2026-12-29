@@ -1,3 +1,36 @@
+# sas2r (development version)
+
+- Reports identify unavailable source mismatch reviews separately from
+  translation failures. Resume retries unavailable reviews and reuses
+  completed reviews when their context still matches. Stored provider
+  errors omit terminal styling.
+
+- Agent retries stop when failed calls and backoff consume the shorter of
+  the HTTP timeout and five minutes. The default remains two retries for
+  brief failures. Set the R option `sas2r.agent_transient_retry_limit` to
+  change that count. Two consecutive provider failures or ten minutes of
+  failed requests and backoff in one review stop further mismatch requests
+  in that pass. The report identifies skipped components.
+
+- Agents receive referenced compiled formats and macro call excerpts.
+  The R options `sas2r.guidance_body_limit` and `sas2r.guidance_packet_limit`
+  control the size of dependency excerpts and the full guidance packet.
+  Agents are asked to finish with a single JSON object. Prompt and helper
+  reference changes may require regeneration of saved translations.
+
+- Generated code may omit `lib_write()` formats or use `formats = NULL`
+  when SAS declares none. Lint explains how to write literal declarations.
+
+- AI bug triage now shares code space among programs and languages and
+  prioritizes relevant excerpts. Its default context limit rises from 24,000
+  to 96,000 characters. Set the R option `sas2r.package_bug_context_limit`
+  to change it. Larger requests can cost more.
+
+- Mismatch reviewers see which columns also differ in upstream datasets.
+  Run summaries group deferred WORK input and macro data flow checks when
+  all affected programs completed in the selected bundle. The readiness
+  diagnostics keep the full list.
+
 # sas2r 0.6.5
 
 - When resuming a translation, check that each saved program has exactly

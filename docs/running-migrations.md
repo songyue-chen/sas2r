@@ -392,6 +392,13 @@ still cannot pass validation. Expected tool refusals and invalid arguments retur
 feedback, while unexpected tool errors remain visible. Completing an agent
 request does not mean that every requested lookup succeeded.
 
+The guidance packet includes compact definitions of referenced compiled
+formats and excerpts of SAS calls to the macro under review. Its defaults are
+6,000 characters per dependency language and 24,000 for the packet. To allow
+more code in the first request, set `options(sas2r.guidance_body_limit = 12000L,
+sas2r.guidance_packet_limit = 48000L)`. Larger prompts can cost more and
+still count toward request limits.
+
 Before generation, the console shows loaded R, sas2r and ellmer versions and the
 effective agent and repair limits. The same information is saved in the run report
 and usage ledger. Tool records include component, revision, request and invocation
@@ -413,6 +420,15 @@ For example, one passing referenced output and two unreferenced outputs can
 produce `validated`; it does not mean all three were compared.
 
 **THIS IS NOT PARITY.** `validated` means your configured reference comparisons passed under the tolerances you declared. It is not proof of SAS equivalence, and it does not replace double programming or independent statistical QC.
+
+A source mismatch review can be unavailable even after a program passed
+its initial review and ran successfully. Check
+`diagnostics$source_mismatch_review_unavailable` for the affected components,
+targets and reasons. Resume retries these reviews if the discrepancies remain.
+When every affected program completed in the selected attempt, the summary
+groups deferred WORK inputs and macro data flow checks. For individual
+details see `diagnostics$readiness$warnings`. Completion alone does not
+establish that every branch ran or every output matched.
 
 ## Reading the progress log
 

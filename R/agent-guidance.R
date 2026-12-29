@@ -79,6 +79,8 @@ agent_dependency_bodies <- function(project, component_id, selected_revisions = 
 }
 
 read_dependency_context <- function(ctx, component_id, language, offset = 1L) {
+  if (identical(component_id, ctx$component_id)) return(list(error = "self_already_in_prompt",
+    guidance = "Use the current component in the task. This tool only reads other components."))
   bodies <- agent_dependency_bodies(ctx$project, ctx$component_id,
     ctx$selected_revisions %||% list(), ctx$graph %||% ctx$project$graph,
     requested = component_id, execution = ctx$execution)
@@ -88,6 +90,7 @@ read_dependency_context <- function(ctx, component_id, language, offset = 1L) {
   size <- nchar(code)
   end <- min(size, offset + 11999L)
   list(component_id = component_id, revision_id = body$revision, language = language,
+    guidance = if (!size && language == "r") "R not yet translated in this snapshot. Use the SAS source.",
     execution_note = body$execution_note,
     revision_note = body$revision_note,
     status = if (size) "available" else "unavailable", total_characters = size,
@@ -95,16 +98,53 @@ read_dependency_context <- function(ctx, component_id, language, offset = 1L) {
     code = if (offset <= size) substr(code, offset, end) else "")
 }
 
+# Use the same compiled entries that autoexec loads. Keep mappings intact:
+# a partial definition could imply that an omitted key takes the default.
+guidance_formats <- function(project, component_id, r_formats, limit = 3200L) {
+  catalog <- project$format_catalog
+  if (!length(catalog)) return(character())
+  uses <- extract_format_uses(component_statements(project, component_id), keep_prefix = TRUE)
+  ids <- intersect(c(uses$name, r_formats), names(catalog))
+  if (!length(ids)) return(character())
+  lines <- "Referenced compiled PROC FORMAT definitions (max_label_width counts label characters):"
+  for (id in ids) {
+    entry <- catalog[[id]]
+    values <- entry$values
+    labels <- c(values, entry$other, vapply(entry$ranges, `[[`, "", "label"))
+    entry$max_label_width <- max(c(0L, nchar(labels)))
+    entry$values <- lapply(seq_along(values), function(i) list(value = names(values)[i], label = values[[i]]))
+    line <- paste0(id, ". ", jsonlite::toJSON(entry, auto_unbox = TRUE, na = "string", null = "null", digits = NA))
+    if (sum(nchar(lines) + 1L) + nchar(line) <= limit - 90L) lines <- c(lines, line)
+  }
+  if (length(lines) <= length(ids)) lines <- c(lines, "Some format definitions omitted for space. See the defining SAS source.")
+  lines
+}
+
+guidance_callers <- function(bodies, macro, body_limit) {
+  if (!length(bodies) || is.null(macro$name) || !body_limit) return(character())
+  vapply(utils::head(names(bodies), 8L), function(cid) {
+    body <- bodies[[cid]]
+    at <- regexpr(paste0("%", macro$name, "\\b"), body$sas, ignore.case = TRUE)
+    if (at < 0L) return("")
+    start <- max(1L, at - min(80L, floor(body_limit / 4L)))
+    paste0("Caller ", cid, if (nzchar(body$r)) " (selected R available)" else " (r: not yet translated)",
+      ", SAS excerpt: ", substr(body$sas, start, start + min(body_limit, 300L) - 1L))
+  }, "")
+}
+
 build_agent_guidance <- function(project, component_id, contract = NULL,
                                  selected_revisions = list(), graph = project$graph,
-                                 body_limit = 6000L, packet_limit = 24000L,
+                                 body_limit = getOption("sas2r.guidance_body_limit", 6000L),
+                                 packet_limit = getOption("sas2r.guidance_packet_limit", 24000L),
                                  config = project$config %||% list(), priority_dependencies = character(),
                                  include_consumers = FALSE, execution = NULL) {
+  body_limit <- count_limit(body_limit, "sas2r.guidance_body_limit")
+  packet_limit <- count_limit(packet_limit, "sas2r.guidance_packet_limit")
   deps <- context_component_dependencies(graph, component_id)
   read_context <- component_read_context(graph, component_id)
   source_comparisons <- source_comparison_context(project, component_id)
   consumers <- if (isTRUE(include_consumers)) context_component_dependencies(graph, component_id, downstream = TRUE) else character()
-  deps <- unique(c(deps, consumers, read_context$possible))
+  deps <- setdiff(unique(c(deps, consumers, read_context$possible)), component_id)
   environment <- agent_package_facts(config$allowlist)
   projections <- source_projection_context(project, component_id)
   column_order <- source_column_order_specs(project, component_id)
@@ -115,14 +155,17 @@ build_agent_guidance <- function(project, component_id, contract = NULL,
     execution = execution)
   additional_consumers <- setdiff(names(available_bodies), deps)
   bodies <- available_bodies[deps]
-  calls <- r_call_names(selected_revisions[[component_id]]$r_code %||% "")
-  called <- vapply(bodies, function(b) b$symbol %in% calls, logical(1))
+  references <- r_code_references(selected_revisions[[component_id]]$r_code %||% "")
+  formats <- guidance_formats(project, component_id, references$formats)
+  callers <- guidance_callers(available_bodies[additional_consumers], macro, body_limit)
+  called <- vapply(bodies, function(b) b$symbol %in% references$calls, logical(1))
   cited <- deps %in% priority_dependencies | vapply(bodies, function(b)
     b$symbol %in% priority_dependencies, logical(1))
   deps <- deps[order(!cited, !called, !deps %in% read_context$possible,
     match(deps, read_context$possible, nomatch = length(deps) + 1L), seq_along(deps))]
   bodies <- bodies[deps]
   scope <- migration_hash(list(component_id, macro, available_bodies, environment, projections, consumers,
+    formats = formats, callers = callers,
     reads = read_context, source_comparisons = source_comparisons, column_order = column_order,
     execution_order = graph$execution_order, policy = agent_guidance_policy(), body_limit = body_limit, packet_limit = packet_limit))
   facts <- list()
@@ -139,7 +182,10 @@ build_agent_guidance <- function(project, component_id, contract = NULL,
         ifelse(versions == "unknown", "not installed", versions), collapse = ", "), "."),
     "Runtime helper signatures, behavior and limits are in the shared authoritative helper reference.",
     "For truncated code, use read_dependency_context(component_id, language = sas or r, offset = 1), then next_offset. Omitted code is not missing source. Related transitive dependencies and consumers are readable; execution-only predecessors are excluded.",
+    "Do not request this component or R marked not yet translated. Such R is unavailable until translated.",
+    formats,
     if (length(additional_consumers)) paste("Additional related code IDs:", paste(utils::head(additional_consumers, 32L), collapse = ", ")),
+    callers[nzchar(callers)],
     render_source_projections(projections),
     vapply(column_order, function(rule) paste("Source column order for", paste(rule$outputs, collapse = ","),
       ": first", paste(rule$prefix, collapse = ", "), "then the remaining columns of",
@@ -172,7 +218,8 @@ build_agent_guidance <- function(project, component_id, contract = NULL,
     id <- add_fact("dependency_body", body$symbol, "missing_or_truncated")
     paste(id, "dependency_body", body$symbol, "component", cid,
       "selected revision", body$revision,
-      "available characters: sas", nchar(body$sas), "r", nchar(body$r),
+      "available characters: sas", nchar(body$sas),
+      if (nzchar(body$r)) paste("r", nchar(body$r)) else "r: not yet translated",
       if (cid %in% read_context$possible) "possible preceding writer (unconfirmed)" else
         if (cid %in% consumers) "downstream caller/consumer" else "upstream dependency",
       body$execution_note %||% "", body$revision_note %||% "")
@@ -211,7 +258,7 @@ build_agent_guidance <- function(project, component_id, contract = NULL,
   identity <- migration_hash(list(scope, allocation_policy = "paired-v1", selected = included))
   text <- sub(scope, identity, text, fixed = TRUE)
   facts <- lapply(facts, function(f) { f$scope <- identity; f })
-  list(text = paste(text, collapse = "\n"), facts = facts, identity = identity,
+  list(text = substr(paste(text, collapse = "\n"), 1L, packet_limit), facts = facts, identity = identity,
     selected_dependencies = included, allocation_policy = "paired-v1")
 }
 

@@ -142,6 +142,19 @@ test_that("deferred permanent reads can retrieve earlier open-code and macro wri
   }
 })
 
+test_that("a deferred read links only the matching upstream comparison", {
+  p <- review_order_project(list(
+    producer = "%setup; data out.first out.second; x=1; run;",
+    earlier = "%setup; data out.other; x=2; run;",
+    consumer = "%setup; data out.result; set out.first; run;"),
+    list(setup = "%macro setup; %put NOTE: setup; %mend;"),
+    libraries = list(out = list(path = withr::local_tempdir(), engine = "rds")))
+  expect_identical(component_read_context(p$graph, "consumer")$reads[[1]]$writer_status, "deferred")
+  summary <- list(variables = list(list(name = "x")))
+  comparisons <- list(out.first = summary, out.second = summary, out.other = summary)
+  expect_identical(upstream_failed_columns(p$graph, "consumer", comparisons), list(out.first = "x"))
+})
+
 test_that("permanent candidates are identity-specific preceding writers, nearest first", {
   adam <- withr::local_tempdir()
   other <- withr::local_tempdir()

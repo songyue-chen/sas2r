@@ -148,6 +148,9 @@ review_program_revision <- function(
       "Investigation-only comparison patterns (not desired values and not proof of a translation defect):",
       jsonlite::toJSON(context$discrepancy_summary, auto_unbox = TRUE, null = "null", na = "null"),
       "Trace these columns through the SAS and selected R. Return only independently source-grounded SAS/R contradictions, not comparison counts or patterns. The reference may be inconsistent with the source. Do not invent source changes to fit it."),
+    if (length(context$upstream_failed_columns)) c(
+      "Upstream differences may propagate. A deferred read has only a possible writer. Verify the source of the input and check the local SAS and R independently.",
+      jsonlite::toJSON(list(upstream_failed_columns = context$upstream_failed_columns), auto_unbox = FALSE)),
     revision$dependency_notices,
     if (!is.null(diagnostics)) c("Bounded executor observations (not reviewer execution):",
       jsonlite::toJSON(diagnostics, auto_unbox = TRUE, null = "null")),
@@ -312,6 +315,7 @@ review_program_revision <- function(
     }
   }
 
+  if (!is.null(reason)) reason <- redact_secrets(reason)
   review_id <- paste0("revw_", substr(migration_hash(list(component_id, revision_id, verdict, Sys.time(), tempfile("review-"))), 1L, 16L))
 
   if (!is.null(history_obj)) {
@@ -355,6 +359,8 @@ review_program_revision <- function(
         verdict = agent_res$rejected$data$verdict,
         findings = agent_res$rejected$data$findings,
         problem = agent_res$rejected$errors),
+      failure_class = if (is.list(agent_res$error)) agent_res$error$class,
+      failure_seconds = agent_res$failure_seconds,
       status = if (identical(verdict, "review_unavailable")) "review_unavailable" else "ok",
       reason = if (identical(verdict, "review_unavailable")) reason,
       spend_usd = agent_res$spend_usd %||% 0,

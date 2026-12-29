@@ -135,11 +135,11 @@ sas_translate <- function(
   max_parallel_translations = NULL
 ) {
   if (!is.null(max_parallel_translations)) max_parallel_translations <- normalize_max_parallel_translations(max_parallel_translations)
-  max_bundle_repair_rounds <- bundle_repair_limit(max_bundle_repair_rounds,
+  max_bundle_repair_rounds <- count_limit(max_bundle_repair_rounds,
     "max_bundle_repair_rounds", allow_null = TRUE)
-  max_bundle_repairs_per_component <- bundle_repair_limit(max_bundle_repairs_per_component,
+  max_bundle_repairs_per_component <- count_limit(max_bundle_repairs_per_component,
     "max_bundle_repairs_per_component")
-  max_program_repair_rounds <- bundle_repair_limit(max_program_repair_rounds, "max_program_repair_rounds")
+  max_program_repair_rounds <- count_limit(max_program_repair_rounds, "max_program_repair_rounds")
   agent_evidence <- if (is.character(agent_evidence)) match.arg(agent_evidence, c("code_only", "bounded")) else "code_only"
 
   # Resolve budget and configuration before output/cache writes or providers.
