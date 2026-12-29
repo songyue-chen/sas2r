@@ -415,6 +415,8 @@ bind_transport_tool_limits <- function(tools, state) {
 # the sas2r level -- never inside ellmer -- so every attempt passes through
 # attempt_llm_request() and is counted by the usage ledger.
 AGENT_TRANSIENT_RETRY_LIMIT <- 2L
+AGENT_TRANSIENT_ERRORS <- c("sas2r_llm_rate_limit", "sas2r_llm_timeout",
+  "sas2r_llm_transport_error", "sas2r_llm_network_error")
 
 agent_transient_backoff_seconds <- function(attempt) {
   base <- getOption("sas2r.agent_backoff_base", 2)
@@ -522,6 +524,10 @@ run_agent_impl <- function(spec, llm, tools, user_content, log_dir = tempdir(),
       if (send_skills) c(AGENT_SKILLS_HEADING, skills_text), user_content, task_blocks),
       collapse = "\n\n")))
   tool_calls <- 0L; retries <- 0L; transient_attempts <- 0L
+  retry_limit <- count_limit(getOption("sas2r.agent_transient_retry_limit", AGENT_TRANSIENT_RETRY_LIMIT),
+    "sas2r.agent_transient_retry_limit")
+  retry_budget <- min(llm$request_policy$timeout_seconds, 300)
+  failure_seconds <- 0
   # Set once the tool allowance runs out and the model has been asked to answer
   # with what it already gathered. Without it the exhausted check below would
   # abandon the unit on the very pass that is meant to rescue it.
@@ -627,10 +633,12 @@ run_agent_impl <- function(spec, llm, tools, user_content, log_dir = tempdir(),
       request_id = request$request_id,
       phase = phase
     ))
+    started <- proc.time()[["elapsed"]]
     resp <- attempt_llm_request(
       request, llm, usage_budget = usage_budget,
       audit_context = request_context
     )
+    request_seconds <- proc.time()[["elapsed"]] - started
     resp <- sanitize_llm_public(resp, audit_redactor)
     executing_request_id <- resp$request_id %||% request$request_id
     tool_state$audit_context$request_id <- executing_request_id
@@ -694,6 +702,7 @@ run_agent_impl <- function(spec, llm, tools, user_content, log_dir = tempdir(),
         audit_entry[[k]] <- audit_context[[k]]
       }
     }
+    if (identical(resp$status, "incomplete")) audit_entry$finish_reason <- resp$finish_reason
     if (identical(resp$status, "failed")) {
       audit_entry$error <- llm_failure_metadata(
         llm_condition_from_failure_response(resp)
@@ -748,18 +757,20 @@ run_agent_impl <- function(spec, llm, tools, user_content, log_dir = tempdir(),
       )
       # Gate on the error class, not the coarse status: budget and tool-limit
       # refusals also surface as transport_failed but are deterministic.
-      transient <- (resp$error$class %||% "") %in% c(
-        "sas2r_llm_rate_limit", "sas2r_llm_timeout",
-        "sas2r_llm_transport_error", "sas2r_llm_network_error"
-      )
-      if (transient && transient_attempts < AGENT_TRANSIENT_RETRY_LIMIT) {
+      # Only failed calls and backoff consume this allowance. Never multiply
+      # a long stall, even when the invocation still has retries available.
+      transient <- (resp$error$class %||% "") %in% AGENT_TRANSIENT_ERRORS
+      failure_seconds <- failure_seconds + request_seconds
+      delay <- agent_transient_backoff_seconds(transient_attempts + 1L)
+      if (transient && transient_attempts < retry_limit && failure_seconds + delay < retry_budget) {
         transient_attempts <- transient_attempts + 1L
-        Sys.sleep(agent_transient_backoff_seconds(transient_attempts))
+        Sys.sleep(delay)
+        failure_seconds <- failure_seconds + delay
         retry_of <- executing_request_id
         next
       }
       return(result_costs(list(
-        status = failure_status, error = resp$error,
+        status = failure_status, error = resp$error, failure_seconds = failure_seconds,
         tool_calls = tool_calls
       )))
     }

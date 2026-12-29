@@ -150,7 +150,7 @@ current_component_evidence <- function(history) {
 record_review_unavailable <- function(history, reason = "review_unavailable", created_at = NULL) {
   abort_if(is.null(history) || length(history$revisions) == 0L,
     "History has no active revision to record review unavailable", "sas2r_invalid_state")
-  reason_str <- as.character(reason)
+  reason_str <- redact_secrets(as.character(reason))
   if (!length(reason_str) || !nzchar(reason_str[1L])) reason_str <- "review_unavailable"
 
   idx <- active_revision_index(history)

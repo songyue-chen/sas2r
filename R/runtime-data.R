@@ -526,7 +526,10 @@ sas2r_fold_names <- function(df) {
 #' @param member The dataset member name, as a single string.
 #' @param df The data frame to write.
 #' @param formats A named character vector, column name to SAS format, written
-#'   as it is in SAS (`"yymmdd10."`). `NULL` when the program gives no format.
+#'   as it is in SAS (`"yymmdd10."`). Generated programs must use an inline
+#'   named character vector such as `formats = c(adt = "yymmdd10.")` so the
+#'   bundle can read the declaration without running the code. Omit the
+#'   argument or use `formats = NULL` when SAS declares no format.
 #' @param ... Not used; present so a rejected alias fails with a clear message.
 #' @return `lib_read()` returns the dataset with class `sas2r_dataset`;
 #'   `lib_write()` returns `df`, invisibly.

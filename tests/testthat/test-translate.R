@@ -120,4 +120,53 @@ test_that("sas_translate surfaces components whose agent path was unavailable", 
   res <- sas_translate(f, out_dir = out, execute = FALSE, llm = llm)
   expect_true(length(res$diagnostics$agent_degraded) > 0L)
   expect_match(res$status_reason, "rate_limited")
+  expect_match(res$status_reason, "deterministic baseline kept", fixed = TRUE)
+})
+
+test_that("a selected repair supersedes the initial translation fallback", {
+  root <- withr::local_tempdir()
+  source <- file.path(root, "running.sas")
+  writeLines("data work.out; set raw.src; retain total 0; total + x; run;", source)
+  saveRDS(data.frame(x = c(1, NA, 2)), file.path(root, "src.rds"))
+  config <- list(outputs = list(datasets = "work.out"),
+    libraries = list(raw = list(path = root, engine = "rds")))
+  llm <- mock_llm(list(
+    list(type = "incomplete", finish_reason = "max_tokens"),
+    valid_program_fix_response(paste(
+      'out <- lib_read("raw", "src")',
+      'out$total <- cumsum(replace(out$x, is.na(out$x), 0))',
+      'lib_write(out, "work", "out")', sep = "\n")),
+    valid_program_review_response()
+  ))
+
+  result <- sas_translate(source, config = config, out_dir = withr::local_tempdir(), llm = llm)
+  report <- jsonlite::read_json(result$report_json_path)
+  output <- readRDS(file.path(result$outputs_dir, "datasets", "work", "out.rds"))
+  expect_identical(output$total, c(1, 1, 3))
+  expect_identical(report$diagnostics$agent_degraded$running, "incomplete")
+  expect_identical(result$status, "migration_ready")
+  expect_null(result$status_reason)
+  expect_identical(report$current_run_status, "migration_ready")
+  expect_null(report$outcome$reason)
+})
+
+test_that("parallel translation preserves each component's initial fallback reason", {
+  root <- withr::local_tempdir()
+  ids <- c("first", "second")
+  for (id in ids) {
+    writeLines(sprintf("data work.%s; set raw.src; retain total 0; total + x; run;", id),
+      file.path(root, paste0(id, ".sas")))
+  }
+  saveRDS(data.frame(x = 1:2), file.path(root, "src.rds"))
+  llm <- parallel_test_llm(list(translator = list(type = "incomplete", finish_reason = "max_tokens"),
+    reviewer = valid_program_review_response()), delay = 0)
+  result <- sas_translate(root, out_dir = withr::local_tempdir(), execute = FALSE,
+    config = list(libraries = list(raw = list(path = root, engine = "rds"))),
+    llm = llm, max_parallel_translations = 2L, max_program_repair_rounds = 0L)
+  report <- jsonlite::read_json(result$report_json_path)
+  expected <- list(first = "incomplete", second = "incomplete")
+  expect_identical(result$diagnostics$parallel$observed$peak_workers, 2L)
+  expect_identical(result$diagnostics$agent_degraded[ids], expected)
+  expect_identical(report$diagnostics$agent_degraded[ids], expected)
+  expect_match(result$status_reason, "2 component(s) (incomplete); deterministic baseline kept", fixed = TRUE)
 })

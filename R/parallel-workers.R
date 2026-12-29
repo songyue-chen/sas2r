@@ -122,7 +122,10 @@ parallel_worker_options <- function() {
   list(
     sas2r.accept_gathered_answer = getOption("sas2r.accept_gathered_answer", TRUE),
     sas2r.translator_baseline_reference = getOption("sas2r.translator_baseline_reference", TRUE),
+    sas2r.agent_transient_retry_limit = getOption("sas2r.agent_transient_retry_limit", AGENT_TRANSIENT_RETRY_LIMIT),
     sas2r.agent_backoff_base = getOption("sas2r.agent_backoff_base", 2),
+    sas2r.guidance_body_limit = getOption("sas2r.guidance_body_limit"),
+    sas2r.guidance_packet_limit = getOption("sas2r.guidance_packet_limit"),
     sas2r.stream_requests = getOption("sas2r.stream_requests")
   )
 }
@@ -468,6 +471,12 @@ parallel_apply_result <- function(state, result) {
   for (cid in names(result$repair_counts)) state$repair_counts[[cid]] <-
     max(state$repair_counts[[cid]] %||% 0L, result$repair_counts[[cid]])
   state$events <- c(state$events, result$events)
+  # Concurrent drafts can share an older snapshot of sibling fallbacks.
+  if (length(result$diagnostics$agent_degraded)) {
+    cid <- result$component_id
+    state$diagnostics$agent_degraded[[cid]] <- result$diagnostics$agent_degraded[[cid]]
+    result$diagnostics$agent_degraded <- NULL
+  }
   if (length(result$diagnostics$rejected_repairs)) {
     state$diagnostics$rejected_repairs <- c(state$diagnostics$rejected_repairs, result$diagnostics$rejected_repairs)
     result$diagnostics$rejected_repairs <- NULL

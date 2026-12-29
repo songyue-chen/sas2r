@@ -197,3 +197,21 @@ test_that("timeouts, truncation and exhausted budgets never populate the cache",
                        withr::local_tempdir(), new_usage_budget(max_calls = 0))
   expect_length(zero$seen$requests, 0L)
 })
+
+test_that("a token limit preserves the verified effort and records the stop reason", {
+  test <- settings_test_adapter(function(request, params) {
+    if (request$phase == "probe") return(list(type = "final", data = list(ok = TRUE)))
+    list(type = "incomplete", finish_reason = "max_tokens")
+  }, capabilities = llm_capabilities(reasoning_effort = "supported",
+    max_output_tokens = "supported", structured_output = "native"))
+  dir <- withr::local_tempdir()
+  spec <- list(name = "translator", prompt = "translator.md", output_schema = "program_translation_v1",
+    tool_call_limit = 3L, retry_limit = 1L, tier = "frontier")
+  result <- run_agent(spec, test$llm, list(), "unit", log_dir = dir)
+  expect_identical(result$status, "incomplete")
+  requests <- Filter(function(x) x$request$phase != "probe", test$seen$requests)
+  expect_length(requests, 1L)
+  expect_identical(requests[[1L]]$params$reasoning_effort, "high")
+  lines <- readLines(file.path(dir, "llm_log.jsonl"))
+  expect_identical(jsonlite::parse_json(tail(lines, 1L))$finish_reason, "max_tokens")
+})

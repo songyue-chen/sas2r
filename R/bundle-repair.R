@@ -172,16 +172,6 @@ bundle_repair_outcome <- function(state, attempt, revision, reference_triggered,
     evidence_ids = revision$evidence_ids, rejection_reasons = rejection_reasons)
 }
 
-# Repair ceilings are counts, not timeouts or unlimited-loop switches.
-bundle_repair_limit <- function(value, name, allow_null = FALSE) {
-  if (is.null(value) && allow_null) return(NULL)
-  abort_if(!is.numeric(value) || length(value) != 1L || is.na(value) ||
-      !is.finite(value) || value < 0 || value != floor(value) ||
-      value > .Machine$integer.max,
-    "{.arg {name}} must be a non-negative finite integer", "sas2r_invalid_argument")
-  as.integer(value)
-}
-
 # A failed authoritative run remains failed. Diagnose unvisited branches using
 # existing smoke isolation, never the partial files/session from that run.
 collect_bundle_diagnostics <- function(state, attempt) {

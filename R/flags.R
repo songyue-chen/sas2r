@@ -37,6 +37,15 @@ path_is_absolute_or_escaping <- function(path) {
     any(components %in% c(".", ".."))
 }
 
+count_limit <- function(value, name, allow_null = FALSE) {
+  if (is.null(value) && allow_null) return(NULL)
+  abort_if(!is.numeric(value) || length(value) != 1L || is.na(value) ||
+      !is.finite(value) || value < 0 || value != floor(value) ||
+      value > .Machine$integer.max,
+    "{.arg {name}} must be a non-negative finite integer", "sas2r_invalid_argument")
+  as.integer(value)
+}
+
 # Stop with a classed error when `problem` is TRUE. The message is filled in
 # from the calling function, which is also the one the error names.
 abort_if <- function(problem, message, class, .envir = parent.frame()) {

@@ -528,3 +528,17 @@ test_that("a migration run delivers declared dates, with or without a reference,
   expect_identical(without$assessment$targets$adam.adv$date_columns$typed,
                    with$assessment$targets$adam.adv$date_columns$typed)
 })
+
+test_that("literal NULL means no write formats and computed formats get specific guidance", {
+  code <- 'lib_write(x, "adam", "adv", formats = NULL)'
+  expect_false(any(lint_r_code(code)$level == "error"))
+  expect_length(output_date_registry(code), 0L)
+  for (expr in c("fmts", 'list(adt = "date9.")', "c()", 'c("date9.")')) {
+    lint <- lint_r_code(sprintf('lib_write(x, "adam", "adv", formats = %s)', expr))
+    problem <- lint$detail[lint$level == "error"]
+    expect_match(problem, expr, fixed = TRUE)
+    expect_match(problem, 'formats = c(column = "date9.")', fixed = TRUE)
+    expect_match(problem, "NULL", fixed = TRUE)
+  }
+  expect_match(helper_reference(), "inline\\s+named character vector")
+})

@@ -1,3 +1,25 @@
+mismatch_review_note <- function(unavailable) {
+  if (length(unavailable)) sprintf("Source mismatch review unavailable for %d component(s): %s",
+    length(unavailable), paste(names(unavailable), collapse = ", "))
+}
+
+outcome_readiness_lines <- function(readiness, bundles, selected) {
+  completed <- Filter(function(x) isTRUE(x$passed) && !isTRUE(x$deferred) &&
+    identical(x$attempt_id, selected$attempt_id) && identical(x$run_id, selected$run_id), bundles)
+  if (!length(completed)) return(readiness_warning_lines(readiness))
+  executed <- unlist(completed[[1L]]$executed_component_ids, use.names = FALSE)
+  grouped <- vapply(readiness$warnings, function(x) {
+    !isTRUE(x$blocks_execution) && length(x$affected) && all(x$affected %in% executed) &&
+      (identical(x$kind, "macro_data_flow_deferred") ||
+       (identical(x$kind, "input_deferred") && startsWith(tolower(x$detail), "work.")))
+  }, logical(1))
+  readiness$warnings <- readiness$warnings[!grouped]
+  c(if (any(grouped)) sprintf(
+      "Static analysis deferred %d WORK input or macro data flow checks. Affected programs completed in %s. See readiness diagnostics for details.",
+      sum(grouped), selected$attempt_id),
+    readiness_warning_lines(readiness))
+}
+
 # A shared presentation of recorded activity, not another acceptance gate.
 migration_run_outcome <- function(state, report, attempts) {
   failure <- report$diagnostics$failure
@@ -50,13 +72,14 @@ migration_run_outcome <- function(state, report, attempts) {
         if (length(lengths_differ)) paste0("a variable declared with more than one length (",
           paste(lengths_differ, collapse = ", "), ")")), collapse = "; "), "; see SAS log notes in the report.")
     },
+    mismatch_review_note(report$diagnostics$source_mismatch_review_unavailable),
     if (length(pending)) paste0("Separate outstanding static reviews (not proof these paths executed): ",
       paste(pending, collapse = ", ")),
     if (length(held)) paste0("Repair verdicts no automated repair takes: ", paste(held, collapse = "; ")),
     if (!is.null(report$diagnostics$pipeline)) pipeline_coverage_lines(report$diagnostics$pipeline),
     if (length(report$diagnostics$execution_deferred)) paste("Execution unavailable:",
       paste(report$diagnostics$execution_deferred, collapse = "; ")),
-    readiness_warning_lines(readiness),
+    outcome_readiness_lines(readiness, bundles, state$selected_attempt),
     vapply(names(blocking), function(id) paste0("Dependency findings for ", id, ": ",
       paste(blocking[[id]]$findings, collapse = ", ")), ""),
     vapply(names(advisory), function(id) paste0("Dependency observations for ", id,

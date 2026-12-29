@@ -171,6 +171,7 @@ test_that("all actual role requests receive the same source context without refe
     messages <- request_task_text(request)
     expect_match(messages, guidance$text, fixed = TRUE)
     expect_match(messages, agent_guidance_policy(), fixed = TRUE)
+    expect_match(messages, "return exactly one JSON object", fixed = TRUE)
     expect_match(messages, "check <- function() 1L", fixed = TRUE)
     # Every allowlisted package is named with its observed version or as not
     # installed; CI runners do not carry every listed package.
@@ -392,6 +393,23 @@ test_that("direct dependency packets have a total limit as well as body limits",
   expect_match(packet$text, "truncated|omitted")
 })
 
+test_that("small guidance packets keep identities and visible facts whole", {
+  contract <- list(macro_contract = parse_macro_contract("example",
+    paste0("arg", 1:12, "=&dynamic", collapse = ", ")))
+  packet <- function(limit) build_agent_guidance(list(), "example", contract, packet_limit = limit)
+  empty <- packet(0L)
+  expect_identical(empty$text, "")
+  expect_length(empty$facts, 0L)
+  for (limit in c(100L, 320L, 1600L, 1800L)) {
+    selected <- packet(limit)
+    expect_lte(nchar(selected$text), limit)
+    expect_match(selected$text, selected$identity, fixed = TRUE)
+    lines <- strsplit(selected$text, "\n", fixed = TRUE)[[1L]]
+    complete <- lines[endsWith(lines, "established literal default.")]
+    expect_setequal(names(selected$facts) %||% character(), sub(" .*", "", complete))
+  }
+})
+
 test_that("unknown declarations used indirectly remain unresolved", {
   for (code in c('f <- invented; f(1)', 'get("invented")(1)', 'do.call(target, list(1))')) {
     expect_identical(reconcile_helper_use(code, "invented"), "invented")
@@ -450,4 +468,40 @@ test_that("the reviewer grades unavailable SAS facilities by their effect on out
   prompt <- paste(readLines(system.file("prompts", "reviewer.md", package = "sas2r")), collapse = "\n")
   expect_match(prompt, "no R equivalent", fixed = TRUE)
   expect_match(prompt, "translated components in this run", fixed = TRUE)
+})
+
+test_that("guidance supplies only referenced compiled formats, with character and numeric keys distinct", {
+  root <- withr::local_tempdir()
+  writeLines(c("proc format;", "value popfl 1='Yes' other='Unknown';",
+    "value $popfl '1'='Character';", "value band low-<18='Child' 18-high='Adult';",
+    "value $answer 't'='True';", "value parsed 1='Parsed';", "run;"), file.path(root, "autoexec.sas"))
+  writeLines(c("data work.out;", "flag=put(x,POPFL.); format age band.;",
+    "a=input(b,parsed.); run;"), file.path(root, "main.sas"))
+  project <- sas_project(file.path(root, "main.sas"))
+  selected <- list(main = list(r_code = 'a <- sas_put(trimws(x), "$answer.")'))
+  packet <- build_agent_guidance(project, "main", selected_revisions = selected, body_limit = 0L)
+  for (term in c("popfl.", "Yes", "Unknown", '"max_label_width":7', "Child", '"hi_excl":true', "Parsed", "True"))
+    expect_match(packet$text, term, fixed = TRUE)
+  expect_false(grepl("Character", packet$text, fixed = TRUE))
+  expect_identical(packet$identity, build_agent_guidance(project, "main", selected_revisions = selected,
+    body_limit = 0L)$identity)
+  expect_false(identical(packet$identity, build_agent_guidance(project, "main", body_limit = 0L)$identity))
+})
+
+test_that("macro guidance shows caller invocations and explains unavailable pages", {
+  fx <- guidance_project()
+  id <- "macro__check"
+  guidance <- build_agent_guidance(fx$project, id)
+  expect_match(guidance$text, "%check()", fixed = TRUE)
+  expect_match(guidance$text, "r: not yet translated", fixed = TRUE)
+  ctx <- list(project = fx$project, component_id = id)
+  tool <- build_tools(load_agent_specs()$reviewer, ctx)$read_dependency_context
+  expect_identical(tool$call(list(component_id = id, language = "r"))$error, "self_already_in_prompt")
+  expect_match(tool$call(list(component_id = "main", language = "r"))$guidance, "not yet translated")
+  withr::local_options(sas2r.guidance_body_limit = 8L, sas2r.guidance_packet_limit = 3000L)
+  packet <- build_agent_guidance(fx$project, "main", selected_revisions = fx$revisions)
+  expect_lte(nchar(packet$text), 3000L)
+  expect_match(packet$text, "r truncated")
+  expect_identical(packet, build_agent_guidance(fx$project, "main", selected_revisions = fx$revisions,
+    body_limit = 8L, packet_limit = 3000L))
 })

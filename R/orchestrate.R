@@ -198,10 +198,8 @@ initialize_program_component <- function(state, component_id) {
     state$events <- c(state$events, gen_ev)
     signal_immediate_coordinator_event("program_generated", component_id, rev_id)
 
-    # The revision fell back to the deterministic baseline because the agent
-    # was unreachable; record it so the run cannot read as purely deterministic.
-    if (!is.null(rev$agent_status) && !is.na(rev$agent_status) &&
-        !identical(rev$agent_status, "ok")) {
+    # Preserve the initial fallback even if a later repair replaces it.
+    if (identical(revision_origin(rev), "rule_based_model_unavailable")) {
       if (is.null(state$diagnostics)) state$diagnostics <- list()
       state$diagnostics$agent_degraded[[component_id]] <- rev$agent_status
       signal_immediate_coordinator_event(
@@ -696,9 +694,9 @@ run_bundle_pipeline <- function(
     }
   }
 
-  component_limit <- bundle_repair_limit(max_bundle_repairs_per_component,
+  component_limit <- count_limit(max_bundle_repairs_per_component,
     "max_bundle_repairs_per_component")
-  explicit_limit <- bundle_repair_limit(max_bundle_repair_rounds,
+  explicit_limit <- count_limit(max_bundle_repair_rounds,
     "max_bundle_repair_rounds", allow_null = TRUE)
   total_limit <- explicit_limit %||% (as.double(component_limit) * length(state$selected_revisions))
   repair_counts <- state$diagnostics$bundle_repair$repair_counts %||% list()
@@ -712,6 +710,7 @@ run_bundle_pipeline <- function(
   selected_assessment <- NULL
   selected_revisions <- NULL
   selected_histories <- NULL
+  selected_unavailable <- NULL
   selected_runtime <- NULL
   latest_assessment <- NULL
   latest_attempt <- NULL
@@ -788,6 +787,7 @@ run_bundle_pipeline <- function(
     if (!is.null(assessment$evidence_histories)) {
       state$histories <- assessment$evidence_histories
     }
+    state$diagnostics$source_mismatch_review_unavailable <- NULL
     if (isTRUE(execute) && round < total_limit && !is.null(state$fixer_llm)) {
       previous_histories <- state$histories
       state <- review_bundle_mismatches(state, attempt_rec, assessment, round)
@@ -826,6 +826,7 @@ run_bundle_pipeline <- function(
       selected_assessment <- assessment
       selected_revisions <- state$selected_revisions
       selected_histories <- state$histories
+      selected_unavailable <- state$diagnostics$source_mismatch_review_unavailable
       selected_runtime <- state$runtime
       signal_bundle_event(
         "bundle_attempt_selected",
@@ -914,7 +915,10 @@ run_bundle_pipeline <- function(
         if (!length(queue) && length(diagnostic$non_translation_failures))
         paste(unique(unlist(diagnostic$non_translation_failures)), collapse = "; ") else
         if (!length(queue)) "no_causal_evidence" else
-        if (all(vapply(queue, function(x) isTRUE(x$source_review_only), logical(1)))) "no_source_grounded_repair" else
+        if (all(vapply(queue, function(x) isTRUE(x$source_review_only), logical(1)))) {
+          if (all(names(queue) %in% names(state$diagnostics$source_mismatch_review_unavailable)))
+            "source_mismatch_review_unavailable" else "no_source_grounded_repair"
+        } else
         if (length(deferred)) unname(deferred[[1L]]) else "bundle_component_repair_limits_reached"
       break
     }
@@ -993,6 +997,13 @@ run_bundle_pipeline <- function(
     stop_reason %||% latest_diagnosis %||% "Bundle outputs or execution did not satisfy gate requirements"
   }
 
+  if (!is.null(selected_attempt)) state$diagnostics$source_mismatch_review_unavailable <- selected_unavailable
+  unavailable <- state$diagnostics$source_mismatch_review_unavailable
+  if (length(unavailable)) {
+    status_reason <- if (identical(status_reason, "source_mismatch_review_unavailable"))
+      paste0(status_reason, " (", paste(names(unavailable), collapse = ", "), ")") else
+      paste(c(status_reason, mismatch_review_note(unavailable)), collapse = "; ")
+  }
   final_assessment <- selected_assessment %||% latest_assessment
   if (identical(final_status, "needs_review")) {
     required <- Filter(function(target) isTRUE(target$required %||% TRUE), final_assessment$targets)

@@ -794,7 +794,8 @@ scan_project <- function(path, config, recursive = FALSE, cache = FALSE) {
   if (nrow(dynamic)) flags_list[[length(flags_list) + 1L]] <- dynamic
   deferred <- deferred_dataset_findings(statements, defs)
   if (nrow(deferred)) flags_list[[length(flags_list) + 1L]] <- deferred
-  format_flags <- compile_format_catalog(list(statements = statements))$flags
+  compiled <- compile_format_catalog(list(statements = statements))
+  format_flags <- compiled$flags
   for (reason in unique(format_flags$reason[startsWith(format_flags$reason, "format_redefined:")])) {
     format_unit_ids <- format_flags$unit_id[format_flags$reason == reason]
     format_rows <- match(format_unit_ids, statements$unit_id)
@@ -847,7 +848,7 @@ scan_project <- function(path, config, recursive = FALSE, cache = FALSE) {
     includes = includes, include_graph = include_graph,
     macros = list(defs = defs, calls = calls, resolution = resolution),
     lineage = lineage, output_contracts = output_contracts, order = ord, flags = flags, config = config,
-    graph = proj_graph, schedule = proj_sched,
+    graph = proj_graph, schedule = proj_sched, format_catalog = compiled$catalog,
     late_order = producer_plan$late_order, ordered_roots = producer_plan$execution_files,
     dependency_facts = dependency_facts, source_hashes = source_hashes,
     project_dir = root

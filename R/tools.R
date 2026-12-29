@@ -73,7 +73,7 @@ TOOL_DESCRIPTIONS <- c(
   lookup_rulebook = "Look up deterministic SAS-to-R semantic rules.",
   find_macro = "Find indexed SAS macro definitions by name.",
   get_macro_source = "Read bounded source for an indexed SAS macro.",
-  read_dependency_context = "Read a page of SAS source or selected R code for a related dependency or consumer, including indirect calls. Follow next_offset for the remainder. No data or reference outputs are exposed.",
+  read_dependency_context = "Read a page of SAS source or selected R code for a related dependency or consumer, including indirect calls. Skip the current component and untranslated R. Follow next_offset for the remainder. No data or reference outputs are exposed.",
   list_macro_files = "List indexed SAS macro source filenames.",
   search_docs = "Search the configured local documentation mirror.",
   search_skills = "Search registered skills in the curated catalogue.",

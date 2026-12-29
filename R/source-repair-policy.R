@@ -159,14 +159,44 @@ source_evidence_summary <- function(history, population) {
                          unverified = sum(!statuses %in% c("passed", "failed"))))
 }
 
+upstream_failed_columns <- function(graph, cid, summaries) {
+  # Scheduling an unrelated program first does not make it a data source.
+  providers <- context_component_dependencies(graph, cid)
+  reads <- component_read_context(graph, cid)$reads
+  upstream <- list()
+  for (name in names(summaries)) {
+    writers <- graph_output_writers(graph, name)
+    if (length(writers) != 1L) next
+    # A deferred read has no resolved producer edge. Keep the possible
+    # writer tied to this dataset, even when it produces several outputs.
+    if (!writers %in% providers && !any(vapply(reads, function(read)
+      identical(read$dataset, name) && writers %in% read$possible_preceding_programs, logical(1)))) next
+    summary <- summaries[[name]]
+    columns <- unlist(lapply(c(summary$variables, summary$type_differences), `[[`, "name"), use.names = FALSE)
+    if (length(columns)) upstream[[name]] <- sort(unique(columns), method = "radix")
+  }
+  upstream
+}
+
 # One grouped investigation for unchanged source/code/input context. This uses
 # the existing review history and survives checkpoints without a second ledger.
 review_bundle_mismatches <- function(state, attempt, assessment, round) {
   if (!isTRUE(attempt$passed) || is.null(state$reviewer_llm)) return(state)
   queue <- bundle_repair_queue(state, attempt, assessment, list(failures = list()))
+  # Only the existing closed reviewer projection can supply comparison facts.
+  # Reuse it across consumers, including its decision to withhold a summary.
+  withheld <- new.env(parent = emptyenv())
+  summaries <- list()
+  for (key in sort(names(assessment$targets))) {
+    target <- assessment$targets[[key]]
+    if (isFALSE(target$checks$reference_comparison$passed))
+      summaries[key] <- list(reviewer_discrepancy_summary(target, key, omitted = withheld))
+  }
+  consecutive_failures <- 0L
+  skip_reason <- NULL
   for (cid in names(queue)) {
     if ((!isTRUE(queue[[cid]]$source_review_only) && !isTRUE(queue[[cid]]$artifact_investigation)) ||
-        !usage_budget_allows_future(state$usage_budget)) next
+        (is.null(skip_reason) && !usage_budget_allows_future(state$usage_budget))) next
     ancestors <- dependency_closure(state$graph, cid)
     if (any(vapply(queue[intersect(ancestors, names(queue))],
         function(x) !isTRUE(x$source_review_only), logical(1)))) next
@@ -176,18 +206,18 @@ review_bundle_mismatches <- function(state, attempt, assessment, round) {
     if (identical(component_review_verdict(history), "repair_required") && !isTRUE(queue[[cid]]$artifact_investigation)) next
     full_review <- identical(component_review_verdict(history), "review_unavailable")
     targets <- sort(unique(vapply(c(queue[[cid]]$failed_targets, queue[[cid]]$investigation_targets), `[[`, "", "target_key")))
-    withheld <- new.env(parent = emptyenv())
-    discrepancies <- Filter(Negate(is.null), lapply(targets, function(key)
-      reviewer_discrepancy_summary(assessment$targets[[key]], key, omitted = withheld)))
-    state$diagnostics$discrepancy_summary_omitted <- c(
-      state$diagnostics$discrepancy_summary_omitted, withheld$items)
+    discrepancies <- Filter(Negate(is.null), lapply(targets, function(key) {
+      if (key %in% names(summaries)) return(summaries[[key]])
+      reviewer_discrepancy_summary(assessment$targets[[key]], key, omitted = withheld)
+    }))
+    upstream <- upstream_failed_columns(state$graph, cid, summaries[setdiff(names(summaries), targets)])
+    current_guidance <- build_agent_guidance(state$project, cid, rev$contract,
+      state$selected_revisions, state$graph, config = state$config, include_consumers = TRUE,
+      priority_dependencies = review_context_dependencies(history))$identity
     key <- migration_hash(list(
       evidence_schema = DISCREPANCY_SUMMARY_VERSION, discrepancies = discrepancies,
       code = rev$r_code, binding = old$binding,
-      guidance = build_agent_guidance(state$project, cid, rev$contract,
-        state$selected_revisions, state$graph, config = state$config,
-        include_consumers = TRUE,
-        priority_dependencies = review_context_dependencies(history))$identity,
+      guidance = current_guidance, upstream_failed_columns = upstream,
       dependencies = lapply(state$selected_revisions[ancestors], revision_code),
       inputs = state$input_manifest %||% input_hash_manifest(state$project),
       config = source_review_config(state$config),
@@ -201,27 +231,47 @@ review_bundle_mismatches <- function(state, attempt, assessment, round) {
         project_dir = state$project$project_dir, schema = "program_review_v1")))
     events <- unlist(lapply(history$revisions, `[[`, "events"), recursive = FALSE)
     if (any(vapply(events, function(x) identical(x$type, "source_mismatch_review") &&
-        identical(x$context_key, key) && (!full_review || identical(x$review_scope, "full")), logical(1)))) next
-    review <- tryCatch(review_program_revision(rev, context = list(
+        identical(x$context_key, key) && !identical(x$verdict, "review_unavailable") &&
+        (!full_review || identical(x$review_scope, "full")), logical(1)))) next
+    # Attempt numbers restart on resume. This run's diagnostics are not
+    # restored from a checkpoint, unlike the append-only evidence history.
+    previous <- state$diagnostics$source_mismatch_review_unavailable[[cid]]
+    if (identical(previous$attempt_id, attempt$attempt_id) && identical(previous$context_key, key)) next
+    started <- proc.time()[["elapsed"]]
+    review <- if (!is.null(skip_reason)) {
+      list(verdict = "review_unavailable", reason = skip_reason)
+    } else tryCatch(review_program_revision(rev, context = list(
       sas_source = component_source_text(state$graph, cid), project = state$project,
       config = state$config, selected_revisions = state$selected_revisions, focus_outputs = targets,
-      discrepancy_summary = discrepancies,
+      discrepancy_summary = discrepancies, upstream_failed_columns = upstream,
       helper_code = runtime_helper_code(state$runtime), full_review = full_review,
       phase = "bundle", source_input_identity = state$input_manifest %||% input_hash_manifest(state$project)), llm = state$reviewer_llm,
       usage = state$usage_budget, paths = state$paths, history = history,
       round = round, attempt_id = attempt$attempt_id), error = function(e) {
         if (critical_translation_error(e)) stop(e)
-        list(verdict = "review_unavailable", reason = conditionMessage(e),
-          history = record_review_unavailable(history, conditionMessage(e)))
+        # Thrown errors have no agent result with measured failure time.
+        list(verdict = "review_unavailable", failure_class = failure_class(e),
+          failure_seconds = proc.time()[["elapsed"]] - started,
+          reason = redact_secrets(llm_audit_redactor(state$reviewer_llm)(conditionMessage(e))))
       })
+    if (identical(review$verdict, "review_unavailable")) {
+      state$diagnostics$source_mismatch_review_unavailable[[cid]] <- list(
+        attempt_id = attempt$attempt_id, targets = targets, reason = review$reason,
+        skipped = !is.null(skip_reason), context_key = key)
+    } else if (!is.null(previous)) {
+      state$diagnostics$source_mismatch_review_unavailable[[cid]] <- NULL
+    }
+    if ((review$failure_class %||% "") %in% AGENT_TRANSIENT_ERRORS) {
+      consecutive_failures <- consecutive_failures + 1L
+      if ((review$failure_seconds %||% 0) >= 600)
+        skip_reason <- "Skipped after a provider failure lasting at least ten minutes."
+      else if (consecutive_failures >= 2L)
+        skip_reason <- "Skipped after two consecutive provider failures."
+    } else consecutive_failures <- 0L
     # An extra review without an actionable finding is not evidence against a
     # completed review of unchanged code. Keep its outcome as an observation.
     actionable <- identical(review$verdict, "repair_required") &&
       length(source_grounded_review_findings(review)) > 0L
-    current_guidance <- build_agent_guidance(state$project, cid, rev$contract,
-      state$selected_revisions, state$graph, config = state$config,
-        include_consumers = TRUE,
-        priority_dependencies = review_context_dependencies(history))$identity
     recovered <- full_review && identical(review$review_scope, "full") &&
       identical(review$verdict, "reviewed_no_material_finding") &&
       identical(review$binding_hash, old$binding$binding_hash) &&
@@ -230,6 +280,7 @@ review_bundle_mismatches <- function(state, attempt, assessment, round) {
     idx <- match(h$active_revision_id, vapply(h$revisions, `[[`, "", "revision_id"))
     h$revisions[[idx]]$events <- c(h$revisions[[idx]]$events, list(list(
       type = "source_mismatch_review", context_key = key, target_keys = targets,
+      attempt_id = attempt$attempt_id,
       basis_id = review$review_id, verdict = review$verdict, reason = review$reason,
       findings = review$findings,
       review_scope = review$review_scope %||% "focused", adopted = isTRUE(actionable) || recovered)))
@@ -237,6 +288,8 @@ review_bundle_mismatches <- function(state, attempt, assessment, round) {
     signal_bundle_event("bundle_source_review_completed", component_id = cid,
       attempt_id = attempt$attempt_id, reason = review$verdict)
   }
+  state$diagnostics$discrepancy_summary_omitted <- c(
+    state$diagnostics$discrepancy_summary_omitted, withheld$items)
   state
 }
 
