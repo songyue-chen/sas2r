@@ -1,4 +1,4 @@
-# sas2r (development version)
+# sas2r 0.6.6
 
 - Translation diagnostics retain each component's initial fallback reason,
   including when several parallel workers fall back at once. Once a selected
