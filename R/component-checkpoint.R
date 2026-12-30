@@ -160,6 +160,8 @@ smoke_component_revision <- function(state, component_id, execute = TRUE) {
     prepared <- prepare_program_smoke(smoke_state, plan, dir)
     result <- run_program_smoke(prepared$plan, prepared$runtime, prepared$attempt_dir,
       timeout = state$config$migration$smoke_timeout %||% 60)
+    if (!isTRUE(result$passed) && !isTRUE(result$deferred) && is.null(result$blocked_by))
+      result$failed_callee_component_id <- runtime_callee_component(state, component_id, result$condition)
     state$histories[[component_id]] <- record_program_smoke(state$histories[[component_id]], result)
     event <- if (isTRUE(result$passed)) "smoke_passed:" else
       if (!is.null(result$blocked_by)) "smoke_blocked:" else "smoke_failed:"

@@ -303,6 +303,7 @@ format_sas2r_progress <- function(progress) {
         mechanical_pass = "mechanical checks passed",
         mechanical_fail = paste0("mechanical checks failed", progress_reason(progress$reason)),
         program_reviewed = paste0("review completed", progress_reason(progress$reason)),
+        program_repair_deferred = paste0("caller repair deferred", progress_reason(progress$reason)),
         repair_rejected = paste0("repair rejected; retained prior revision", progress_reason(progress$reason)),
         review_unavailable = paste0("review unavailable", progress_reason(progress$reason)),
         review_reused = "saved review reused",

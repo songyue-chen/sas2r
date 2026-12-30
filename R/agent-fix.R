@@ -184,7 +184,8 @@ fix_program_revision <- function(
       paste(contract$dependency_functions %||% character(), collapse = ", "),
       build_agent_guidance(project, component_id, contract, selected_revisions, config = config,
         priority_dependencies = if (isTRUE(bundle$attributable_execution_failure))
-          bundle$failed_component_id %||% bundle$condition$component_id %||% character() else character(),
+          c(bundle$failed_callee_component_id, bundle$failed_component_id %||% bundle$condition$component_id)
+          else smoke$failed_callee_component_id %||% character(),
         include_consumers = identical(mode, "bundle"), execution = bundle)$text, sep = "\n"),
     allowlist = paste(normalize_package_allowlist(config$allowlist), collapse = ", "),
     style = render_style_guidance(config)

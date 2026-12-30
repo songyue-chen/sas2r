@@ -44,6 +44,9 @@ BANNED_FUNCTIONS <- c("system", "system2", "shell", "download.file", "url",
                       "unlink", "file.remove", "Sys.setenv", "source",
                       "eval", "parse", "library", "require", "quit", "q")
 
+DATA_MASK_PRONOUN_GUIDANCE <-
+  "Use bare .data[[col]] or .env$var inside a data-masking verb and df[[col]] outside it."
+
 find_isna_vars <- function(e) {
   vars <- character()
   if (!is.call(e)) return(vars)
@@ -206,6 +209,14 @@ lint_r_code <- function(code,
       paste0(as.character(fn[[2]]), "::", as.character(fn[[3]]))
     } else {
       ""
+    }
+    # In pkg::.data[[col]] the namespace operator is itself the call head.
+    if (fname %in% c("::", ":::") && length(e) == 3L &&
+        (is.name(e[[3L]]) || is_scalar_character(e[[3L]])) &&
+        as.character(e[[3L]]) %in% c(".data", ".env")) {
+      add("error", "qualified_data_mask_pronoun", paste(
+        paste(deparse(e), collapse = " "), "cannot access a data mask.", DATA_MASK_PRONOUN_GUIDANCE))
+      return(invisible())
     }
     plain <- sub("^.*::", "", fname)
     if ((!grepl("::", fname) || startsWith(fname, "base::")) && regex_bracket_escape_notice(e, plain))

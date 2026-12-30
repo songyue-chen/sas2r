@@ -555,6 +555,7 @@ run_program_smoke <- function(
     component_id = component_id,
     attempt_dir = slash_path(attempt_dir),
     passed = passed,
+    deferred = FALSE,
     exit_status = if (passed) 0L else 1L,
     elapsed_sec = elapsed_sec,
     condition = condition,
@@ -629,10 +630,16 @@ agent_error_facts <- function(condition, source_code = "") {
   facts$identifiers <- unique(tolower(regmatches(source_code,
     gregexpr("[A-Za-z_][A-Za-z0-9_.]*", source_code, perl = TRUE))[[1L]]))
   facts$calls <- character()
+  facts$namespace_refs <- character()
   facts$argument_names <- character()
   walk <- function(x) {
     if (is.call(x)) {
       facts$calls <- c(facts$calls, paste(deparse(x), collapse = " "))
+      if (identical(x[[1L]], as.name("::")) && length(x) == 3L &&
+          (is.name(x[[2L]]) || is_scalar_character(x[[2L]])) &&
+          (is.name(x[[3L]]) || is_scalar_character(x[[3L]]))) {
+        facts$namespace_refs <- c(facts$namespace_refs, paste0(x[[2L]], "::", x[[3L]]))
+      }
       facts$argument_names <- c(facts$argument_names, setdiff(names(x), ""))
       # Generated functions can stop without retaining a call in the stack.
       # Ground both identifiers in the same call in the selected code.
@@ -683,6 +690,15 @@ agent_error_facts <- function(condition, source_code = "") {
     found <- unique(found[tolower(found) %in% facts$identifiers])
     if (length(found)) { kind <- candidate; found_names <- found; break }
   }
+  # Verify the exact pair, including case and leading dots. A name elsewhere
+  # in the source cannot establish which package export was requested.
+  if (kind == "unclassified_error" && length(facts$namespace_refs)) {
+    pattern <- paste0("^", quote_mark, "([A-Za-z_.][A-Za-z0-9_.]*)", quote_mark,
+      " is not an exported object from ", quote_mark, "namespace:([A-Za-z][A-Za-z0-9.]*)", quote_mark, "[.]?$")
+    matched <- lines[grepl(pattern, lines)]
+    found_names <- intersect(sub(pattern, "\\2::\\1", matched), facts$namespace_refs)
+    if (length(found_names)) kind <- "not_exported"
+  }
   called_function <- variable_message <- NULL
   if (kind == "unclassified_error" && length(facts$variable_error)) {
     kind <- "column_not_found"
@@ -702,6 +718,8 @@ agent_error_facts <- function(condition, source_code = "") {
   # Fixed labels carry no interpolated values: row sizes and type-error values
   # are deliberately discarded. Cover ordinary base R and dplyr failures.
   fixed <- c(non_numeric_operand = "^non-numeric argument to binary operator$",
+    data_mask_pronoun = paste0("^Can't subset ", quote_mark, "?\\.(data|env)",
+      quote_mark, "? outside of a data mask context[.]?$"),
     missing_boolean = "^missing value where TRUE/FALSE needed$",
     empty_argument = "^argument is of length zero$",
     subscript_out_of_bounds = "^subscript out of bounds$",
@@ -710,6 +728,18 @@ agent_error_facts <- function(condition, source_code = "") {
     unused_argument = "^unused arguments? \\(.*\\)$")
   if (kind == "unclassified_error") for (candidate in names(fixed)) {
     if (any(grepl(fixed[[candidate]], lines, perl = TRUE))) { kind <- candidate; break }
+  }
+  if (kind == "unclassified_error") {
+    frames <- unlist(lapply(causes, function(e) e$call_names), use.names = FALSE)
+    if (any(c("stop_fake_data_subset", "[[.rlang_fake_data_pronoun", "$.rlang_fake_data_pronoun") %in% frames))
+      kind <- "data_mask_pronoun"
+    # Without an attached package a bare pronoun can fail at lookup, before
+    # rlang sees it. Require a matching subset call in the parsed code.
+    for (pronoun in c(".data", ".env")) {
+      if (paste0("object '", pronoun, "' not found") %in% lines &&
+          any(startsWith(facts$calls, paste0(pronoun, "[[")) | startsWith(facts$calls, paste0(pronoun, "$"))))
+        kind <- "data_mask_pronoun"
+    }
   }
   # One row-size failure has many wordings. Sizes are discarded; whether the
   # offending value was empty is kept, because that is not a data count and it
@@ -754,6 +784,9 @@ agent_error_facts <- function(condition, source_code = "") {
     column_not_found = "Column not found", function_not_found = "Function not found",
     missing_argument = "Required argument missing", invalid_argument = "Invalid argument",
     unused_argument = "Unused argument",
+    data_mask_pronoun = paste("A qualified or out-of-scope pronoun cannot access the data mask.",
+      DATA_MASK_PRONOUN_GUIDANCE),
+    not_exported = "Object is not exported by the package namespace",
     non_numeric_operand = "Non-numeric operand in arithmetic", missing_boolean = "Missing value in an if/while condition",
     empty_argument = "Zero-length argument in a condition", subscript_out_of_bounds = "Subscript out of bounds",
     undefined_columns = "Undefined columns selected", differing_row_counts = "Incompatible row counts",
@@ -818,6 +851,7 @@ bounded_agent_diagnostics <- function(execution,
     execution_id = execution$execution_id, component_id = execution$component_id,
     passed = execution$passed, exit_status = execution$exit_status,
     failed_component_id = execution$failed_component_id %||% execution$condition$component_id,
+    failed_callee_component_id = execution$failed_callee_component_id,
     repair_component_id = execution$repair_component_id,
     attributable_execution_failure = execution$attributable_execution_failure,
     blocked_by = execution$blocked_by,

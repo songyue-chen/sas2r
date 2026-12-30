@@ -10,6 +10,7 @@ Constraints, in order:
 5. Use ONLY packages from the allowlist, plus base R and the bundle helpers. Allowlist: {{allowlist}}. Code outside the allowlist fails lint and may not exist in the runtime that executes the bundle. Follow the shared policy for source-justified, typed, zero-row-safe initialization. Do not pre-create columns supplied by a later merge input. Data access only via lib_read("lib", "member") and lib_write(df, "lib", "member") -- the data frame first, then the libref and the member as two separate strings; combined "lib.member" strings, single-argument calls, and dataset=/table= aliases fail lint and are rejected at runtime. Do NOT create custom path resolvers or require environment variables for libnames—paths are resolved by the bundle registry.
    Do not call library() or require(), including for allowlisted packages.
    Qualify package functions (e.g. dplyr::mutate) and use the base |> pipe.
+   Inside data-masking verbs, use bare .data[[col]] and .env$var. Never add a package prefix to these pronouns.
    {{style}}
    Keep repairs focused on the demonstrated defect. Preserve existing readable pipelines, but do not restyle unrelated code or make style-only helper changes.
    Preserve the declared component's names and defaults. For resolved project functions, call by name; do not redefine them.
