@@ -1,3 +1,15 @@
+# Only the handoff from a draft to its settlement can reuse mechanical checks.
+# The project scan is fixed within that transaction. A sibling repair can
+# change the selected binding or helper code before settlement starts.
+draft_check_key <- function(state, component_id) {
+  rev <- state$selected_revisions[[component_id]]
+  if (is.null(rev$checks$check_id) || !is_scalar_character(rev$r_path, TRUE) ||
+      !file.exists(rev$r_path)) return(NULL)
+  migration_hash(list(rev$checks$check_id, rev$revision_id, rev$binding, rev$contract,
+    rev$r_code, unname(cli::hash_file_sha256(rev$r_path)), state$config$allowlist,
+    candidate_helper_patch(rev, state$runtime)))
+}
+
 # Local component checks are shared by initial work and context-only revisits.
 check_component_revision <- function(state, component_id) {
   rev <- state$selected_revisions[[component_id]]

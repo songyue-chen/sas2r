@@ -3,20 +3,30 @@ mismatch_review_note <- function(unavailable) {
     length(unavailable), paste(names(unavailable), collapse = ", "))
 }
 
-outcome_readiness_lines <- function(readiness, bundles, selected) {
+outcome_readiness_lines <- function(readiness, bundles, selected, graph) {
   completed <- Filter(function(x) isTRUE(x$passed) && !isTRUE(x$deferred) &&
     identical(x$attempt_id, selected$attempt_id) && identical(x$run_id, selected$run_id), bundles)
   if (!length(completed)) return(readiness_warning_lines(readiness))
   executed <- unlist(completed[[1L]]$executed_component_ids, use.names = FALSE)
+  nodes <- graph$nodes
+  macros <- nodes$component_id[nodes$type == "macro"]
   grouped <- vapply(readiness$warnings, function(x) {
-    !isTRUE(x$blocks_execution) && length(x$affected) && all(x$affected %in% executed) &&
-      (identical(x$kind, "macro_data_flow_deferred") ||
-       (identical(x$kind, "input_deferred") && startsWith(tolower(x$detail), "work.")))
+    if (isTRUE(x$blocks_execution)) return(FALSE)
+    if (identical(x$kind, "macro_data_flow_deferred")) {
+      # The bundle records completed programs, not individual macro invocations.
+      callers <- setdiff(x$affected, macros)
+      return(length(callers) > 0L && all(callers %in% executed))
+    }
+    identical(x$kind, "input_deferred") && startsWith(tolower(x$detail), "work.") &&
+      length(x$affected) > 0L && all(x$affected %in% executed)
   }, logical(1))
+  has_macros <- any(vapply(readiness$warnings[grouped], function(x)
+    identical(x$kind, "macro_data_flow_deferred"), logical(1)))
   readiness$warnings <- readiness$warnings[!grouped]
   c(if (any(grouped)) sprintf(
-      "Static analysis deferred %d WORK input or macro data flow checks. Affected programs completed in %s. See readiness diagnostics for details.",
-      sum(grouped), selected$attempt_id),
+      "Static analysis deferred %d WORK input or macro data flow %s. Affected programs completed in %s.%s See readiness diagnostics for details.",
+      sum(grouped), if (sum(grouped) == 1L) "check" else "checks", selected$attempt_id,
+      if (has_macros) " This does not establish which macro branches ran." else ""),
     readiness_warning_lines(readiness))
 }
 
@@ -79,7 +89,7 @@ migration_run_outcome <- function(state, report, attempts) {
     if (!is.null(report$diagnostics$pipeline)) pipeline_coverage_lines(report$diagnostics$pipeline),
     if (length(report$diagnostics$execution_deferred)) paste("Execution unavailable:",
       paste(report$diagnostics$execution_deferred, collapse = "; ")),
-    outcome_readiness_lines(readiness, bundles, state$selected_attempt),
+    outcome_readiness_lines(readiness, bundles, state$selected_attempt, state$graph),
     vapply(names(blocking), function(id) paste0("Dependency findings for ", id, ": ",
       paste(blocking[[id]]$findings, collapse = ", ")), ""),
     vapply(names(advisory), function(id) paste0("Dependency observations for ", id,

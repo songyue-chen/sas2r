@@ -1,3 +1,22 @@
+# sas2r 0.6.8
+
+- Shared macros can use an early standalone call for a smoke test. Callers
+  that still need surrounding code no longer exhaust the revisit limit
+  before a usable caller arrives. If no call qualifies, the final reason
+  explains that the caller's context is required.
+- The run summary groups deferred macro data flow checks when all affected
+  calling programs completed in the selected passing bundle. Individual
+  warnings remain available in `diagnostics$readiness$warnings`. Program
+  completion does not establish which macro branches ran.
+- Ordinary setup reviews can reuse their result when only downstream R
+  changes. Reviewers can still read the consumers' SAS source. Bundle
+  reviews retain access to both languages.
+- Parallel translation reports a failed mechanical check once when an
+  unchanged draft proceeds to repair. Changes to the revision, its binding
+  or check inputs trigger fresh checks.
+- Checkpoints saved by older versions require fresh translation. Using
+  `resume = TRUE` after upgrading may incur provider charges.
+
 # sas2r 0.6.6
 
 - Translation diagnostics retain each component's initial fallback reason,

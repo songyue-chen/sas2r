@@ -120,13 +120,24 @@ review_program_revision <- function(
   lineage <- context$output_lineage %||% contract$affected_outputs %||% character()
   lineage_txt <- if (length(lineage) > 0L) paste(lineage, collapse = ", ") else "(none)"
 
+  phase <- context$phase %||% "program"
+  graph <- context$project$graph
+  nodes <- graph$nodes
+  setup_consumers <- character()
+  if (identical(phase, "program") && any(nodes$component_id == component_id & nodes$type == "setup")) {
+    # Review the startup source independently of later R translations. Keep
+    # upstream code and consumer SAS. Use this same selection for the request
+    # identity, paged tools and classification of missing-context findings.
+    setup_consumers <- setdiff(context_component_dependencies(graph, component_id, downstream = TRUE),
+      c(context_component_dependencies(graph, component_id), possible_writer_context(graph, component_id)))
+    context$selected_revisions[setup_consumers] <- NULL
+  }
   guidance <- build_agent_guidance(context$project, component_id, contract,
     context$selected_revisions %||% list(), config = context$config %||% context$project$config %||% list(),
-    include_consumers = identical(context$phase, "bundle"),
+    include_consumers = identical(phase, "bundle"),
     priority_dependencies = unique(c(context$execution$failed_component_id %||% context$execution$condition$component_id,
       context$priority_dependencies %||% review_context_dependencies(history %||% context$history))))
   review_scope <- if (length(context$focus_outputs) && !isTRUE(context$full_review)) "focused" else "full"
-  phase <- context$phase %||% "program"
   diagnostics <- if (!is.null(context$execution)) bounded_agent_diagnostics(context$execution, policy = context$config$agent_evidence %||% "code_only", source_code = r_code)
   if (!is.null(diagnostics)) {
     # Static review uses observations, not their per-attempt storage locations.
@@ -143,6 +154,7 @@ review_program_revision <- function(
     "Helper guarantees:", helpers_txt,
     "Unresolved graph facts:", unres_txt,
     "Output lineage:", lineage_txt,
+    if (length(setup_consumers)) "For setup review, downstream consumers are available as SAS source only.",
     guidance$text,
     if (length(context$discrepancy_summary)) c(
       "Investigation-only comparison patterns (not desired values and not proof of a translation defect):",
@@ -250,6 +262,7 @@ review_program_revision <- function(
   # their catalog fallback either way.
   tools <- build_tools(spec, list(
     agent_role = "reviewer",
+    setup_consumers = setup_consumers,
     component_id = component_id, selected_revisions = context$selected_revisions,
     project = context$project,
     unit_stmts = comp_stmts,

@@ -263,8 +263,19 @@ process_program_component <- function(
     rev <- state$selected_revisions[[component_id]]
     rev_id <- rev$revision_id %||% paste0("r", round + 1L)
 
-    state <- check_component_revision(state, component_id)
-    reviewed <- review_component_revision(state, component_id, round, initial_review = initial_review)
+    checked <- !is.null(initial_review$draft_check_key) &&
+      identical(initial_review$draft_check_key, draft_check_key(state, component_id))
+    if (checked) {
+      initial_review$draft_check_key <- NULL
+    } else {
+      state <- check_component_revision(state, component_id)
+      initial_review <- NULL
+    }
+    # A failed draft already recorded its blocker. Successful checks still
+    # require a semantic review matching the current context.
+    reviewed <- if (checked && !isTRUE(rev$checks$pass)) {
+      list(state = state, review = initial_review)
+    } else review_component_revision(state, component_id, round, initial_review = initial_review)
     initial_review <- NULL
     state <- smoke_component_revision(reviewed$state, component_id, execute)
     rev <- state$selected_revisions[[component_id]]
@@ -510,7 +521,8 @@ run_program_pipeline <- function(
 
       waiting_on <- lapply(state$selected_revisions, function(rev) rev$smoke$waiting_on)
       requeue <- requeue_components(state$graph, old_hashes, new_hashes,
-        runtime_deferred = deferred_cids, waiting_on = waiting_on)
+        runtime_deferred = deferred_cids, waiting_on = waiting_on,
+        selected_revisions = state$selected_revisions)
       requeue <- setdiff(requeue, cid)
 
       for (rq_cid in requeue) {

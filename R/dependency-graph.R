@@ -778,9 +778,12 @@ dependency_closure_hashes <- function(graph, selected_revision_hashes, helper_ha
 #' @param old_hashes Named character vector of previous revision hashes.
 #' @param new_hashes Named character vector of new revision hashes.
 #' @param runtime_deferred Optional character vector of component IDs that were deferred.
+#' @param waiting_on Missing callers by component from the last smoke plan.
+#' @param selected_revisions Current selections for checking standalone call sites.
 #' @return Character vector of component IDs to requeue, in schedule order.
 #' @noRd
-requeue_components <- function(graph, old_hashes, new_hashes, runtime_deferred = character(), waiting_on = list()) {
+requeue_components <- function(graph, old_hashes, new_hashes, runtime_deferred = character(),
+                               waiting_on = list(), selected_revisions = NULL) {
   sched <- stable_dependency_schedule(graph)
   if (nrow(sched) == 0L) return(character())
 
@@ -815,8 +818,14 @@ requeue_components <- function(graph, old_hashes, new_hashes, runtime_deferred =
     awaited <- waiting_on[[cid]] %||% character()
     deferred_ready <- cid %in% runtime_deferred && any(vapply(awaited, function(d) {
       value <- if (d %in% names(new_hashes)) new_hashes[[d]] else ""
-      nzchar(value) && !identical(if (d %in% names(old_hashes)) old_hashes[[d]] else "", value)
+      !is.na(value) && nzchar(value) && !identical(if (d %in% names(old_hashes)) old_hashes[[d]] else "", value)
     }, logical(1)))
+    # An early caller may already supply a standalone call. Otherwise save
+    # the bounded revisits until the planner can give a final deferral reason.
+    if (deferred_ready && !self_changed && !deps_changed && !is.null(selected_revisions)) {
+      plan <- build_program_smoke_plan(graph, cid, selected_revisions)
+      deferred_ready <- !identical(plan$reason, "caller_not_generated")
+    }
 
     if (self_changed || deps_changed || deferred_ready) {
       requeue <- c(requeue, cid)
