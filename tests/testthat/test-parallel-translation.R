@@ -347,6 +347,25 @@ test_that("dependency prose remains an observation and does not defer independen
   expect_identical(parallel_dependency_findings(state, "p01"), c("missing_program", "%missing_macro"))
 })
 
+test_that("settlement reports a failed draft once and checks the repair", {
+  fx <- repair_workflow_fixture(n = 1L, failures = integer())
+  state <- stage_workflow_revision(fx$state, "p01", "# sas2r:untranslated", "reviewed_no_material_finding")
+  state <- refresh_component_runtime_binding(state, "p01")
+  llm <- parallel_test_llm(list(reviewer = valid_program_review_response(),
+    fixer = valid_program_fix_response(fx$fixed$p01)))
+  state$translator_llm <- state$reviewer_llm <- state$fixer_llm <- llm
+  state$parallel <- resolve_parallel_execution(state, 2L)
+  result <- run_program_pipeline(state, execute = FALSE, max_program_repair_rounds = 1L)
+  expect_equal(sum(startsWith(result$events, "mechanical_fail:")), 1L)
+  expect_equal(sum(startsWith(result$events, "mechanical_pass:")), 1L)
+  expect_equal(sum(startsWith(result$events, "review_unavailable:")), 1L)
+  records <- unlist(lapply(result$histories$p01$revisions, `[[`, "events"), recursive = FALSE)
+  expect_equal(sum(vapply(records, function(e) identical(e$type, "review_unavailable") &&
+    startsWith(e$reason, "mechanical_checks_failed"), logical(1))), 1L)
+  expect_true(result$selected_revisions$p01$checks$pass)
+  expect_identical(component_review_verdict(result$histories$p01), "reviewed_no_material_finding")
+})
+
 test_that("a join waits for both producers and retains complete source-defined values", {
   fx <- repair_workflow_fixture(n = 3L, failures = integer())
   writeLines(paste("data work.out3; merge work.out1(rename=(value=v1))",

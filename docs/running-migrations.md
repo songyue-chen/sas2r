@@ -332,6 +332,10 @@ callers and callees exchange values, which inputs are available, execution order
 and required output content. Changed code still receives a full semantic review.
 Within the existing context limit, bundle requests include selected downstream
 caller/consumer source and R code as well as upstream dependencies.
+An ordinary setup review can read downstream SAS source and upstream code.
+Downstream R is outside that review's scope, so translating a later program
+alone does not require another setup review. Bundle reviews retain access
+to downstream R.
 The reviewer remains static and read-only; runtime diagnostics come from the
 executor. Completed reviews are reused only for the same source, code, helpers,
 dependencies, policy, model settings, scope and supplied diagnostic context.
@@ -430,8 +434,10 @@ A source mismatch review can be unavailable even after a program passed
 its initial review and ran successfully. Check
 `diagnostics$source_mismatch_review_unavailable` for the affected components,
 targets and reasons. Resume retries these reviews if the discrepancies remain.
-When every affected program completed in the selected attempt, the summary
-groups deferred WORK inputs and macro data flow checks. For individual
+When every affected program completed in the selected passing attempt, the
+summary groups deferred WORK inputs and macro data flow checks. Macro
+definitions alone do not qualify. All affected calling programs must have
+completed, including callers of nested macros. For individual
 details see `diagnostics$readiness$warnings`. Completion alone does not
 establish that every branch ran or every output matched.
 
@@ -486,8 +492,10 @@ identifies that older selection explicitly.
 
 `max_program_repair_rounds` is the total immediate-repair allowance per
 component for the run, including revisits. A deferred component is retried when
-its relevant dependencies change or a specifically awaited caller becomes
-available. Completed reviews are reused within a run when the code, dependency
+its relevant dependencies change. A macro waiting for callers is revisited
+as soon as a standalone call is available or when the last caller is generated.
+Earlier callers that require surrounding code do not consume a revisit.
+Completed reviews are reused within a run when the code, dependency
 code, helper runtime and review configuration are unchanged.
 
 Each fixer invocation can make one additional, budgeted request to correct a

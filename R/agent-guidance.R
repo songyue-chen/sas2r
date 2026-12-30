@@ -54,15 +54,21 @@ context_component_dependencies <- function(graph, component_id, downstream = FAL
   sort(setdiff(seen, component_id), method = "radix")
 }
 
+# A possible preceding writer and its providers remain relevant even when
+# the graph cannot resolve the read to a single producer.
+possible_writer_context <- function(graph, component_id) {
+  possible <- component_read_context(graph, component_id)$possible
+  c(possible, unlist(lapply(possible, function(cid)
+    context_component_dependencies(graph, cid)), use.names = FALSE))
+}
+
 # Code-only context shared by all three roles. Neighbour identifiers come from
 # the graph; R bodies come from the selected revision snapshot, never outputs.
 agent_dependency_bodies <- function(project, component_id, selected_revisions = list(),
                                     graph = project$graph, requested = NULL, execution = NULL) {
   ids <- unique(c(context_component_dependencies(graph, component_id),
-    context_component_dependencies(graph, component_id, downstream = TRUE)))
-  possible <- component_read_context(graph, component_id)$possible
-  ids <- unique(c(ids, possible, unlist(lapply(possible, function(cid)
-    context_component_dependencies(graph, cid)), use.names = FALSE)))
+    context_component_dependencies(graph, component_id, downstream = TRUE),
+    possible_writer_context(graph, component_id)))
   ids <- setdiff(ids, component_id)
   if (!is.null(requested)) ids <- intersect(ids, requested)
   stats::setNames(lapply(ids, function(cid) list(
@@ -81,6 +87,8 @@ agent_dependency_bodies <- function(project, component_id, selected_revisions = 
 read_dependency_context <- function(ctx, component_id, language, offset = 1L) {
   if (identical(component_id, ctx$component_id)) return(list(error = "self_already_in_prompt",
     guidance = "Use the current component in the task. This tool only reads other components."))
+  if (language == "r" && component_id %in% ctx$setup_consumers) return(list(
+    error = "outside_setup_review", guidance = "Use the consumer's SAS source for setup review."))
   bodies <- agent_dependency_bodies(ctx$project, ctx$component_id,
     ctx$selected_revisions %||% list(), ctx$graph %||% ctx$project$graph,
     requested = component_id, execution = ctx$execution)
