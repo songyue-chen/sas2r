@@ -1,3 +1,18 @@
+# sas2r (development version)
+
+- Mechanical checks reject namespace-qualified tidy-evaluation pronouns
+  in generated code and helper patches. Inside a data-masking verb, use
+  `.data[[col]]` or `.env$var` without a package prefix. Outside the mask,
+  use ordinary indexing such as `df[[col]]`.
+- Execution diagnostics identify data-mask errors, unexported objects
+  verified against the R code, and related macros in the call stack.
+  When the failing expression matches only a related macro, bundle review
+  can inspect it before a repair changes the caller. The smoke failure
+  remains in the report.
+- Callee review errors omit credentials and terminal styling. Format
+  guidance measures the longest available label even when some labels
+  are missing.
+
 # sas2r 0.6.8
 
 - Shared macros can use an early standalone call for a smoke test. Callers

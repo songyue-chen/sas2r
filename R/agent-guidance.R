@@ -119,7 +119,7 @@ guidance_formats <- function(project, component_id, r_formats, limit = 3200L) {
     entry <- catalog[[id]]
     values <- entry$values
     labels <- c(values, entry$other, vapply(entry$ranges, `[[`, "", "label"))
-    entry$max_label_width <- max(c(0L, nchar(labels)))
+    entry$max_label_width <- max(c(0L, nchar(labels)), na.rm = TRUE)
     entry$values <- lapply(seq_along(values), function(i) list(value = names(values)[i], label = values[[i]]))
     line <- paste0(id, ". ", jsonlite::toJSON(entry, auto_unbox = TRUE, na = "string", null = "null", digits = NA))
     if (sum(nchar(lines) + 1L) + nchar(line) <= limit - 90L) lines <- c(lines, line)

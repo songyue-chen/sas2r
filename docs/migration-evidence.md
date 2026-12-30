@@ -57,6 +57,15 @@ must be collected again.
 1. **Component-Level Immediate Repair**: Fast feedback loop (`max_program_repair_rounds = 1L`) fixing syntax, lint errors, and initial reviewer findings on individual components before full execution.
 2. **Bundle-Level Causal Repair**: Each component receives up to `max_bundle_repairs_per_component = 2L` fixer calls across bundle attempts. `max_bundle_repair_rounds = NULL` scales the overall allowance with the component count; an explicit number caps total bundle fixer calls, and zero disables bundle repair. Failed and identical patches count as calls. Run-wide usage limits still apply.
 
+When a smoke test fails inside a related macro, `failed_component_id` still
+identifies the program that ran. `failed_callee_component_id` identifies a
+unique macro from the call stack and selected code. If the failing expression
+matches the macro alone and the caller has no independent finding, the
+coordinator can defer the caller edit to bundle review. The smoke test stays
+failed. A clean macro review leaves the caller eligible for repair, for
+example when it supplied a bad column name. A failure at the caller's own
+call site remains eligible for immediate repair.
+
 After a bundle stops at an execution failure, isolated smoke checks diagnose
 unvisited independent branches. Known mechanical, execution, and output failures
 are grouped by component. Independent repairs can share a batch; dependent

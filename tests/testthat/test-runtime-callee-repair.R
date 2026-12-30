@@ -1,5 +1,5 @@
 runtime_callee_fixture <- function(caller_fault = FALSE, nested = FALSE, source_abort = FALSE,
-                                   fault = NULL, with_h = FALSE, envir = parent.frame()) {
+                                   fault = NULL, with_h = FALSE, bad_column = FALSE, envir = parent.frame()) {
   root <- withr::local_tempdir(.local_envir = envir)
   dir.create(file.path(root, "macros"))
   writeLines(if (nested) '%wrapper(label=Sensor reading);' else '%empty_frame(label=Sensor reading);',
@@ -11,6 +11,11 @@ runtime_callee_fixture <- function(caller_fault = FALSE, nested = FALSE, source_
     file.path(root, "macros", "empty_frame.sas"))
   if (source_abort) writeLines("%macro empty_frame(label=); %abort cancel; %mend;",
     file.path(root, "macros", "empty_frame.sas"))
+  if (bad_column) {
+    writeLines("%empty_frame(column=measure);", file.path(root, "main.sas"))
+    writeLines(c("%macro empty_frame(column=);", "data work.empty_frame;",
+      "length measure 8; keep &column; if 0; run;", "%mend;"), file.path(root, "macros", "empty_frame.sas"))
+  }
   if (with_h) {
     writeLines("%macro h(); %put Synthetic helper; %mend;", file.path(root, "macros", "h.sas"))
     writeLines(c("%h();", readLines(file.path(root, "main.sas"))), file.path(root, "main.sas"))
@@ -25,6 +30,13 @@ runtime_callee_fixture <- function(caller_fault = FALSE, nested = FALSE, source_
   fault <- fault %||% 'if (grepl("[\\\\r\\\\n]", label)) stop(paste0("record", "_value_", 77123))'
   faulty <- sub("  x <-", paste0("  ", fault, "\n  x <-"), correct, fixed = TRUE)
   fixed <- list(macro__empty_frame = correct, main = 'empty_frame(label = "Sensor reading")')
+  if (bad_column) {
+    fixed$main <- 'empty_frame(column = "measure")'
+    fixed$macro__empty_frame <- paste('empty_frame <- function(column = "") {',
+      '  x <- data.frame(measure = numeric())',
+      '  x <- dplyr::select(x, dplyr::all_of(column))',
+      '  lib_write(x, "work", "empty_frame")', '}', sep = "\n")
+  }
   if (source_abort) fixed$macro__empty_frame <- 'empty_frame <- function(label = "") stop("Source-required abort")'
   if (nested) {
     fixed$macro__wrapper <- 'wrapper <- function(label = "") empty_frame(label = label)'
@@ -35,8 +47,11 @@ runtime_callee_fixture <- function(caller_fault = FALSE, nested = FALSE, source_
     fixed$main <- paste("h()", fixed$main, sep = "\n")
   }
   code <- fixed
-  if (caller_fault) code$main <- 'empty_frame(label = "Sensor reading", extra = 1)' else
-    if (!source_abort) code$macro__empty_frame <- faulty
+  if (bad_column) {
+    code$main <- 'empty_frame(column = "bad_col")'
+  } else if (caller_fault) {
+    code$main <- 'empty_frame(label = "Sensor reading", extra = 1)'
+  } else if (!source_abort) code$macro__empty_frame <- faulty
   for (cid in names(code)) {
     path <- file.path(root, paste0(cid, ".R"))
     writeLines(code[[cid]], path)
@@ -63,6 +78,100 @@ runtime_callee_fixture <- function(caller_fault = FALSE, nested = FALSE, source_
   state$fixer_llm <- recording_fixer(function(req) valid_program_fix_response(fixed[[req$component_id]]))
   list(state = state, fixed = fixed, root = root)
 }
+
+test_that("a crash inside a macro waits for bundle review without spending a caller repair", {
+  skip_if_not_installed("dplyr")
+  # A previously selected macro can predate the qualified pronoun lint.
+  fx <- runtime_callee_fixture(fault = 'dplyr::filter(data.frame(x = 1), dplyr::.data[["x"]] > 0)')
+  state <- process_program_component(fx$state, "main")
+  smoke <- state$selected_revisions$main$smoke
+  expect_false(smoke$passed)
+  expect_false(smoke$deferred)
+  expect_identical(smoke$failed_callee_component_id, "macro__empty_frame")
+  expect_true(smoke$deferred_callee_diagnosis)
+  expect_equal(state$repair_counts$main %||% 0L, 0L)
+  expect_length(state$fixer_llm$requests(), 0L)
+  expect_identical(package_bug_evidence(state, NULL, "Translation")[[1L]]$facts$kind, "data_mask_pronoun")
+  result <- run_bundle_pipeline(state, max_bundle_repair_rounds = 1L)
+  expect_identical(vapply(result$repairs, "[[", "", "component_id"), "macro__empty_frame")
+  expect_identical(result$selected_revisions$main$r_code, fx$fixed$main)
+  expect_true(result$attempt$passed)
+  expect_length(state$fixer_llm$requests(), 1L)
+  prompts <- vapply(state$reviewer_llm$requests(), request_task_text, "")
+  expect_true(any(grepl('"condition_kind":"data_mask_pronoun"', prompts, fixed = TRUE)))
+  write_migration_report(result)
+  report <- jsonlite::read_json(result$paths$report_json)
+  events <- report$component_evidence$main$revisions[[1L]]$events
+  expect_true(any(vapply(events, function(e) identical(e$type, "program_repair_deferred") &&
+    grepl("macro__empty_frame", e$reason, fixed = TRUE), logical(1))))
+})
+
+test_that("a bad call site is still fixed during program smoke", {
+  fx <- runtime_callee_fixture(caller_fault = TRUE)
+  state <- process_program_component(fx$state, "main")
+  expect_identical(state$selected_revisions$main$r_code, fx$fixed$main)
+  expect_true(state$selected_revisions$main$smoke$passed)
+  expect_length(state$fixer_llm$requests(), 1L)
+  prompt <- request_task_text(state$fixer_llm$requests()[[1L]])
+  expect_match(prompt, '"failed_callee_component_id": "macro__empty_frame"', fixed = TRUE)
+  expect_match(prompt, '"condition_kind": "unused_argument"', fixed = TRUE)
+})
+
+test_that("a clean callee review returns a bad column argument to the caller", {
+  skip_if_not_installed("dplyr")
+  fx <- runtime_callee_fixture(bad_column = TRUE)
+  state <- process_program_component(fx$state, "main")
+  expect_true(state$selected_revisions$main$smoke$deferred_callee_diagnosis)
+  expect_length(state$fixer_llm$requests(), 0L)
+  result <- run_bundle_pipeline(state, max_bundle_repair_rounds = 1L)
+  first <- result$diagnostics$bundle_repair$attempts$bundle_attempt_001
+  expect_identical(first$callee_reviews$macro__empty_frame$verdict, "reviewed_no_material_finding")
+  expect_identical(vapply(result$repairs, "[[", "", "component_id"), "main")
+  expect_identical(result$selected_revisions$macro__empty_frame$r_code, fx$fixed$macro__empty_frame)
+  expect_true(result$attempt$passed)
+  expect_length(state$fixer_llm$requests(), 1L)
+  prompt <- request_task_text(state$fixer_llm$requests()[[1L]])
+  expect_match(prompt, '"failed_component_id": "main"', fixed = TRUE)
+  expect_match(prompt, '"failed_callee_component_id": "macro__empty_frame"', fixed = TRUE)
+  expect_match(prompt, '"condition_kind": "subscript_out_of_bounds"', fixed = TRUE)
+})
+
+test_that("a caller can still be repaired when bundle repair is disabled", {
+  skip_if_not_installed("dplyr")
+  fx <- runtime_callee_fixture(bad_column = TRUE)
+  fx$state$max_bundle_repair_rounds <- 0L
+  state <- process_program_component(fx$state, "main")
+  expect_true(state$selected_revisions$main$smoke$passed)
+  expect_identical(state$selected_revisions$main$r_code, fx$fixed$main)
+})
+
+test_that("a shared expression does not localize a failure to the macro", {
+  fx <- runtime_callee_fixture(fault = "sqrt('shared')")
+  state <- stage_workflow_revision(fx$state, "main",
+    paste(fx$fixed$main, "sqrt('shared')", sep = "\n"), "reviewed_no_material_finding")
+  state <- process_program_component(state, "main")
+  expect_length(state$fixer_llm$requests(), 1L)
+})
+
+test_that("thrown callee review failures retain safe diagnostic details", {
+  fx <- runtime_callee_fixture(caller_fault = TRUE)
+  state <- fx$state
+  attr(state$reviewer_llm, "audit_redactor") <- new_llm_audit_redactor("private-test-value")
+  local_mocked_bindings(review_program_revision = function(...) {
+    stop("\033[31mtimeout\033[0m private-test-value sk-ant-abcdefghijklmnopqrstuv")
+  })
+  condition <- list(call = 'empty_frame(label = "Sensor reading", extra = 1)',
+    call_names = c("empty_frame", "PRIVATE_RECORD"))
+  result <- review_bundle_callees(state, list(attempt_id = "attempt"),
+    list(failures = list(main = condition)), 0L)
+  review <- result$diagnostic$callee_reviews$macro__empty_frame
+  expect_identical(review$verdict, "review_unavailable")
+  expect_identical(review$failure_class, "sas2r_llm_timeout")
+  expect_match(review$reason, "timeout")
+  expect_false(grepl("\033|private-test-value|sk-ant-", review$reason))
+  expect_identical(result$diagnostic$failed_callees$main, "macro__empty_frame")
+  expect_null(runtime_callee_component(state, "main", list(call_names = "PRIVATE_RECORD")))
+})
 
 test_that("an error handler cannot masquerade as a related project macro named h", {
   fx <- runtime_callee_fixture(with_h = TRUE, fault = '1 + "a"')

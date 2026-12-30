@@ -556,6 +556,7 @@ record_program_smoke <- function(history, result) {
     raw_output_retention = result$raw_output_retention,
     status = if (!is.null(result$blocked_by)) "blocked" else if (isTRUE(result$passed)) "passed" else "failed",
     blocked_by = result$blocked_by,
+    failed_callee_component_id = result$failed_callee_component_id,
     condition = result$condition,
     population_checks = result$population_checks,
     log_notes = result$log_notes,

@@ -7,6 +7,7 @@ Constraints, in order:
    the runtime that executes the bundle.
    Do not call library() or require(), including for allowlisted packages.
    Qualify package functions (e.g. dplyr::mutate) and use the base |> pipe.
+   Inside data-masking verbs, use bare .data[[col]] and .env$var. Never add a package prefix to these pronouns.
    {{style}}
 3. Missing-value semantics are SAS's: missing sorts low; comparisons on
    possibly-missing values must use is.na() guards or the chr_cmp()/%notin%

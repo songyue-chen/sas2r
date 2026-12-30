@@ -348,6 +348,22 @@ process_program_component <- function(
       break
     }
 
+    if (has_smoke_failure && !has_review_issue && isTRUE(checks$pass) &&
+        smoke_failure_in_callee(state, component_id, smoke_res)) {
+      # Keep the failed smoke evidence. Only the caller repair is deferred.
+      state$selected_revisions[[component_id]]$smoke$deferred_callee_diagnosis <- TRUE
+      reason <- paste("The failing expression matches only", smoke_res$failed_callee_component_id,
+        "and needs bundle review.")
+      history <- state$histories[[component_id]]
+      idx <- active_revision_index(history)
+      history$revisions[[idx]] <- add_revision_event(history$revisions[[idx]],
+        type = "program_repair_deferred", execution_id = smoke_res$execution_id,
+        reason = reason, created_at = utc_timestamp())
+      state$histories[[component_id]] <- history
+      signal_immediate_coordinator_event("program_repair_deferred", component_id, rev_id, reason = reason)
+      break
+    }
+
     # Step E: Invoke Fixer with combined evidence
     next_round <- round + 1L
     state$repair_counts[[component_id]] <- next_round
