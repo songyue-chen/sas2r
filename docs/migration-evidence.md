@@ -59,12 +59,14 @@ must be collected again.
 
 When a smoke test fails inside a related macro, `failed_component_id` still
 identifies the program that ran. `failed_callee_component_id` identifies a
-unique macro from the call stack and selected code. If the failing expression
-matches the macro alone and the caller has no independent finding, the
-coordinator can defer the caller edit to bundle review. The smoke test stays
-failed. A clean macro review leaves the caller eligible for repair, for
-example when it supplied a bad column name. A failure at the caller's own
-call site remains eligible for immediate repair.
+unique macro from the call stack and selected code. The coordinator can
+defer a caller edit to bundle review if the failing expression matches
+only the macro. R can also report the caller's direct macro call when a
+function inside the macro fails. In that case, deferral requires deeper
+frames in the live stack. Missing or unused arguments, unresolved caller
+variables and independent caller findings still allow immediate repair.
+The smoke test stays failed. A clean macro review leaves the caller eligible
+for repair, for example when it supplied a bad column name.
 
 After a bundle stops at an execution failure, isolated smoke checks diagnose
 unvisited independent branches. Known mechanical, execution, and output failures

@@ -79,6 +79,32 @@ runtime_callee_fixture <- function(caller_fault = FALSE, nested = FALSE, source_
   list(state = state, fixed = fixed, root = root)
 }
 
+test_that("a macro call reported by R needs deeper live frames before deferring its caller", {
+  fx <- runtime_callee_fixture(fault = 'dplyr::filter(data.frame(x = 1), .data[[.env$label]] > 0)')
+  state <- fx$state
+  frames <- c("eval", "empty_frame", "filter.data.frame", "dplyr_quosures", "quos")
+  defer <- function(call = fx$fixed$main, stack = frames, message = "object '.env' not found") {
+    state$selected_revisions$main$r_code <- call
+    smoke <- list(failed_callee_component_id = "macro__empty_frame",
+      condition = list(call = call, call_names = stack, message = message))
+    smoke_failure_in_callee(state, "main", smoke)
+  }
+  expect_true(defer())
+  expect_false(defer(stack = NULL))
+  expect_false(defer(stack = c("eval", "empty_frame")))
+  expect_false(defer(stack = c(frames, "empty_frame")))
+  expect_false(defer("empty_frame(extra = 1)", "eval", "unused argument (extra = 1)"))
+  expect_false(defer("empty_frame(missing_arg)", message = "object 'missing_arg' not found"))
+  expect_false(defer('sqrt("shared")'))
+  state$selected_revisions$macro__empty_frame$r_code <- "empty_frame <- function(label) tolower(label)"
+  expect_false(defer("empty_frame()", c("eval", "empty_frame", "tolower"),
+    'argument "label" is missing, with no default'))
+  state <- fx$state
+  state$max_bundle_repairs_per_component <- 1L
+  state$diagnostics$bundle_repair$repair_counts <- list(main = 1L)
+  expect_false(defer())
+})
+
 test_that("a crash inside a macro waits for bundle review without spending a caller repair", {
   skip_if_not_installed("dplyr")
   # A previously selected macro can predate the qualified pronoun lint.

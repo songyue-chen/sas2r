@@ -352,8 +352,8 @@ process_program_component <- function(
         smoke_failure_in_callee(state, component_id, smoke_res)) {
       # Keep the failed smoke evidence. Only the caller repair is deferred.
       state$selected_revisions[[component_id]]$smoke$deferred_callee_diagnosis <- TRUE
-      reason <- paste("The failing expression matches only", smoke_res$failed_callee_component_id,
-        "and needs bundle review.")
+      reason <- paste("Review", smoke_res$failed_callee_component_id,
+        "in the bundle before editing the caller.")
       history <- state$histories[[component_id]]
       idx <- active_revision_index(history)
       history$revisions[[idx]] <- add_revision_event(history$revisions[[idx]],

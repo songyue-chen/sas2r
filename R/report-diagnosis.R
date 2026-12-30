@@ -50,7 +50,8 @@ request_report_advice <- function(llm, budget, packet, prompt_name, schema_name,
   settings <- attr(llm, "parallel_config", exact = TRUE)
   if (!is.null(settings)) {
     settings$max_tries <- 1L
-    settings$timeout_seconds <- min(settings$timeout_seconds %||% 120, 120)
+    timeout <- if (!isTRUE(attr(settings, "timeout_defaulted", exact = TRUE))) settings$timeout_seconds
+    settings$timeout_seconds <- min(timeout %||% 120, 300)
     llm <- sas_llm(settings)
   }
   schema <- jsonlite::read_json(system.file("schemas",
