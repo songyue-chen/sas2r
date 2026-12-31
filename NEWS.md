@@ -1,14 +1,22 @@
 # sas2r (development version)
 
+- Static review guidance now covers lost SAS lengths and incorrect labels
+  after assignments.
+- Resume checks now include the packaged macro translation prompt. A change
+  to the active prompt can cause translation to run again.
 - Mechanical checks reject namespace-qualified tidy-evaluation pronouns
-  in generated code and helper patches. Inside a data-masking verb, use
-  `.data[[col]]` or `.env$var` without a package prefix. Outside the mask,
-  use ordinary indexing such as `df[[col]]`.
+  and nested pronouns such as `.data[[.env$col]]` in generated code and
+  helper patches. Inside a data-masking verb, use `.data[[col]]` or
+  `.env$var` without a package prefix. The index in `.data[[col]]` already
+  uses the calling environment. Outside the mask, use `df[[col]]`.
 - Execution diagnostics identify data-mask errors, unexported objects
   verified against the R code, and related macros in the call stack.
-  When the failing expression matches only a related macro, bundle review
-  can inspect it before a repair changes the caller. The smoke failure
-  remains in the report.
+  Bundle review can inspect a macro before changing its caller, even when
+  R reports the outer macro call and the stack shows a deeper failure.
+  The smoke failure remains in the report.
+- Report explanations and package bug triage use one transport attempt
+  and default to a 120-second timeout. Explicit timeouts now apply up to
+  300 seconds. Bug triage reports recognized failure codes such as `timed_out`.
 - Callee review errors omit credentials and terminal styling. Format
   guidance measures the longest available label even when some labels
   are missing.

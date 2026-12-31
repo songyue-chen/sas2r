@@ -724,6 +724,11 @@ transport attempts beneath sas2r retries and can multiply elapsed time and spend
 Values above 1 require `max_parallel_translations = 1`; incompatible
 effective settings raise a startup configuration error.
 
+For ellmer adapters, report explanations and package bug triage use one
+transport attempt and default to 120 seconds. An explicit `timeout_seconds`
+applies up to 300 seconds for these requests. Preflight diagnosis keeps its
+120-second ceiling.
+
 A request can also be ended from outside before its timeout: a proxy, VPN or
 firewall that closes a connection after a fixed time, or a time limit at the
 provider. These failures are recorded as `sas2r_llm_transport_error`. When

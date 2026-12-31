@@ -182,6 +182,24 @@ test_that("a response schema that cannot be loaded fails the prompt hash", {
   )
 })
 
+test_that("the translator fingerprint follows the active macro prompt's content", {
+  project <- withr::local_tempdir()
+  fingerprint <- function() worker_prompt_hash("translator", project_dir = project)
+  original <- fingerprint()
+  name <- "translator-macro.md"
+  withr::local_dir(project)
+  writeLines("Unrelated working directory file", name)
+  expect_identical(fingerprint(), original)
+
+  prompts <- file.path(project, ".sas2r", "prompts")
+  dir.create(prompts, recursive = TRUE)
+  override <- file.path(prompts, name)
+  file.copy(system.file("prompts", name, package = "sas2r"), override)
+  expect_identical(fingerprint(), original)
+  writeLines("Changed macro instructions", override)
+  expect_false(identical(fingerprint(), original))
+})
+
 test_that("prompt and skill binding hashes cover YAML, prompt template, schema, and skills", {
   h_trans <- worker_prompt_hash("translator")
   expect_type(h_trans, "character")

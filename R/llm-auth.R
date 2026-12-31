@@ -208,10 +208,14 @@ normalize_llm_config <- function(config) {
       error = function(error) llm_config_abort(conditionMessage(error))
     )
   }
+  # Keep an omitted timeout distinct from an explicit 300 through repeated
+  # normalization. Terminal advice has a shorter default than translation.
+  if (is.null(config$timeout_seconds)) attr(config, "timeout_defaulted") <- TRUE
   timeout <- config$timeout_seconds %||% ELLMER_DEFAULT_TIMEOUT_SECONDS
   llm_config_abort_if(!is.numeric(timeout) || length(timeout) != 1L || !is.finite(timeout) || timeout <= 0,
     "LLM timeout_seconds must be a single positive finite number of seconds")
   config$timeout_seconds <- as.numeric(timeout)
+  if (timeout != ELLMER_DEFAULT_TIMEOUT_SECONDS) attr(config, "timeout_defaulted") <- NULL
 
   tries <- config$max_tries %||% ELLMER_DEFAULT_MAX_TRIES
   llm_config_abort_if(!is.numeric(tries) || length(tries) != 1L || !is.finite(tries) ||

@@ -239,8 +239,7 @@ runtime_callee_component <- function(state, caller, condition) {
   NULL
 }
 
-# Only defer a caller edit when bundle review is available and the recorded
-# call occurs in the selected macro alone. Bad inputs can still be the cause.
+# Defer only to available bundle review. Bad inputs can still be the cause.
 smoke_failure_in_callee <- function(state, caller, smoke) {
   callee <- smoke$failed_callee_component_id
   if (is.null(callee) || is.null(state$reviewer_llm)) return(FALSE)
@@ -249,9 +248,22 @@ smoke_failure_in_callee <- function(state, caller, smoke) {
   spent <- state$diagnostics$bundle_repair$repair_counts
   if ((spent[[caller]] %||% 0L) >= (state$max_bundle_repairs_per_component %||% Inf) ||
       sum(unlist(spent)) >= (state$max_bundle_repair_rounds %||% Inf)) return(FALSE)
-  location <- function(cid) agent_error_facts(smoke$condition,
-    revision_code(state$selected_revisions[[cid]]))$source_location
-  is.na(location(caller)) && !is.na(location(callee))
+  facts <- function(cid) agent_error_facts(smoke$condition,
+    revision_code(state$selected_revisions[[cid]]))
+  caller_facts <- facts(caller)
+  if (is.na(caller_facts$source_location)) return(!is.na(facts(callee)$source_location))
+
+  # R can attribute a failure inside a macro to the outer call. Forcing a
+  # missing argument can also add frames, even when only the macro names it.
+  if (caller_facts$kind %in% c("unused_argument", "missing_argument", "object_not_found")) return(FALSE)
+  name <- component_macro_contract(state$project, state$graph, callee)$name
+  call <- or_null(parse(text = caller_facts$source_location)[[1L]])
+  if (!is.call(call) || !is.name(call[[1L]]) || !identical(as.character(call[[1L]]), name)) return(FALSE)
+  frames <- unlist(smoke$condition$call_names, use.names = FALSE)
+  hits <- which(frames == name)
+  if (!length(hits) || max(hits) == length(frames)) return(FALSE)
+  callee_facts <- facts(callee)
+  is.na(callee_facts$source_location) && callee_facts$kind != "missing_argument"
 }
 
 # Reuse the ordinary full source review and its exact-context cache. Only a
