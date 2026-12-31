@@ -1,4 +1,4 @@
-# sas2r (development version)
+# sas2r 0.7.0
 
 - Static review guidance now covers lost SAS lengths and incorrect labels
   after assignments.
