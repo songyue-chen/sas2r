@@ -1,8 +1,7 @@
 # sas2r (development version)
 
 - Static review guidance now covers lost SAS lengths and incorrect labels
-  after assignments. Macro translators are prompted to use runtime values for
-  dynamic `%DO` loops and DATA step arrays built from variable lists.
+  after assignments.
 - Resume checks now include the packaged macro translation prompt. A change
   to the active prompt can cause translation to run again.
 - Mechanical checks reject namespace-qualified tidy-evaluation pronouns
