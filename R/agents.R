@@ -47,15 +47,15 @@ load_agent_specs <- function(project_dir = NULL) {
         }
       }
     }
-    if (!is.null(specs$translator)) {
-      curr_macro <- specs$translator$prompt_macro
-      if (is.null(curr_macro) || !grepl("[/\\]", curr_macro)) {
-        proj_macro <- file.path(project_dir, ".sas2r", "prompts", curr_macro %||% "translator-macro.md")
-        if (file.exists(proj_macro)) {
-          specs$translator$prompt_macro <- proj_macro
-        }
-      }
+  }
+  # Translation and resume must use the same macro prompt, including the default.
+  if (!is.null(specs$translator)) {
+    macro <- specs$translator$prompt_macro %||% "translator-macro.md"
+    if (!is.null(project_dir) && !grepl("[/\\]", macro)) {
+      override <- file.path(project_dir, ".sas2r", "prompts", macro)
+      if (file.exists(override)) macro <- override
     }
+    specs$translator$prompt_macro <- macro
   }
   for (nm in names(specs)) {
     sp <- specs[[nm]]
@@ -124,16 +124,9 @@ worker_prompt_hash <- function(role, project_dir = NULL, prompt = NULL, schema =
   }
 
   # 2. Prompt template markdown
-  prompt_file <- prompt %||% spec$prompt
-  prompt_path <- if (grepl("[/\\]", prompt_file)) {
-    prompt_file
-  } else {
-    system.file("prompts", prompt_file, package = "sas2r")
-  }
-  prompt_text <- if (nzchar(prompt_path) && file.exists(prompt_path)) {
-    paste(readLines(prompt_path, warn = FALSE), collapse = "\n")
-  } else {
-    ""
+  prompt_text <- function(file) {
+    path <- if (grepl("[/\\]", file)) file else system.file("prompts", file, package = "sas2r")
+    if (nzchar(path) && file.exists(path)) paste(readLines(path, warn = FALSE), collapse = "\n") else ""
   }
 
   # 3. Response schema
@@ -146,12 +139,8 @@ worker_prompt_hash <- function(role, project_dir = NULL, prompt = NULL, schema =
     role = role,
     prompt_layout = "policy-and-delimited-data-v2",
     yaml = yaml_text,
-    prompt = prompt_text,
-    prompt_macro = if (!is.null(spec$prompt_macro)) {
-      macro_path <- spec$prompt_macro
-      if (!file.exists(macro_path)) macro_path <- system.file("prompts", macro_path, package = "sas2r")
-      if (file.exists(macro_path)) paste(readLines(macro_path, warn = FALSE), collapse = "\n") else ""
-    },
+    prompt = prompt_text(prompt %||% spec$prompt),
+    prompt_macro = if (!is.null(spec$prompt_macro)) prompt_text(spec$prompt_macro),
     schema = schema_obj
   ))
 }

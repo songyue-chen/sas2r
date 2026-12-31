@@ -605,3 +605,46 @@ test_that("bug triage shares bounded excerpts across programs and preserves rele
     expect_match(packet$text, paste0(id, "$flag <- sas_sum(x, 1)"), fixed = TRUE)
   }
 })
+
+test_that("terminal advice keeps one attempt and honors explicit timeouts up to five minutes", {
+  settings <- NULL
+  local_mocked_bindings(sas_llm = function(config) {
+    settings <<- config
+    diagnosis_mock(bug_triage_answer())
+  })
+  check_timeout <- function(config, expected) {
+    llm <- diagnosis_mock()
+    attr(llm, "parallel_config") <- config
+    request_report_advice(llm, NULL, list(text = "Synthetic evidence"), "package-bug-triage",
+      "package_bug_triage_v2", "package_bug_triage", schema_version = "2")
+    expect_identical(settings$timeout_seconds, expected)
+    expect_identical(settings$max_tries, 1L)
+  }
+  config <- list(provider = "openai", model = "unused", max_tries = 4L)
+  check_timeout(config, 120)
+  # Project loading and adapter construction both normalize the settings.
+  check_timeout(normalize_llm_config(normalize_llm_config(config)), 120)
+  for (seconds in c(60, 180, 300, 900)) {
+    config$timeout_seconds <- seconds
+    check_timeout(normalize_llm_config(config), min(seconds, 300))
+  }
+})
+
+test_that("bug triage reports a normalized timeout without provider text", {
+  state <- repair_workflow_fixture(n = 1L, failures = integer())$state
+  state$config$migration$bug_reports <- TRUE
+  state$assessment <- list(targets = list(work.result = discrepancy_fixture()))
+  llm <- new_llm(function(...) stop("operation timed out PRIVATE_PROVIDER_TEXT"),
+    provider = "mock", model = "diagnosis-test")
+  result <- suppressMessages(migration_package_bug_diagnosis(state, llm))
+  expect_identical(result$status, "unavailable")
+  expect_identical(result$response_status, "failed")
+  expect_match(result$reason, "timed_out", fixed = TRUE)
+  expect_false(grepl("PRIVATE_PROVIDER_TEXT", result$reason, fixed = TRUE))
+
+  llm <- new_llm(function(...) new_llm_response(status = "failed",
+    error = list(class = "custom_error", reason = "PRIVATE_PROVIDER_TEXT")),
+    provider = "mock", model = "diagnosis-test")
+  result <- suppressMessages(migration_package_bug_diagnosis(state, llm))
+  expect_identical(result$reason, "AI bug triage did not complete (failed).")
+})

@@ -77,7 +77,12 @@ migration_package_bug_diagnosis <- function(state, llm = state$reviewer_llm, fai
       } else if (identical(result$status, "budget_unavailable")) {
         "The run budget did not admit the AI bug triage request."
       } else {
-        paste0("AI bug triage did not complete (", response$status, ").")
+        # Only display known failure codes. Provider messages can contain project text.
+        detail <- if (identical(response$status, "failed")) {
+          usage_safe_request_failure_value(response$error$reason, unlist(LLM_FAILURE_REASONS)) %||%
+            usage_safe_request_failure_value(response$error$class, names(LLM_FAILURE_REASONS))
+        }
+        paste0("AI bug triage did not complete (", redact(detail %||% response$status), ").")
       }
       return(result)
     }

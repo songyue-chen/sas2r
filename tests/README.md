@@ -23,9 +23,11 @@ The release profile also exercises macro input ordering, report paths and PDF la
 repair evidence, optional bug triage and its issue draft, date columns in written
 datasets, SAS log notes, comparison keys, and which requests are streamed.
 
-For 0.6.6 the shipped tests cover repeated BY values, SET and variable
+For 0.7.0 the shipped tests cover repeated BY values, SET and variable
 attributes, input tracking, stale scans, translation fallback recovery,
-review consistency, retry limits and review resumption. The complete
+review consistency, retry limits and review resumption. They also cover
+shared macro scheduling, caller and macro diagnostics, data masking,
+report timeouts and changes to the active macro prompt. The complete
 parallel fallback and input tracking matrices stay on `develop`.
 
 The extended acceptance, concurrency, provider/accounting and accumulated
@@ -48,6 +50,6 @@ including on Windows R release and R-devel.
 
 Run this suite from the repository's `tests/` directory against an installed package
 with `Rscript -e 'testthat::test_check("sas2r")'`. Check the built archive with
-`NOT_CRAN=false R CMD check --as-cran sas2r_0.6.6.tar.gz`.
+`NOT_CRAN=false R CMD check --as-cran sas2r_0.7.0.tar.gz`.
 
 See [the release workflow](https://github.com/songyue-chen/sas2r/blob/main/docs/releasing.md) before preparing the next version.

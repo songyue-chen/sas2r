@@ -110,7 +110,8 @@ run_parallel_program_pipeline <- function(state, ids, execute, repair_cap) {
           pool$state$histories[[id]])$runtime_deferred), logical(1))]
         revisits <- setdiff(intersect(done, requeue_components(state$graph, old_hashes, hashes,
           runtime_deferred = deferred, waiting_on = lapply(pool$state$selected_revisions,
-            function(rev) rev$smoke$waiting_on))), cid)
+            function(rev) rev$smoke$waiting_on),
+          selected_revisions = pool$state$selected_revisions)), cid)
         revisits <- setdiff(revisits, names(pool$state$diagnostics$component_failures))
         for (id in revisits) {
           count <- counts[[id]] %||% 0L

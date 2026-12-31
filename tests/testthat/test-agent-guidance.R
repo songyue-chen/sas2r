@@ -63,3 +63,13 @@ test_that("macro guidance shows caller invocations and explains unavailable page
   expect_identical(packet, build_agent_guidance(fx$project, "main", selected_revisions = fx$revisions,
     body_limit = 8L, packet_limit = 3000L))
 })
+
+test_that("format guidance measures the longest defined label", {
+  project <- guidance_project()$project
+  project$format_catalog <- list(
+    mixed = list(values = c(A = "Alpha", B = NA_character_), other = NA_character_),
+    absent = list(ranges = list(list(lo = 1, hi = 2, label = NA_character_))))
+  lines <- guidance_formats(project, "macro__check", c("mixed", "absent"))
+  expect_match(lines[2L], '"max_label_width":5', fixed = TRUE)
+  expect_match(lines[3L], '"max_label_width":0', fixed = TRUE)
+})

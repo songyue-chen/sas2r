@@ -15,6 +15,8 @@ Constraints, in order:
    exist in the runtime that executes the bundle.
    Do not call library() or require(), including for allowlisted packages.
    Qualify package functions (e.g. dplyr::mutate) and use the base |> pipe.
+   Inside data-masking verbs, use bare .data[[col]] and .env$var without package prefixes.
+   The index in .data[[col]] is evaluated in the calling environment. Use col directly and keep .env and .data out of the index.
    {{style}}
 3. Faithful to actual SAS behavior, bug-for-bug.
    Do not add speculative label, title or metadata rejection checks. Follow the

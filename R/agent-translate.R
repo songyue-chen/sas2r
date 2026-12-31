@@ -598,10 +598,7 @@ generate_program_revision <- function(
 
     # A source program can contain definitions and invoke them. Only standalone
     # macro components receive the definitions-only translation instruction.
-    is_macro <- isTRUE(macro_contract$standalone)
-    if (is_macro) {
-      spec$prompt <- spec$prompt_macro %||% "translator-macro.md"
-    }
+    if (isTRUE(macro_contract$standalone)) spec$prompt <- spec$prompt_macro
 
     audit_context <- list(
       role = "translator",

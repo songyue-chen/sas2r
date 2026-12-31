@@ -10,6 +10,64 @@ test_that("banned functions and parse failures are errors", {
   expect_identical(lint_r_code("x <- ((")$kind[1], "parse_failure")
 })
 
+test_that("qualified data mask pronouns fail checks for programs and helper patches", {
+  bad <- c('dplyr::filter(df, dplyr::.data[[col]] > 1)',
+    'dplyr::mutate(df, y = rlang::.data$x)',
+    'dplyr::filter(df, dplyr::.env$cutoff > 0)',
+    'dplyr::filter(df, rlang::.env[["cutoff"]] > 0)',
+    'dplyr::filter(df, dplyr:::.data[[col]] > 1)',
+    'dplyr::filter(df, dplyr::".data"[[col]] > 1)')
+  for (code in bad) {
+    lint <- lint_r_code(code)
+    expect_identical(lint$level[lint$kind == "qualified_data_mask_pronoun"], "error", info = code)
+  }
+  good <- c("dplyr::filter(df, .data[[col]] > 1)",
+    "dplyr::mutate(df, y = .data$x + .env$offset)", "df[[col]]", '"dplyr::.data"')
+  lint <- lint_r_code(good)
+  expect_false(any(lint$level == "error" | lint$kind == "qualified_data_mask_pronoun"))
+
+  path <- withr::local_tempfile(fileext = ".R")
+  writeLines(bad[1L], path)
+  checks <- check_program_revision(path)
+  expect_false(checks$pass)
+  expect_true(any(grepl("bare .data", checks$errors, fixed = TRUE)))
+  writeLines(good, path)
+  patch <- list(content = paste("select_rows <- function(df, col)", bad[1L]))
+  checks <- check_program_revision(path, helper_patch = patch)
+  expect_false(checks$pass)
+  expect_true(any(grepl("qualified_data_mask_pronoun", checks$errors, fixed = TRUE)))
+})
+
+test_that("the index of .data[[col]] cannot look up data mask pronouns", {
+  bad <- c('dplyr::filter(df, .data[[.env$dayvar]] <= 1)',
+    'dplyr::filter(df, .data[[.env[["dayvar"]]]] <= 1)',
+    'dplyr::mutate(df, z = .data[[paste0("xp", .env$k)]])',
+    'dplyr::filter(df, .data[[.data$col]] <= 1)')
+  for (code in bad) {
+    lint <- lint_r_code(code)
+    expect_identical(lint$level[lint$kind == "nested_data_mask_pronoun"], "error", info = code)
+  }
+  lint <- lint_r_code('.data[[paste0(.env$k, system("cmd"), dplyr::.env$x)]]')
+  expect_true(all(c("nested_data_mask_pronoun", "banned_function",
+    "qualified_data_mask_pronoun") %in% lint$kind))
+
+  good <- c('dplyr::filter(df, .data[[dayvar]] <= 1)',
+    'dplyr::filter(df, .data[[paste0("xp", k)]] <= 1)',
+    'dplyr::filter(df, .data[[".env"]] <= 1)',
+    'dplyr::filter(df, .data[[opts$.env]] <= 1)',
+    'dplyr::mutate(df, y = .env$flag & !is.na(.data[["aval"]]))',
+    '.data[[opts@.data]]', '.data[[cols[1, ]]]', '.data[[as.character(quote(.env))]]',
+    '.env[[.env$var]]')
+  lint <- lint_r_code(good)
+  expect_false(any(lint$level == "error" | lint$kind == "nested_data_mask_pronoun"))
+
+  path <- withr::local_tempfile(fileext = ".R")
+  writeLines(bad[1L], path)
+  checks <- check_program_revision(path)
+  expect_false(checks$pass)
+  expect_true(any(grepl("calling environment", checks$errors, fixed = TRUE)))
+})
+
 test_that("unwrapped comparisons are flagged", {
   l <- lint_r_code("y <- dplyr::filter(df, age < 65)")
   expect_true("unwrapped_comparison" %in% l$kind)

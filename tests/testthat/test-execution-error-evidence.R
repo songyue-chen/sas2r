@@ -137,3 +137,72 @@ test_that("a styled saved message with a generic class is classified like a plai
                                       class = c("rlang_error", "error", "condition")), "x <- 1")
   expect_identical(unrelated$kind, "unclassified_error")
 })
+
+test_that("live and saved mask and namespace failures retain code-grounded facts", {
+  skip_if_not_installed("dplyr")
+  df <- data.frame(x = 1:2)
+  .data <- dplyr::.data
+  cases <- list(
+    list('dplyr::filter(df, dplyr::.data[["x"]] > 1)', "data_mask_pronoun", character()),
+    list('dplyr::filter(df, rlang::.env[["k"]] > 0)', "data_mask_pronoun", character()),
+    list('lapply("x", function(col) .data[[col]])', "data_mask_pronoun", character()),
+    list('dplyr::filter(df, dplyr::.env[["k"]] > 0)', "not_exported", "dplyr::.env"),
+    list('dplyr::nonexistent_helper(df)', "not_exported", "dplyr::nonexistent_helper"))
+  for (case in cases) {
+    code <- case[[1L]]
+    error <- tryCatch(eval(parse(text = code)), error = identity)
+    expect_s3_class(error, "error")
+    saved <- jsonlite::fromJSON(jsonlite::toJSON(execution_condition(error), auto_unbox = TRUE,
+      null = "null"), simplifyVector = FALSE)
+    for (condition in list(error, saved)) {
+      facts <- agent_error_facts(condition, code)
+      expect_identical(facts$kind, case[[2L]], info = code)
+      expect_identical(facts$identifiers, case[[3L]], info = code)
+      if (startsWith(code, "dplyr::filter")) expect_identical(facts$source_location, code)
+      if (case[[2L]] == "data_mask_pronoun") {
+        expect_match(facts$condition_message, "bare .data", fixed = TRUE)
+      } else expect_match(facts$condition_message, case[[3L]], fixed = TRUE)
+    }
+    state <- list(selected_revisions = list(main = list(r_code = code,
+      smoke = list(passed = FALSE, condition = saved))))
+    item <- package_bug_evidence(state, NULL, "Translation")[[1L]]
+    expect_true(item$recognized)
+    expect_identical(item$facts$kind, case[[2L]])
+  }
+})
+
+test_that("bare pronouns outside a mask are recognized in a clean R session", {
+  for (code in c('lapply("x", function(col) .data[[col]])', 'subset(data.frame(x = 1), .env$flag)')) {
+    error <- tryCatch(eval(parse(text = code), new.env(parent = baseenv())), error = identity)
+    for (condition in list(error, execution_condition(error))) {
+      facts <- agent_error_facts(condition, code)
+      expect_identical(facts$kind, "data_mask_pronoun")
+      expect_length(facts$identifiers, 0L)
+    }
+  }
+  expect_identical(agent_error_facts(simpleError("object '.env' not found"),
+    'print(".env$flag")')$kind, "unclassified_error")
+})
+
+test_that("mask diagnostics accept styled messages and known frames without sending stack values", {
+  styled <- list(message = "\033[33m!\033[39m Can't subset `.data` outside of a data mask context.")
+  expect_identical(agent_error_facts(styled)$kind, "data_mask_pronoun")
+  for (frame in c("stop_fake_data_subset", "[[.rlang_fake_data_pronoun", "$.rlang_fake_data_pronoun")) {
+    condition <- list(message = "PRIVATE_RECORD", call_names = list("PRIVATE_RECORD", frame))
+    diag <- bounded_agent_diagnostics(list(condition = condition))
+    expect_identical(diag$condition_kind, "data_mask_pronoun")
+    expect_false(any(grepl("PRIVATE_RECORD", unlist(diag), fixed = TRUE)))
+  }
+})
+
+test_that("unexported names must match the exact namespace reference in parsed code", {
+  condition <- list(message = "'SECRET_VALUE_999' is not an exported object from 'namespace:dplyr'")
+  for (code in c("dplyr::filter(df, ok)", "# dplyr::SECRET_VALUE_999", '"dplyr::SECRET_VALUE_999"',
+      "dplyr::secret_value_999", "other::SECRET_VALUE_999", "dplyr:::SECRET_VALUE_999")) {
+    facts <- agent_error_facts(condition, code)
+    expect_identical(facts$kind, "unclassified_error", info = code)
+    expect_identical(facts$identifiers, character())
+    diag <- bounded_agent_diagnostics(list(condition = condition), source_code = code)
+    expect_false(any(grepl("SECRET_VALUE_999", unlist(c(facts, diag)), fixed = TRUE)))
+  }
+})

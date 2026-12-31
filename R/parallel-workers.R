@@ -216,9 +216,11 @@ parallel_worker_main <- function(state, policy, dir, cid, kind, execute, repair_
     if (kind == "draft") {
       state <- initialize_program_component(state, cid)
       state <- check_component_revision(state, cid)
+      check_key <- draft_check_key(state, cid)
       reviewed <- review_component_revision(state, cid, state$repair_counts[[cid]] %||% 0L)
       state <- reviewed$state
       initial_review <- reviewed$review[setdiff(names(reviewed$review), "history")]
+      initial_review$draft_check_key <- check_key
     } else if (kind == "review") {
       reviewed <- review_component_revision(state, cid, state$repair_counts[[cid]] %||% 0L)
       review <- reviewed$review[c("verdict", "reused", "reason")]
