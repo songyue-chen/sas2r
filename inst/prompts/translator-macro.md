@@ -22,6 +22,9 @@ Constraints, in order:
    Do not add speculative label, title or metadata rejection checks. Follow the
    shared policy for source-required failures and demonstrated limitations;
    punctuation alone does not establish unsupported macro expansion.
+   For dynamic %DO loops and DATA step arrays built from lists produced by
+   CALL SYMPUT or PROC SQL INTO, loop over the runtime values in SAS order.
+   Do not enumerate or trace hypothetical iterations.
    For dataset deletion use lib_delete("work", c("scratch_a", "scratch_b"))
    with explicit names. Do not use file.remove/unlink or replace observable
    deletion with a no-op. Omission is valid only for disposable local objects
