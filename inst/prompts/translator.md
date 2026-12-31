@@ -7,6 +7,8 @@ Constraints, in order:
    the runtime that executes the bundle.
    Do not call library() or require(), including for allowlisted packages.
    Qualify package functions (e.g. dplyr::mutate) and use the base |> pipe.
+   Inside data-masking verbs, use bare .data[[col]] and .env$var without package prefixes.
+   The index in .data[[col]] is evaluated in the calling environment. Use col directly and keep .env and .data out of the index.
    {{style}}
 3. Missing-value semantics are SAS's: missing sorts low; comparisons on
    possibly-missing values must use is.na() guards or the chr_cmp()/%notin%
@@ -15,8 +17,10 @@ Constraints, in order:
    Data access only via lib_read()/lib_write(), each with exactly one call form:
    lib_read("lib", "member") and lib_write(df, "lib", "member") -- the data
    frame first, then the libref and the member as two separate strings.
-   lib_write() also takes formats = c(column = "date9."), written out, for the
-   formats the SAS source gives the dataset's variables.
+   Declare SAS formats in lib_write() using an inline named character vector
+   such as formats = c(column = "date9."). Each value must be a literal string.
+   Variables, list(), c() and unnamed vectors fail lint. When SAS declares no
+   format, omit the argument or use formats = NULL.
    Combined "lib.member" strings, single-argument calls, and dataset=/table=
    aliases fail lint and are rejected at runtime. Do NOT create custom path
    resolvers or require environment variables for libnames—paths are resolved by

@@ -1,33 +1,35 @@
 # Infer actual final datasets and TLF output contracts
 
-OUTPUT_CONTRACT_COLUMNS <- c(
-  "target_id", "target_key", "kind", "logical_name", "path_expression",
-  "resolution", "producer_node_id", "required", "reference_path",
-  "assertions", "source_file", "line", "reason"
-)
-
 # Recognized report targets; this list does not imply format-validation support.
 OUTPUT_TLF_EXTENSIONS <- c("pdf", "rtf", "docx", "html", "htm", "png", "jpg", "jpeg")
+
+# The 13 output contract columns, one row per record.
+output_contract_table <- function(records) {
+  text <- function(field) vapply(records, `[[`, character(1), field)
+  text_or_na <- function(field) vapply(records, function(r)
+    as.character(r[[field]] %||% NA_character_), character(1))
+  tibble::tibble(
+    target_id = sprintf("target_%04d", seq_along(records)),
+    target_key = text("target_key"),
+    kind = text("kind"),
+    logical_name = text("logical_name"),
+    path_expression = text_or_na("path_expression"),
+    resolution = text("resolution"),
+    producer_node_id = text_or_na("producer_node_id"),
+    required = vapply(records, `[[`, logical(1), "required"),
+    reference_path = text_or_na("reference_path"),
+    assertions = lapply(records, function(r) r$assertions %||% list()),
+    source_file = text_or_na("source_file"),
+    line = vapply(records, function(r) as.integer(r$line %||% NA_integer_), integer(1)),
+    reason = text("reason")
+  )
+}
 
 #' Canonical empty output contracts tibble
 #' @return A 0-row tibble with all 13 output contract columns.
 #' @noRd
 empty_output_contracts <- function() {
-  tibble::tibble(
-    target_id = character(),
-    target_key = character(),
-    kind = character(),
-    logical_name = character(),
-    path_expression = character(),
-    resolution = character(),
-    producer_node_id = character(),
-    required = logical(),
-    reference_path = character(),
-    assertions = list(),
-    source_file = character(),
-    line = integer(),
-    reason = character()
-  )
+  output_contract_table(list())
 }
 
 #' Classify output target key as TLF or dataset by file extension
@@ -46,58 +48,40 @@ validate_output_overrides <- function(overrides) {
   if (is.null(overrides)) return(NULL)
 
   if (is.character(overrides)) {
-    if (anyNA(overrides) || !all(nzchar(overrides))) {
-      cli::cli_abort(
-        "outputs overrides character vector must not contain NA or empty strings",
-        class = "sas2r_output_contract_error"
-      )
-    }
+    abort_if(anyNA(overrides) || !all(nzchar(overrides)),
+      "outputs overrides character vector must not contain NA or empty strings",
+      "sas2r_output_contract_error")
     return(overrides)
   }
 
   if (is.list(overrides)) {
     allowed <- c("datasets", "tlfs", "references", "assertions", "profiles", "optional")
     unknown <- setdiff(names(overrides), allowed)
-    if (length(unknown) > 0L) {
-      cli::cli_abort(
-        c("Unknown or unsupported field in outputs configuration: {.val {unknown}}.",
+    abort_if(length(unknown) > 0L,
+      c("Unknown or unsupported field in outputs configuration: {.val {unknown}}.",
           "i" = "Allowed: {.val {allowed}}."),
-        class = "sas2r_output_contract_error"
-      )
-    }
+      "sas2r_output_contract_error")
 
     if (!is.null(overrides$datasets)) {
-      if (!is.character(overrides$datasets) || anyNA(overrides$datasets)) {
-        cli::cli_abort(
-          "outputs$datasets must be a character vector",
-          class = "sas2r_output_contract_error"
-        )
-      }
+      abort_if(!is.character(overrides$datasets) || anyNA(overrides$datasets),
+        "outputs$datasets must be a character vector", "sas2r_output_contract_error")
     }
 
     if (!is.null(overrides$tlfs)) {
-      if (!is.character(overrides$tlfs) || anyNA(overrides$tlfs)) {
-        cli::cli_abort(
-          "outputs$tlfs must be a character vector",
-          class = "sas2r_output_contract_error"
-        )
-      }
+      abort_if(!is.character(overrides$tlfs) || anyNA(overrides$tlfs),
+        "outputs$tlfs must be a character vector", "sas2r_output_contract_error")
     }
 
-    if (!is.null(overrides$optional) && (!is.character(overrides$optional) ||
-        anyNA(overrides$optional) || any(!nzchar(overrides$optional))))
-      cli::cli_abort("outputs$optional must be a character vector of target names", class = "sas2r_output_contract_error")
+    abort_if(!is.null(overrides$optional) && (!is.character(overrides$optional) ||
+        anyNA(overrides$optional) || any(!nzchar(overrides$optional))),
+      "outputs$optional must be a character vector of target names", "sas2r_output_contract_error")
 
     validate_reference_paths(overrides$references, "outputs$references")
     if (!is.null(overrides$references)) overrides$references <- normalize_target_mapping(overrides$references, "outputs$references")
 
     if (!is.null(overrides$assertions)) {
-      if (!is.list(overrides$assertions) || is.null(names(overrides$assertions))) {
-        cli::cli_abort(
-          "outputs$assertions must be a named list",
-          class = "sas2r_output_contract_error"
-        )
-      }
+      abort_if(!is.list(overrides$assertions) || is.null(names(overrides$assertions)),
+        "outputs$assertions must be a named list", "sas2r_output_contract_error")
       overrides$assertions <- normalize_target_mapping(overrides$assertions, "outputs$assertions")
     }
 
@@ -119,27 +103,7 @@ validate_output_overrides <- function(overrides) {
 merge_output_overrides <- function(contracts, overrides = NULL) {
   if (is.null(overrides)) return(contracts)
 
-  records <- if (nrow(contracts) > 0L) {
-    lapply(seq_len(nrow(contracts)), function(i) {
-      list(
-        target_id = contracts$target_id[i],
-        target_key = contracts$target_key[i],
-        kind = contracts$kind[i],
-        logical_name = contracts$logical_name[i],
-        path_expression = contracts$path_expression[i],
-        resolution = contracts$resolution[i],
-        producer_node_id = contracts$producer_node_id[i],
-        required = contracts$required[i],
-        reference_path = contracts$reference_path[i],
-        assertions = contracts$assertions[[i]],
-        source_file = contracts$source_file[i],
-        line = contracts$line[i],
-        reason = contracts$reason[i]
-      )
-    })
-  } else {
-    list()
-  }
+  records <- lapply(seq_len(nrow(contracts)), function(i) lapply(as.list(contracts), `[[`, i))
 
   find_record_idx <- function(key) {
     if (!length(records)) return(integer(0))
@@ -224,37 +188,7 @@ merge_output_overrides <- function(contracts, overrides = NULL) {
   }
   if (length(records) == 0L) return(empty_output_contracts())
 
-  target_keys <- vapply(records, `[[`, character(1), "target_key")
-  kinds <- vapply(records, `[[`, character(1), "kind")
-  log_names <- vapply(records, `[[`, character(1), "logical_name")
-  path_exprs <- vapply(records, function(r) as.character(r$path_expression %||% NA_character_), character(1))
-  resolutions <- vapply(records, `[[`, character(1), "resolution")
-  producer_nodes <- vapply(records, function(r) as.character(r$producer_node_id %||% NA_character_), character(1))
-  required_vec <- vapply(records, `[[`, logical(1), "required")
-  ref_paths <- vapply(records, function(r) as.character(r$reference_path %||% NA_character_), character(1))
-  assertions_list <- lapply(records, function(r) r$assertions %||% list())
-  source_files <- vapply(records, function(r) as.character(r$source_file %||% NA_character_), character(1))
-  lines_vec <- vapply(records, function(r) as.integer(r$line %||% NA_integer_), integer(1))
-  reasons <- vapply(records, `[[`, character(1), "reason")
-
-  target_ids <- sprintf("target_%04d", seq_along(records))
-
-  out <- tibble::tibble(
-    target_id = target_ids,
-    target_key = target_keys,
-    kind = kinds,
-    logical_name = log_names,
-    path_expression = path_exprs,
-    resolution = resolutions,
-    producer_node_id = producer_nodes,
-    required = required_vec,
-    reference_path = ref_paths,
-    assertions = assertions_list,
-    source_file = source_files,
-    line = lines_vec,
-    reason = reasons
-  )
-
+  out <- output_contract_table(records)
   class(out) <- c("sas2r_output_contracts", "tbl_df", "tbl", "data.frame")
   out
 }
@@ -270,7 +204,7 @@ merge_output_overrides <- function(contracts, overrides = NULL) {
 #' @return A `sas2r_output_contracts` tibble with canonical 13 columns.
 #' @noRd
 infer_output_contracts <- function(project, overrides = NULL) {
-  if (is.null(project) || !inherits(project, "sas2r_project")) {
+  if (!inherits(project, "sas2r_project")) {
     validated_overrides <- validate_output_overrides(overrides)
     if (is.null(validated_overrides)) {
       return(empty_output_contracts())
@@ -284,7 +218,6 @@ infer_output_contracts <- function(project, overrides = NULL) {
   validated_overrides <- validate_output_overrides(overrides)
 
   stmts <- project$statements %||% tibble::tibble()
-  units <- project$units %||% tibble::tibble()
   lineage <- project$lineage %||% tibble::tibble()
 
   records <- list()
@@ -381,255 +314,96 @@ infer_output_contracts <- function(project, overrides = NULL) {
   # Harvest filerefs
   filerefs <- extract_filerefs(stmts)
 
+  # The quoted value a pattern captures, else its bare word, else "".
+  captured <- function(txt, pattern) {
+    m <- regmatches(txt, regexec(pattern, txt, ignore.case = TRUE, perl = TRUE))[[1]][-1L]
+    c(m[nzchar(m)], "")[[1L]]
+  }
+  # A destination may be a fileref; the record then holds the file it names.
+  fileref_path <- function(dest) filerefs[[tolower(dest)]] %||% dest
+  add_report <- function(raw, reason, clean = raw, kind = "tlf") {
+    clean <- gsub("\\\\", "/", clean)
+    add_inferred_record(
+      target_key = clean, kind = kind, logical_name = clean, path_expression = raw,
+      resolution = if (grepl("&", clean)) "dynamic" else "resolved",
+      producer_node_id = p_node_id, source_file = src_f, line = l_start, reason = reason
+    )
+  }
+  is_tlf_path <- function(path) tolower(tools::file_ext(path)) %in% OUTPUT_TLF_EXTENSIONS
+
   # 2. Discover TLF artifact destinations from statements
-  if (nrow(stmts) > 0L) {
-    for (k in seq_len(nrow(stmts))) {
-      txt <- stmts$text[k]
-      tok <- tolower(stmts$first_token[k])
-      src_f <- as.character(stmts$file[k] %||% "")
-      l_start <- as.integer(stmts$line_start[k] %||% 0L)
-      u_id <- if ("unit_id" %in% names(stmts)) as.integer(stmts$unit_id[k]) else NA_integer_
-      p_node_id <- unit_node_id(u_id, src_f, l_start)
+  for (k in seq_len(nrow(stmts))) {
+    txt <- stmts$text[k]
+    tok <- tolower(stmts$first_token[k])
+    src_f <- as.character(stmts$file[k] %||% "")
+    l_start <- as.integer(stmts$line_start[k] %||% 0L)
+    u_id <- if ("unit_id" %in% names(stmts)) as.integer(stmts$unit_id[k]) else NA_integer_
+    p_node_id <- unit_node_id(u_id, src_f, l_start)
 
+    if (tok == "filename") {
       # a) FILENAME statements pointing to TLFs
-      if (tok == "filename") {
-        m_fn <- regmatches(txt, regexec("^filename\\s+([A-Za-z_]\\w*)\\s+['\"]([^'\"]+)['\"]", txt, ignore.case = TRUE, perl = TRUE))[[1]]
-        if (length(m_fn) >= 3L && nzchar(m_fn[3])) {
-          fn_path <- m_fn[3]
-          ext <- tolower(tools::file_ext(fn_path))
-          if (ext %in% OUTPUT_TLF_EXTENSIONS) {
-            clean_p <- gsub("\\\\", "/", fn_path)
-            is_dyn <- grepl("&", clean_p)
-            add_inferred_record(
-              target_key = clean_p,
-              kind = "tlf",
-              logical_name = clean_p,
-              path_expression = fn_path,
-              resolution = if (is_dyn) "dynamic" else "resolved",
-              producer_node_id = p_node_id,
-              source_file = src_f,
-              line = l_start,
-              reason = "filename_tlf"
-            )
-          }
-        }
-        next
-      }
-
+      fn_path <- captured(txt, "^filename\\s+[A-Za-z_]\\w*\\s+['\"]([^'\"]+)['\"]")
+      if (is_tlf_path(fn_path)) add_report(fn_path, "filename_tlf")
+    } else if (tok == "ods") {
       # b) ODS statements
-      if (tok == "ods") {
-        # Check if closing
-        if (grepl("^ods\\s+([A-Za-z_]\\w*|_all_)\\s+close\\b", txt, ignore.case = TRUE)) {
-          next
-        }
+      if (grepl("^ods\\s+([A-Za-z_]\\w*|_all_)\\s+close\\b", txt, ignore.case = TRUE)) next
 
-        # ODS GRAPHICS
-        if (grepl("^ods\\s+graphics\\b", txt, ignore.case = TRUE)) {
-          m_img <- regmatches(txt, regexec("imagename\\s*=\\s*(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_.-]+))", txt, ignore.case = TRUE, perl = TRUE))[[1]]
-          img_name <- if (length(m_img) >= 2L && nzchar(m_img[2])) m_img[2] else if (length(m_img) >= 3L && nzchar(m_img[3])) m_img[3] else ""
-          m_fmt <- regmatches(txt, regexec("(?:imagefmt|outputfmt)\\s*=\\s*(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_]+))", txt, ignore.case = TRUE, perl = TRUE))[[1]]
-          img_fmt <- if (length(m_fmt) >= 2L && nzchar(m_fmt[2])) m_fmt[2] else if (length(m_fmt) >= 3L && nzchar(m_fmt[3])) m_fmt[3] else ""
-          m_dir <- regmatches(txt, regexec("(?:outdir|gpath|path)\\s*=\\s*(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_./\\\\]+))", txt, ignore.case = TRUE, perl = TRUE))[[1]]
-          img_dir <- if (length(m_dir) >= 2L && nzchar(m_dir[2])) m_dir[2] else if (length(m_dir) >= 3L && nzchar(m_dir[3])) m_dir[3] else ""
-          m_outf <- regmatches(txt, regexec("outfile\\s*=\\s*(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_./\\\\]+))", txt, ignore.case = TRUE, perl = TRUE))[[1]]
-          img_outf <- if (length(m_outf) >= 2L && nzchar(m_outf[2])) m_outf[2] else if (length(m_outf) >= 3L && nzchar(m_outf[3])) m_outf[3] else ""
-
-          if (nzchar(img_outf)) {
-            raw_p <- img_outf
-            clean_p <- gsub("\\\\", "/", raw_p)
-            is_dyn <- grepl("&", clean_p)
-            add_inferred_record(
-              target_key = clean_p,
-              kind = "tlf",
-              logical_name = clean_p,
-              path_expression = raw_p,
-              resolution = if (is_dyn) "dynamic" else "resolved",
-              producer_node_id = p_node_id,
-              source_file = src_f,
-              line = l_start,
-              reason = "ods_graphics"
-            )
-          } else if (nzchar(img_name)) {
-            fmt_val <- if (nzchar(img_fmt)) img_fmt else "png"
-            if (!grepl("\\.[A-Za-z0-9]+$", img_name)) img_name <- paste0(img_name, ".", fmt_val)
-            raw_p <- if (nzchar(img_dir)) file.path(img_dir, img_name) else img_name
-            clean_p <- gsub("\\\\", "/", raw_p)
-            is_dyn <- grepl("&", clean_p)
-            add_inferred_record(
-              target_key = clean_p,
-              kind = "tlf",
-              logical_name = clean_p,
-              path_expression = raw_p,
-              resolution = if (is_dyn) "dynamic" else "resolved",
-              producer_node_id = p_node_id,
-              source_file = src_f,
-              line = l_start,
-              reason = "ods_graphics"
-            )
-          }
-          next
-        }
-
-        # ODS PDF/RTF/HTML/LISTING/DOCUMENT/etc.
-        m_dest <- regmatches(txt, regexec("^ods\\s+([A-Za-z_]\\w*)", txt, ignore.case = TRUE, perl = TRUE))[[1]]
-        dest <- if (length(m_dest) >= 2L) tolower(m_dest[2]) else "tlf"
-
-        m_f <- regmatches(txt, regexec("(?:file|body|out|filename)\\s*=\\s*(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_&./\\\\]+))", txt, ignore.case = TRUE, perl = TRUE))[[1]]
-        if (length(m_f) >= 2L) {
-          raw_val <- if (nzchar(m_f[2])) m_f[2] else if (length(m_f) >= 3L && nzchar(m_f[3])) m_f[3] else ""
-          if (nzchar(raw_val)) {
-            if (!grepl("['\"/\\\\]|\\.", raw_val) && tolower(raw_val) %in% names(filerefs)) {
-              clean_p <- filerefs[[tolower(raw_val)]]
-              raw_p <- clean_p
-            } else {
-              clean_p <- raw_val
-              raw_p <- raw_val
-            }
-
-            m_pdir <- regmatches(txt, regexec("(?:path|gpath)\\s*=\\s*(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_./\\\\]+))", txt, ignore.case = TRUE, perl = TRUE))[[1]]
-            pdir <- if (length(m_pdir) >= 2L && nzchar(m_pdir[2])) m_pdir[2] else if (length(m_pdir) >= 3L && nzchar(m_pdir[3])) m_pdir[3] else ""
-            if (nzchar(pdir) && !is_anchored_path(clean_p) && !startsWith(clean_p, paste0(pdir, "/"))) {
-              clean_p <- file.path(pdir, clean_p)
-            }
-
-            clean_p <- gsub("\\\\", "/", clean_p)
-            is_dyn <- grepl("&", clean_p)
-            add_inferred_record(
-              target_key = clean_p,
-              kind = "tlf",
-              logical_name = clean_p,
-              path_expression = raw_p,
-              resolution = if (is_dyn) "dynamic" else "resolved",
-              producer_node_id = p_node_id,
-              source_file = src_f,
-              line = l_start,
-              reason = paste0("ods_", dest)
-            )
-          }
+      # ODS GRAPHICS
+      if (grepl("^ods\\s+graphics\\b", txt, ignore.case = TRUE)) {
+        img_name <- captured(txt, "imagename\\s*=\\s*(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_.-]+))")
+        img_fmt <- captured(txt, "(?:imagefmt|outputfmt)\\s*=\\s*(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_]+))")
+        img_dir <- captured(txt, "(?:outdir|gpath|path)\\s*=\\s*(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_./\\\\]+))")
+        img_outf <- captured(txt, "outfile\\s*=\\s*(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_./\\\\]+))")
+        if (nzchar(img_outf)) {
+          add_report(img_outf, "ods_graphics")
+        } else if (nzchar(img_name)) {
+          fmt_val <- if (nzchar(img_fmt)) img_fmt else "png"
+          if (!grepl("\\.[A-Za-z0-9]+$", img_name)) img_name <- paste0(img_name, ".", fmt_val)
+          add_report(if (nzchar(img_dir)) file.path(img_dir, img_name) else img_name, "ods_graphics")
         }
         next
       }
 
+      # ODS PDF/RTF/HTML/LISTING/DOCUMENT/etc.
+      dest <- tolower(captured(txt, "^ods\\s+([A-Za-z_]\\w*)"))
+      if (!nzchar(dest)) dest <- "tlf"
+      raw_val <- captured(txt, "(?:file|body|out|filename)\\s*=\\s*(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_&./\\\\]+))")
+      if (nzchar(raw_val)) {
+        raw_p <- clean_p <- if (grepl("['\"/\\\\]|\\.", raw_val)) raw_val else fileref_path(raw_val)
+        pdir <- captured(txt, "(?:path|gpath)\\s*=\\s*(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_./\\\\]+))")
+        if (nzchar(pdir) && !is_anchored_path(clean_p) && !startsWith(clean_p, paste0(pdir, "/"))) {
+          clean_p <- file.path(pdir, clean_p)
+        }
+        add_report(raw_p, paste0("ods_", dest), clean = clean_p)
+      }
+    } else if (tok == "goptions") {
       # c) GOPTIONS statements
-      if (tok == "goptions") {
-        m_gsf <- regmatches(txt, regexec("gsfname\\s*=\\s*(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_&]+))", txt, ignore.case = TRUE, perl = TRUE))[[1]]
-        gsf <- if (length(m_gsf) >= 2L && nzchar(m_gsf[2])) m_gsf[2] else if (length(m_gsf) >= 3L && nzchar(m_gsf[3])) m_gsf[3] else ""
-        if (nzchar(gsf)) {
-          if (tolower(gsf) %in% names(filerefs)) {
-            clean_p <- filerefs[[tolower(gsf)]]
-            raw_p <- clean_p
-          } else {
-            clean_p <- gsf
-            raw_p <- gsf
-          }
-          clean_p <- gsub("\\\\", "/", clean_p)
-          is_dyn <- grepl("&", clean_p)
-          add_inferred_record(
-            target_key = clean_p,
-            kind = "tlf",
-            logical_name = clean_p,
-            path_expression = raw_p,
-            resolution = if (is_dyn) "dynamic" else "resolved",
-            producer_node_id = p_node_id,
-            source_file = src_f,
-            line = l_start,
-            reason = "goptions"
-          )
-        }
-        next
-      }
-
+      gsf <- captured(txt, "gsfname\\s*=\\s*(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_&]+))")
+      if (nzchar(gsf)) add_report(fileref_path(gsf), "goptions")
+    } else if (tok == "proc" && grepl("^proc\\s+export\\b", txt, ignore.case = TRUE)) {
       # d) PROC EXPORT statements
-      if (tok == "proc" && grepl("^proc\\s+export\\b", txt, ignore.case = TRUE)) {
-        m_exp <- regmatches(txt, regexec("outfile\\s*=\\s*(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_&./\\\\]+))", txt, ignore.case = TRUE, perl = TRUE))[[1]]
-        exp_f <- if (length(m_exp) >= 2L && nzchar(m_exp[2])) m_exp[2] else if (length(m_exp) >= 3L && nzchar(m_exp[3])) m_exp[3] else ""
-        if (nzchar(exp_f)) {
-          if (tolower(exp_f) %in% names(filerefs)) {
-            clean_p <- filerefs[[tolower(exp_f)]]
-            raw_p <- clean_p
-          } else {
-            clean_p <- exp_f
-            raw_p <- exp_f
-          }
-          clean_p <- gsub("\\\\", "/", clean_p)
-          is_dyn <- grepl("&", clean_p)
-          ext <- tolower(tools::file_ext(clean_p))
-          kind <- if (ext %in% OUTPUT_TLF_EXTENSIONS) "tlf" else "file"
-          add_inferred_record(
-            target_key = clean_p,
-            kind = kind,
-            logical_name = clean_p,
-            path_expression = raw_p,
-            resolution = if (is_dyn) "dynamic" else "resolved",
-            producer_node_id = p_node_id,
-            source_file = src_f,
-            line = l_start,
-            reason = "proc_export"
-          )
-        }
-        next
-      }
-
+      exp_f <- captured(txt, "outfile\\s*=\\s*(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_&./\\\\]+))")
+      path <- fileref_path(exp_f)
+      if (nzchar(exp_f)) add_report(path, "proc_export", kind = if (is_tlf_path(path)) "tlf" else "file")
+    } else if (tok == "file") {
       # e) DATA step FILE statements
-      if (tok == "file") {
-        m_file <- regmatches(txt, regexec("^file\\s+(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_&./\\\\]+))", txt, ignore.case = TRUE, perl = TRUE))[[1]]
-        file_dest <- if (length(m_file) >= 2L && nzchar(m_file[2])) m_file[2] else if (length(m_file) >= 3L && nzchar(m_file[3])) m_file[3] else ""
-        if (nzchar(file_dest) && !tolower(file_dest) %in% c("print", "log")) {
-          if (tolower(file_dest) %in% names(filerefs)) {
-            clean_p <- filerefs[[tolower(file_dest)]]
-            raw_p <- clean_p
-          } else {
-            clean_p <- file_dest
-            raw_p <- file_dest
-          }
-          clean_p <- gsub("\\\\", "/", clean_p)
-          is_dyn <- grepl("&", clean_p)
-          ext <- tolower(tools::file_ext(clean_p))
-          kind <- if (ext %in% OUTPUT_TLF_EXTENSIONS) "tlf" else "file"
-          add_inferred_record(
-            target_key = clean_p,
-            kind = kind,
-            logical_name = clean_p,
-            path_expression = raw_p,
-            resolution = if (is_dyn) "dynamic" else "resolved",
-            producer_node_id = p_node_id,
-            source_file = src_f,
-            line = l_start,
-            reason = "data_file"
-          )
-        }
-        next
+      file_dest <- captured(txt, "^file\\s+(?:['\"]([^'\"]+)['\"]|([A-Za-z0-9_&./\\\\]+))")
+      path <- fileref_path(file_dest)
+      if (nzchar(file_dest) && !tolower(file_dest) %in% c("print", "log")) {
+        add_report(path, "data_file", kind = if (is_tlf_path(path)) "tlf" else "file")
       }
     }
   }
 
-  inferred_tbl <- if (length(records) > 0L) {
-    tibble::tibble(
-      target_id = sprintf("target_%04d", seq_along(records)),
-      target_key = vapply(records, `[[`, character(1), "target_key"),
-      kind = vapply(records, `[[`, character(1), "kind"),
-      logical_name = vapply(records, `[[`, character(1), "logical_name"),
-      path_expression = vapply(records, function(r) as.character(r$path_expression %||% NA_character_), character(1)),
-      resolution = vapply(records, `[[`, character(1), "resolution"),
-      producer_node_id = vapply(records, function(r) as.character(r$producer_node_id %||% NA_character_), character(1)),
-      required = vapply(records, `[[`, logical(1), "required"),
-      reference_path = vapply(records, function(r) as.character(r$reference_path %||% NA_character_), character(1)),
-      assertions = lapply(records, function(r) r$assertions %||% list()),
-      source_file = vapply(records, function(r) as.character(r$source_file %||% NA_character_), character(1)),
-      line = vapply(records, function(r) as.integer(r$line %||% NA_integer_), integer(1)),
-      reason = vapply(records, `[[`, character(1), "reason")
-    )
-  } else {
-    empty_output_contracts()
-  }
+  inferred_tbl <- if (length(records)) output_contract_table(records) else empty_output_contracts()
 
   contracts <- merge_output_overrides(inferred_tbl, validated_overrides)
   rules <- project$config$comparison_rules %||% list()
   unmatched <- setdiff(names(rules$references), contracts$target_key)
-  if (length(unmatched)) cli::cli_abort(
+  abort_if(length(unmatched),
     c("comparison_rules$references names unknown output targets: {.val {unmatched}}",
       "i" = "Use library-qualified dataset names (an unqualified name means WORK) and declare missing targets in outputs."),
-    class = "sas2r_output_contract_error")
+    "sas2r_output_contract_error")
   contracts$reference_path <- vapply(seq_len(nrow(contracts)), function(i)
     output_reference_path(contracts[i, ], rules), character(1))
   contracts

@@ -19,7 +19,10 @@ lib_write(df, libref, member, formats = NULL, ...)
 \item{df}{The data frame to write.}
 
 \item{formats}{A named character vector, column name to SAS format, written
-as it is in SAS (\code{"yymmdd10."}). \code{NULL} when the program gives no format.}
+as it is in SAS (\code{"yymmdd10."}). Generated programs must use an inline
+named character vector such as \code{formats = c(adt = "yymmdd10.")} so the
+bundle can read the declaration without running the code. Omit the
+argument or use \code{formats = NULL} when SAS declares no format.}
 }
 \value{
 \code{lib_read()} returns the dataset with class \code{sas2r_dataset};

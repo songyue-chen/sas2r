@@ -54,15 +54,21 @@ context_component_dependencies <- function(graph, component_id, downstream = FAL
   sort(setdiff(seen, component_id), method = "radix")
 }
 
+# A possible preceding writer and its providers remain relevant even when
+# the graph cannot resolve the read to a single producer.
+possible_writer_context <- function(graph, component_id) {
+  possible <- component_read_context(graph, component_id)$possible
+  c(possible, unlist(lapply(possible, function(cid)
+    context_component_dependencies(graph, cid)), use.names = FALSE))
+}
+
 # Code-only context shared by all three roles. Neighbour identifiers come from
 # the graph; R bodies come from the selected revision snapshot, never outputs.
 agent_dependency_bodies <- function(project, component_id, selected_revisions = list(),
                                     graph = project$graph, requested = NULL, execution = NULL) {
   ids <- unique(c(context_component_dependencies(graph, component_id),
-    context_component_dependencies(graph, component_id, downstream = TRUE)))
-  possible <- component_read_context(graph, component_id)$possible
-  ids <- unique(c(ids, possible, unlist(lapply(possible, function(cid)
-    context_component_dependencies(graph, cid)), use.names = FALSE)))
+    context_component_dependencies(graph, component_id, downstream = TRUE),
+    possible_writer_context(graph, component_id)))
   ids <- setdiff(ids, component_id)
   if (!is.null(requested)) ids <- intersect(ids, requested)
   stats::setNames(lapply(ids, function(cid) list(
@@ -79,6 +85,10 @@ agent_dependency_bodies <- function(project, component_id, selected_revisions = 
 }
 
 read_dependency_context <- function(ctx, component_id, language, offset = 1L) {
+  if (identical(component_id, ctx$component_id)) return(list(error = "self_already_in_prompt",
+    guidance = "Use the current component in the task. This tool only reads other components."))
+  if (language == "r" && component_id %in% ctx$setup_consumers) return(list(
+    error = "outside_setup_review", guidance = "Use the consumer's SAS source for setup review."))
   bodies <- agent_dependency_bodies(ctx$project, ctx$component_id,
     ctx$selected_revisions %||% list(), ctx$graph %||% ctx$project$graph,
     requested = component_id, execution = ctx$execution)
@@ -88,23 +98,61 @@ read_dependency_context <- function(ctx, component_id, language, offset = 1L) {
   size <- nchar(code)
   end <- min(size, offset + 11999L)
   list(component_id = component_id, revision_id = body$revision, language = language,
+    guidance = if (!size && language == "r") "R not yet translated in this snapshot. Use the SAS source.",
     execution_note = body$execution_note,
     revision_note = body$revision_note,
     status = if (size) "available" else "unavailable", total_characters = size,
-    offset = offset, next_offset = if (end < size) end + 1L else NULL,
+    offset = offset, next_offset = if (end < size) end + 1L,
     code = if (offset <= size) substr(code, offset, end) else "")
+}
+
+# Use the same compiled entries that autoexec loads. Keep mappings intact:
+# a partial definition could imply that an omitted key takes the default.
+guidance_formats <- function(project, component_id, r_formats, limit = 3200L) {
+  catalog <- project$format_catalog
+  if (!length(catalog)) return(character())
+  uses <- extract_format_uses(component_statements(project, component_id), keep_prefix = TRUE)
+  ids <- intersect(c(uses$name, r_formats), names(catalog))
+  if (!length(ids)) return(character())
+  lines <- "Referenced compiled PROC FORMAT definitions (max_label_width counts label characters):"
+  for (id in ids) {
+    entry <- catalog[[id]]
+    values <- entry$values
+    labels <- c(values, entry$other, vapply(entry$ranges, `[[`, "", "label"))
+    entry$max_label_width <- max(c(0L, nchar(labels)), na.rm = TRUE)
+    entry$values <- lapply(seq_along(values), function(i) list(value = names(values)[i], label = values[[i]]))
+    line <- paste0(id, ". ", jsonlite::toJSON(entry, auto_unbox = TRUE, na = "string", null = "null", digits = NA))
+    if (sum(nchar(lines) + 1L) + nchar(line) <= limit - 90L) lines <- c(lines, line)
+  }
+  if (length(lines) <= length(ids)) lines <- c(lines, "Some format definitions omitted for space. See the defining SAS source.")
+  lines
+}
+
+guidance_callers <- function(bodies, macro, body_limit) {
+  if (!length(bodies) || is.null(macro$name) || !body_limit) return(character())
+  vapply(utils::head(names(bodies), 8L), function(cid) {
+    body <- bodies[[cid]]
+    at <- regexpr(paste0("%", macro$name, "\\b"), body$sas, ignore.case = TRUE)
+    if (at < 0L) return("")
+    start <- max(1L, at - min(80L, floor(body_limit / 4L)))
+    paste0("Caller ", cid, if (nzchar(body$r)) " (selected R available)" else " (r: not yet translated)",
+      ", SAS excerpt: ", substr(body$sas, start, start + min(body_limit, 300L) - 1L))
+  }, "")
 }
 
 build_agent_guidance <- function(project, component_id, contract = NULL,
                                  selected_revisions = list(), graph = project$graph,
-                                 body_limit = 6000L, packet_limit = 24000L,
+                                 body_limit = getOption("sas2r.guidance_body_limit", 6000L),
+                                 packet_limit = getOption("sas2r.guidance_packet_limit", 24000L),
                                  config = project$config %||% list(), priority_dependencies = character(),
                                  include_consumers = FALSE, execution = NULL) {
+  body_limit <- count_limit(body_limit, "sas2r.guidance_body_limit")
+  packet_limit <- count_limit(packet_limit, "sas2r.guidance_packet_limit")
   deps <- context_component_dependencies(graph, component_id)
   read_context <- component_read_context(graph, component_id)
   source_comparisons <- source_comparison_context(project, component_id)
   consumers <- if (isTRUE(include_consumers)) context_component_dependencies(graph, component_id, downstream = TRUE) else character()
-  deps <- unique(c(deps, consumers, read_context$possible))
+  deps <- setdiff(unique(c(deps, consumers, read_context$possible)), component_id)
   environment <- agent_package_facts(config$allowlist)
   projections <- source_projection_context(project, component_id)
   column_order <- source_column_order_specs(project, component_id)
@@ -115,14 +163,17 @@ build_agent_guidance <- function(project, component_id, contract = NULL,
     execution = execution)
   additional_consumers <- setdiff(names(available_bodies), deps)
   bodies <- available_bodies[deps]
-  calls <- r_call_names(selected_revisions[[component_id]]$r_code %||% "")
-  called <- vapply(bodies, function(b) b$symbol %in% calls, logical(1))
+  references <- r_code_references(selected_revisions[[component_id]]$r_code %||% "")
+  formats <- guidance_formats(project, component_id, references$formats)
+  callers <- guidance_callers(available_bodies[additional_consumers], macro, body_limit)
+  called <- vapply(bodies, function(b) b$symbol %in% references$calls, logical(1))
   cited <- deps %in% priority_dependencies | vapply(bodies, function(b)
     b$symbol %in% priority_dependencies, logical(1))
   deps <- deps[order(!cited, !called, !deps %in% read_context$possible,
     match(deps, read_context$possible, nomatch = length(deps) + 1L), seq_along(deps))]
   bodies <- bodies[deps]
   scope <- migration_hash(list(component_id, macro, available_bodies, environment, projections, consumers,
+    formats = formats, callers = callers,
     reads = read_context, source_comparisons = source_comparisons, column_order = column_order,
     execution_order = graph$execution_order, policy = agent_guidance_policy(), body_limit = body_limit, packet_limit = packet_limit))
   facts <- list()
@@ -139,7 +190,10 @@ build_agent_guidance <- function(project, component_id, contract = NULL,
         ifelse(versions == "unknown", "not installed", versions), collapse = ", "), "."),
     "Runtime helper signatures, behavior and limits are in the shared authoritative helper reference.",
     "For truncated code, use read_dependency_context(component_id, language = sas or r, offset = 1), then next_offset. Omitted code is not missing source. Related transitive dependencies and consumers are readable; execution-only predecessors are excluded.",
+    "Do not request this component or R marked not yet translated. Such R is unavailable until translated.",
+    formats,
     if (length(additional_consumers)) paste("Additional related code IDs:", paste(utils::head(additional_consumers, 32L), collapse = ", ")),
+    callers[nzchar(callers)],
     render_source_projections(projections),
     vapply(column_order, function(rule) paste("Source column order for", paste(rule$outputs, collapse = ","),
       ": first", paste(rule$prefix, collapse = ", "), "then the remaining columns of",
@@ -161,9 +215,10 @@ build_agent_guidance <- function(project, component_id, contract = NULL,
   intro <- paste(text, collapse = "\n")
   intro_limit <- max(0L, packet_limit - 200L)
   if (nchar(intro) > intro_limit) {
-    notice <- "\n[Source context truncated; omitted facts remain unknown. Use paged code retrieval.]"
-    text <- substr(paste0(substr(intro, 1L, max(0L, intro_limit - nchar(notice))), notice), 1L, intro_limit)
-    facts <- Filter(function(f) grepl(f$id, text, fixed = TRUE), facts)
+    notice <- "[Source context truncated; omitted facts remain unknown. Use paged code retrieval.]"
+    keep <- cumsum(nchar(text) + 1) <= intro_limit - nchar(notice)
+    keep[1L] <- TRUE  # Highest priority if the packet only fits the identity.
+    text <- c(text[keep], notice)
   }
   # Reserve all labels before allocating body text, including labels for
   # dependencies whose bodies no longer fit. They still need explicit status.
@@ -172,7 +227,8 @@ build_agent_guidance <- function(project, component_id, contract = NULL,
     id <- add_fact("dependency_body", body$symbol, "missing_or_truncated")
     paste(id, "dependency_body", body$symbol, "component", cid,
       "selected revision", body$revision,
-      "available characters: sas", nchar(body$sas), "r", nchar(body$r),
+      "available characters: sas", nchar(body$sas),
+      if (nzchar(body$r)) paste("r", nchar(body$r)) else "r: not yet translated",
       if (cid %in% read_context$possible) "possible preceding writer (unconfirmed)" else
         if (cid %in% consumers) "downstream caller/consumer" else "upstream dependency",
       body$execution_note %||% "", body$revision_note %||% "")
@@ -180,8 +236,6 @@ build_agent_guidance <- function(project, component_id, contract = NULL,
   label_budget <- max(0L, packet_limit - nchar(paste(text, collapse = "\n")) - 150L)
   included <- deps[cumsum(nchar(headers) + 80L) <= label_budget]
   headers <- headers[included]
-  visible_symbols <- vapply(bodies[included], `[[`, "", "symbol")
-  facts <- Filter(function(f) f$kind != "dependency_body" || f$subject %in% visible_symbols, facts)
   remaining <- max(0L, label_budget - sum(nchar(headers)) - 80L * length(included))
   # The existing closure signatures remain available in ordinary role context.
   for (cid in included) {
@@ -209,7 +263,11 @@ build_agent_guidance <- function(project, component_id, contract = NULL,
   }
   if (length(deps) > length(included)) text <- c(text, "Additional dependencies omitted by packet limit; no behavior is implied.")
   identity <- migration_hash(list(scope, allocation_policy = "paired-v1", selected = included))
+  # Tiny packets may not fit even the identity or an omission notice. Keep
+  # whole entries and expose only the facts the reviewer can actually cite.
+  text <- text[cumsum(nchar(text) + 1) <= packet_limit + 1]
   text <- sub(scope, identity, text, fixed = TRUE)
+  facts <- Filter(function(f) any(startsWith(text, f$id)), facts)
   facts <- lapply(facts, function(f) { f$scope <- identity; f })
   list(text = paste(text, collapse = "\n"), facts = facts, identity = identity,
     selected_dependencies = included, allocation_policy = "paired-v1")
@@ -279,6 +337,59 @@ classify_review_findings <- function(findings, guidance, r_code, contract, avail
 actionable_review_findings <- function(review) {
   Filter(function(f) !((f$repair_disposition %||% "unverified") %in%
     c("awaiting_context", "source_syntax_claim_only", "context_available")), review$findings %||% list())
+}
+
+# The clean verdict says the review found nothing material. Three things in
+# the same answer say the opposite, and then one of the two is wrong and the
+# answer cannot be recorded as a clean review:
+# - a finding graded material that the coordinator would hand to the fixer;
+# - a translation defect graded high that the review grounds in the SAS source,
+#   by the rule the bundle repair uses to accept a finding as a reason to
+#   repair (source_grounded_review_findings());
+# - static_runnability "material_issue".
+# A finding that is not a repair item (context still awaited, a claim about
+# the SAS source's own syntax) does not contradict the verdict, and neither
+# does a high finding of another kind or with an open dependency. The text is
+# returned to the reviewer, so it names both ways out and prefers neither.
+#
+# The other verdict is held to the same grades. "repair_required" asks for a
+# repair, and a repair is started on a finding graded material or high: the
+# bundle repair takes no other (source_grounded_review_findings()). A
+# "repair_required" beside findings graded medium or low only, or beside no
+# finding, blocks the program while nothing can repair it. That answer is
+# sent back too: the reviewer either grades the finding that needs the repair
+# as such, or gives the clean verdict and leaves the lower findings on the
+# record for a person.
+review_verdict_problems <- function(verdict, findings, static_runnability = NULL) {
+  if (identical(verdict, "repair_required")) {
+    graded <- Filter(function(f) is.list(f) && (f$severity %||% "") %in% c("material", "high"),
+      findings %||% list())
+    if (length(graded)) return(character())
+    return(paste0("verdict \"repair_required\" stands beside no finding graded \"material\" or \"high\". ",
+      "Grade the finding that needs a repair \"material\" or \"high\" when one does, or use ",
+      "\"reviewed_no_material_finding\" when none does. Findings graded lower stay on the ",
+      "record beside that verdict for a person to read and start no repair."))
+  }
+  if (!identical(verdict, "reviewed_no_material_finding")) return(character())
+  review <- list(findings = findings)
+  material <- Filter(function(f) identical(f$severity, "material"),
+    actionable_review_findings(review))
+  high <- Filter(function(f) identical(f$severity, "high") &&
+    (f$category %||% "unknown") %in% c("translation_defect", "unknown"),
+    source_grounded_review_findings(review))
+  count <- function(n, what) sprintf("%d %s%s", n, what, if (n > 1L) "s" else "")
+  beside <- c(
+    if (length(material)) count(length(material), "material finding"),
+    if (length(high)) paste(count(length(high), "high-severity translation defect"),
+                            "with SAS and R evidence"))
+  c(
+    if (length(beside)) paste0("verdict \"reviewed_no_material_finding\" stands beside ",
+      paste(beside, collapse = " and "), ". Use \"repair_required\" when ",
+      "the finding holds, or grade the finding lower when it is not material."),
+    if (identical(static_runnability, "material_issue"))
+      paste0("verdict \"reviewed_no_material_finding\" stands beside static_runnability ",
+        "\"material_issue\". Use \"repair_required\" when there is a material issue, ",
+        "or another static_runnability value when there is none."))
 }
 
 program_review_needs_repair <- function(review) {

@@ -1,8 +1,20 @@
+# Only the handoff from a draft to its settlement can reuse mechanical checks.
+# The project scan is fixed within that transaction. A sibling repair can
+# change the selected binding or helper code before settlement starts.
+draft_check_key <- function(state, component_id) {
+  rev <- state$selected_revisions[[component_id]]
+  if (is.null(rev$checks$check_id) || !is_scalar_character(rev$r_path, TRUE) ||
+      !file.exists(rev$r_path)) return(NULL)
+  migration_hash(list(rev$checks$check_id, rev$revision_id, rev$binding, rev$contract,
+    rev$r_code, unname(cli::hash_file_sha256(rev$r_path)), state$config$allowlist,
+    candidate_helper_patch(rev, state$runtime)))
+}
+
 # Local component checks are shared by initial work and context-only revisits.
 check_component_revision <- function(state, component_id) {
   rev <- state$selected_revisions[[component_id]]
   rev_id <- rev$revision_id
-  registry_p <- if (!is.null(state$runtime)) state$runtime$registry else NULL
+  registry_p <- if (!is.null(state$runtime)) state$runtime$registry
   checks <- check_program_revision(rev$r_path, contract = rev$contract, registry = registry_p,
     helper_patch = candidate_helper_patch(rev, state$runtime), allowlist = state$config$allowlist, project = state$project)
   checks$check_id <- paste0("check_", substr(migration_hash(list(
@@ -50,7 +62,7 @@ review_component_revision <- function(state, component_id, round = 0L, reuse_onl
     usage = state$usage_budget, paths = state$paths, round = round,
     history = state$histories[[component_id]])
   cached <- if (isTRUE(checks$pass)) do.call(review_program_revision,
-    c(args, list(reuse_only = TRUE))) else NULL
+    c(args, list(reuse_only = TRUE)))
   if (isTRUE(reuse_only)) return(cached)
   if (is.null(cached) && !is.null(initial_review$review_key) &&
       identical(initial_review$review_key, do.call(review_program_revision, c(args, list(identity_only = TRUE))))) {
@@ -119,7 +131,7 @@ smoke_component_revision <- function(state, component_id, execute = TRUE) {
     helper = runtime_helper_code(state$runtime),
     inputs = list(content = state$input_manifest, metadata = inputs),
     libraries = startup_libref_map(state$project),
-    formats = if (file.exists(formats)) readLines(formats, warn = FALSE) else NULL,
+    formats = if (file.exists(formats)) readLines(formats, warn = FALSE),
     R = as.character(getRversion())))
   if (identical(rev$smoke$context_key, context_key) &&
       (isTRUE(rev$smoke$passed) || isTRUE(rev$smoke$deferred))) {
@@ -148,6 +160,8 @@ smoke_component_revision <- function(state, component_id, execute = TRUE) {
     prepared <- prepare_program_smoke(smoke_state, plan, dir)
     result <- run_program_smoke(prepared$plan, prepared$runtime, prepared$attempt_dir,
       timeout = state$config$migration$smoke_timeout %||% 60)
+    if (!isTRUE(result$passed) && !isTRUE(result$deferred) && is.null(result$blocked_by))
+      result$failed_callee_component_id <- runtime_callee_component(state, component_id, result$condition)
     state$histories[[component_id]] <- record_program_smoke(state$histories[[component_id]], result)
     event <- if (isTRUE(result$passed)) "smoke_passed:" else
       if (!is.null(result$blocked_by)) "smoke_blocked:" else "smoke_failed:"

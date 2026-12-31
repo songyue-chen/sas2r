@@ -579,6 +579,18 @@ the ones you want, knowing the run stops when that limit is reached:
 > retries do not bypass per-attempt coordination. If both `max_tries` and
 > `max_parallel_translations` exceed 1, startup stops and asks you to set one to 1.
 
+Each agent invocation retries brief rate limits, timeouts and connection
+failures up to twice by default. Set `options(sas2r.agent_transient_retry_limit = 0L)`
+to disable those retries. Time spent on failed calls and backoff counts
+against a retry allowance of 300 seconds or the configured HTTP timeout,
+whichever is shorter. This stops new retries. A request already in progress
+can still run to its HTTP timeout. Run-wide limits continue to apply.
+
+Source mismatch reviews run in sequence. After two consecutive transient
+provider failures or ten minutes of failed calls and backoff in one review, sas2r
+skips the remaining requests for that pass. An inconclusive answer from a
+working provider does not count toward this cutoff.
+
 ### Cost Provenance
 `sas2r` records cost under five provenance states: `billed_amount`, `contract_estimate`, `catalog_estimate`, `incomplete_estimate`, or `unknown`. `sas2r` owns no built-in fallback price table; unknown pricing remains `unknown` and is never estimated from arbitrary hard-coded rates.
 
@@ -711,6 +723,11 @@ single long model response can exceed the timeout and fail mid-stream with
 transport attempts beneath sas2r retries and can multiply elapsed time and spend.
 Values above 1 require `max_parallel_translations = 1`; incompatible
 effective settings raise a startup configuration error.
+
+For ellmer adapters, report explanations and package bug triage use one
+transport attempt and default to 120 seconds. An explicit `timeout_seconds`
+applies up to 300 seconds for these requests. Preflight diagnosis keeps its
+120-second ceiling.
 
 A request can also be ended from outside before its timeout: a proxy, VPN or
 firewall that closes a connection after a fixed time, or a time limit at the

@@ -87,7 +87,7 @@ INCLUDE_RESOLUTION_ORIGINS <- c(
 #' @noRd
 include_normalize_path <- function(path) {
   if (!length(path)) return(character())
-  normalizePath(path, winslash = "/", mustWork = FALSE)
+  slash_path(path)
 }
 
 #' Case-insensitive scan key for a physical file
@@ -128,12 +128,8 @@ INCLUDE_ANCHOR_AUTOEXEC <- "<autoexec:%d>/"
 #' @return `x`, unchanged, once its length is known to be one.
 #' @noRd
 include_identity_scalar <- function(x, arg) {
-  if (length(x) != 1L) {
-    cli::cli_abort(
-      "{.arg {arg}} must be a single value, not length {length(x)}.",
-      class = "sas2r_include_identity_not_scalar"
-    )
-  }
+  abort_if(length(x) != 1L,
+    "{.arg {arg}} must be a single value, not length {length(x)}.", "sas2r_include_identity_not_scalar")
   x
 }
 
@@ -337,12 +333,8 @@ include_identity_anchors <- function(project_root, include_roots = character(),
   # name every in-root file against the no-anchor fallback -- absolutely, and so
   # machine-dependently. Neither is invented quietly.
   root <- as.character(include_identity_scalar(project_root, "project_root"))
-  if (is.na(root) || !nzchar(root)) {
-    cli::cli_abort(
-      "{.arg project_root} must name a directory, not {.val {root}}.",
-      class = "sas2r_include_identity_no_root"
-    )
-  }
+  abort_if(is.na(root) || !nzchar(root),
+    "{.arg project_root} must name a directory, not {.val {root}}.", "sas2r_include_identity_no_root")
   add(as_dir(root), "")
 
   roots <- as.character(include_roots %||% character())
@@ -384,12 +376,8 @@ include_identity_anchors <- function(project_root, include_roots = character(),
 #' @noRd
 include_identity_parent <- function(parent_file, anchors) {
   raw_parent <- as.character(include_identity_scalar(parent_file, "parent_file"))
-  if (is.na(raw_parent) || !nzchar(raw_parent)) {
-    cli::cli_abort(
-      "{.arg parent_file} must name a file, not {.val {raw_parent}}.",
-      class = "sas2r_include_identity_no_parent"
-    )
-  }
+  abort_if(is.na(raw_parent) || !nzchar(raw_parent),
+    "{.arg parent_file} must name a file, not {.val {raw_parent}}.", "sas2r_include_identity_no_parent")
   parent <- include_normalize_path(raw_parent)
   for (anchor in anchors) {
     if (startsWith(parent, anchor$dir)) {
@@ -507,7 +495,7 @@ include_candidates <- function(target, including_file, project_root,
   if (is.na(target) || !nzchar(target)) return(list())
 
   include_roots <- as.character(include_roots %||% character())
-  include_roots <- include_roots[!is.na(include_roots) & nzchar(include_roots)]
+  include_roots <- nonempty(include_roots)
 
   if (is_abs_path(target)) {
     return(list(include_candidate(target, "absolute")))
@@ -708,10 +696,10 @@ staged_r_module_path <- function(rel_path) {
 #' @return Relative staged .R path.
 #' @noRd
 canonical_rel_staged_path <- function(src_file, project_dir = ".") {
-  if (is.null(src_file) || length(src_file) == 0L || is.na(src_file[1]) || !nzchar(src_file[1])) return(NA_character_)
+  if (length(src_file) == 0L || is.na(src_file[1]) || !nzchar(src_file[1])) return(NA_character_)
   src_file <- src_file[1]
-  base_dir <- if (!is.null(project_dir) && length(project_dir) > 0L && !is.na(project_dir[1]) && nzchar(project_dir[1])) project_dir[1] else ""
-  clean_path <- function(p) gsub("//+", "/", sub("^/private/", "/", normalizePath(p, winslash = "/", mustWork = FALSE)))
+  base_dir <- if (length(project_dir) > 0L && !is.na(project_dir[1]) && nzchar(project_dir[1])) project_dir[1] else ""
+  clean_path <- function(p) gsub("//+", "/", sub("^/private/", "/", slash_path(p)))
   rel_path <- if (nzchar(base_dir)) {
     norm_base <- clean_path(base_dir)
     norm_f <- clean_path(src_file)

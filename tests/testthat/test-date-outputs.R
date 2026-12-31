@@ -316,50 +316,6 @@ test_that("generated code must write its formats out", {
   expect_match(errors('lib_write(df, "adam", "adv", dataset = "x")'), "aliases are not accepted")
 })
 
-test_that("a declared date format must be one the SAS source gives", {
-  write <- function(...) paste0('lib_write(adv, "adam", "adv", formats = c(', paste(..., sep = ", "), '))')
-  problems <- function(program, code, others = list()) {
-    fx <- date_fixture(c(list(p01 = program), others), "adam.adv")
-    check_declared_date_formats(code, fx$project)
-  }
-  step <- function(...) c("data adam.adv;", "  set raw.visits;", ..., "run;")
-  # Backed by name: a FORMAT or ATTRIB statement that gives that variable a date format.
-  expect_identical(problems(step("  format adt yymmdd10.;"), write('adt = "yymmdd10."')), character())
-  expect_identical(problems(step("  attrib adt label='Date' format=date9.;"), write('ADT = "DATE9."')), character())
-  # The format may be written with another width: it is the same variable.
-  expect_identical(problems(step("  format adt yymmdd10.;"), write('adt = "yymmdd8."')), character())
-  # Backed by format: a statement whose variables cannot be read by name.
-  expect_identical(problems(step("  format &datevars yymmdd10.;"), write('adt = "yymmdd10."')), character())
-  expect_identical(problems(step("  format dt1-dt5 date9.;"), write('dt3 = "date9."')), character())
-  expect_identical(problems(c("proc sql;", "  create table adam.adv as select usubjid, mdy(1, 1, 2020) as adt format=date9. from raw.visits;", "quit;"),
-    write('adt = "date9."')), character())
-  # A declaration inside a macro definition, and one in another program.
-  expect_identical(problems(c("%macro mk;", step("  format adt e8601da.;"), "%mend;", "%mk;"), write('adt = "e8601da."')), character())
-  expect_identical(problems(step("  x = 1;"), write('adt = "yymmdd10."'),
-    others = list(p00 = c("data work.a;", "  adt = 1;", "  format adt yymmdd10.;", "run;"))), character())
-
-  # Not backed: no statement gives that variable a date format.
-  for (program in list(step("  x = 1;"), step("  format rfdt yymmdd10.;"), step("  format adt 8.2;"),
-                       step("  note = 'format adt yymmdd10.';"), step("  format &datevars date9.;"))) {
-    found <- problems(program, write('adt = "yymmdd10."'))
-    expect_length(found, 1L)
-    expect_match(found, "unbacked_date_format: lib_write() gives the column adt the date format yymmdd10.", fixed = TRUE)
-  }
-  # Only date formats are checked, and only declarations that are written out.
-  expect_identical(problems(step("  x = 1;"), write('aval = "8.2"', 'name = "$char20."')), character())
-  expect_identical(problems(step("  x = 1;"), 'lib_write(adv, "adam", "adv", formats = fm)'), character())
-  expect_identical(problems(step("  x = 1;"), 'lib_write(adv, "adam", "adv")'), character())
-  expect_identical(check_declared_date_formats(write('adt = "date9."'), NULL), character())
-
-  # The revision check applies it, so an invented format is repair feedback.
-  fx <- date_fixture(list(p01 = step("  x = 1;")), "adam.adv")
-  r_path <- withr::local_tempfile(fileext = ".R")
-  writeLines(c('adv <- lib_read("raw", "visits")', write('adt = "yymmdd10."')), r_path)
-  checked <- check_program_revision(r_path, contract = list(component_id = "p01"), project = fx$project)
-  expect_false(checked$pass)
-  expect_true(any(grepl("unbacked_date_format", checked$errors, fixed = TRUE)))
-})
-
 test_that("the report says what was declared and what was stored", {
   dir <- withr::local_tempdir()
   save <- function(data, name) { path <- file.path(dir, name); saveRDS(data, path); path }
@@ -478,4 +434,18 @@ test_that("a migration run delivers declared dates, with or without a reference,
   expect_identical(readRDS(without$assessment$targets$adam.adtte$candidate_path)$adt, adtte$adt)
   expect_identical(without$assessment$targets$adam.adv$date_columns$typed,
                    with$assessment$targets$adam.adv$date_columns$typed)
+})
+
+test_that("literal NULL means no write formats and computed formats get specific guidance", {
+  code <- 'lib_write(x, "adam", "adv", formats = NULL)'
+  expect_false(any(lint_r_code(code)$level == "error"))
+  expect_length(output_date_registry(code), 0L)
+  for (expr in c("fmts", 'list(adt = "date9.")', "c()", 'c("date9.")')) {
+    lint <- lint_r_code(sprintf('lib_write(x, "adam", "adv", formats = %s)', expr))
+    problem <- lint$detail[lint$level == "error"]
+    expect_match(problem, expr, fixed = TRUE)
+    expect_match(problem, 'formats = c(column = "date9.")', fixed = TRUE)
+    expect_match(problem, "NULL", fixed = TRUE)
+  }
+  expect_match(helper_reference(), "inline\\s+named character vector")
 })

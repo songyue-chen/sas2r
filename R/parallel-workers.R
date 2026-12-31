@@ -122,7 +122,10 @@ parallel_worker_options <- function() {
   list(
     sas2r.accept_gathered_answer = getOption("sas2r.accept_gathered_answer", TRUE),
     sas2r.translator_baseline_reference = getOption("sas2r.translator_baseline_reference", TRUE),
+    sas2r.agent_transient_retry_limit = getOption("sas2r.agent_transient_retry_limit", AGENT_TRANSIENT_RETRY_LIMIT),
     sas2r.agent_backoff_base = getOption("sas2r.agent_backoff_base", 2),
+    sas2r.guidance_body_limit = getOption("sas2r.guidance_body_limit"),
+    sas2r.guidance_packet_limit = getOption("sas2r.guidance_packet_limit"),
     sas2r.stream_requests = getOption("sas2r.stream_requests")
   )
 }
@@ -160,11 +163,13 @@ parallel_start_job <- function(pool, state, component_id, kind, execute, repair_
   # Windows permits 32,767 characters including the terminating NUL. This
   # base64 packet is ASCII, so its byte and character lengths are identical.
   startup_limit <- if (.Platform$OS.type == "windows") 32766L - nchar("SAS2R_WORKER_ADAPTERS=") else 100000L
-  if (startup_bytes > startup_limit) cli::cli_abort(c(
+  abort_if(startup_bytes > startup_limit,
+    c(
     "Parallel worker startup data is too large ({startup_bytes} bytes; limit {startup_limit} bytes).",
     "i" = "Reduce captured values in parallel_factory or provider configuration.",
     "i" = "Alternatively, set max_parallel_translations = 1 (migration.max_parallel_translations: 1 in _sas2r.yml)."
-  ), class = "sas2r_parallel_config_error")
+  ),
+    "sas2r_parallel_config_error")
   snapshot <- packet$state
   snapshot$paths$component_revisions <- file.path(dir, "components")
   # Attempt execution remains in one lane, using the established smoke layout.
@@ -211,9 +216,11 @@ parallel_worker_main <- function(state, policy, dir, cid, kind, execute, repair_
     if (kind == "draft") {
       state <- initialize_program_component(state, cid)
       state <- check_component_revision(state, cid)
+      check_key <- draft_check_key(state, cid)
       reviewed <- review_component_revision(state, cid, state$repair_counts[[cid]] %||% 0L)
       state <- reviewed$state
       initial_review <- reviewed$review[setdiff(names(reviewed$review), "history")]
+      initial_review$draft_check_key <- check_key
     } else if (kind == "review") {
       reviewed <- review_component_revision(state, cid, state$repair_counts[[cid]] %||% 0L)
       review <- reviewed$review[c("verdict", "reused", "reason")]
@@ -237,7 +244,7 @@ parallel_worker_main <- function(state, policy, dir, cid, kind, execute, repair_
   list(component_id = cid, kind = kind,
     revisions = state$selected_revisions[changed("selected_revisions")],
     histories = state$histories[changed("histories")],
-    runtime = if (!identical(before$runtime, state$runtime)) state$runtime else NULL,
+    runtime = if (!identical(before$runtime, state$runtime)) state$runtime,
     repair_counts = state$repair_counts,
     events = state$events[seq_along(state$events) > length(before$events)],
     diagnostics = diagnostics, review = review,
@@ -466,6 +473,12 @@ parallel_apply_result <- function(state, result) {
   for (cid in names(result$repair_counts)) state$repair_counts[[cid]] <-
     max(state$repair_counts[[cid]] %||% 0L, result$repair_counts[[cid]])
   state$events <- c(state$events, result$events)
+  # Concurrent drafts can share an older snapshot of sibling fallbacks.
+  if (length(result$diagnostics$agent_degraded)) {
+    cid <- result$component_id
+    state$diagnostics$agent_degraded[[cid]] <- result$diagnostics$agent_degraded[[cid]]
+    result$diagnostics$agent_degraded <- NULL
+  }
   if (length(result$diagnostics$rejected_repairs)) {
     state$diagnostics$rejected_repairs <- c(state$diagnostics$rejected_repairs, result$diagnostics$rejected_repairs)
     result$diagnostics$rejected_repairs <- NULL

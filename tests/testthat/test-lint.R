@@ -10,6 +10,64 @@ test_that("banned functions and parse failures are errors", {
   expect_identical(lint_r_code("x <- ((")$kind[1], "parse_failure")
 })
 
+test_that("qualified data mask pronouns fail checks for programs and helper patches", {
+  bad <- c('dplyr::filter(df, dplyr::.data[[col]] > 1)',
+    'dplyr::mutate(df, y = rlang::.data$x)',
+    'dplyr::filter(df, dplyr::.env$cutoff > 0)',
+    'dplyr::filter(df, rlang::.env[["cutoff"]] > 0)',
+    'dplyr::filter(df, dplyr:::.data[[col]] > 1)',
+    'dplyr::filter(df, dplyr::".data"[[col]] > 1)')
+  for (code in bad) {
+    lint <- lint_r_code(code)
+    expect_identical(lint$level[lint$kind == "qualified_data_mask_pronoun"], "error", info = code)
+  }
+  good <- c("dplyr::filter(df, .data[[col]] > 1)",
+    "dplyr::mutate(df, y = .data$x + .env$offset)", "df[[col]]", '"dplyr::.data"')
+  lint <- lint_r_code(good)
+  expect_false(any(lint$level == "error" | lint$kind == "qualified_data_mask_pronoun"))
+
+  path <- withr::local_tempfile(fileext = ".R")
+  writeLines(bad[1L], path)
+  checks <- check_program_revision(path)
+  expect_false(checks$pass)
+  expect_true(any(grepl("bare .data", checks$errors, fixed = TRUE)))
+  writeLines(good, path)
+  patch <- list(content = paste("select_rows <- function(df, col)", bad[1L]))
+  checks <- check_program_revision(path, helper_patch = patch)
+  expect_false(checks$pass)
+  expect_true(any(grepl("qualified_data_mask_pronoun", checks$errors, fixed = TRUE)))
+})
+
+test_that("the index of .data[[col]] cannot look up data mask pronouns", {
+  bad <- c('dplyr::filter(df, .data[[.env$dayvar]] <= 1)',
+    'dplyr::filter(df, .data[[.env[["dayvar"]]]] <= 1)',
+    'dplyr::mutate(df, z = .data[[paste0("xp", .env$k)]])',
+    'dplyr::filter(df, .data[[.data$col]] <= 1)')
+  for (code in bad) {
+    lint <- lint_r_code(code)
+    expect_identical(lint$level[lint$kind == "nested_data_mask_pronoun"], "error", info = code)
+  }
+  lint <- lint_r_code('.data[[paste0(.env$k, system("cmd"), dplyr::.env$x)]]')
+  expect_true(all(c("nested_data_mask_pronoun", "banned_function",
+    "qualified_data_mask_pronoun") %in% lint$kind))
+
+  good <- c('dplyr::filter(df, .data[[dayvar]] <= 1)',
+    'dplyr::filter(df, .data[[paste0("xp", k)]] <= 1)',
+    'dplyr::filter(df, .data[[".env"]] <= 1)',
+    'dplyr::filter(df, .data[[opts$.env]] <= 1)',
+    'dplyr::mutate(df, y = .env$flag & !is.na(.data[["aval"]]))',
+    '.data[[opts@.data]]', '.data[[cols[1, ]]]', '.data[[as.character(quote(.env))]]',
+    '.env[[.env$var]]')
+  lint <- lint_r_code(good)
+  expect_false(any(lint$level == "error" | lint$kind == "nested_data_mask_pronoun"))
+
+  path <- withr::local_tempfile(fileext = ".R")
+  writeLines(bad[1L], path)
+  checks <- check_program_revision(path)
+  expect_false(checks$pass)
+  expect_true(any(grepl("calling environment", checks$errors, fixed = TRUE)))
+})
+
 test_that("unwrapped comparisons are flagged", {
   l <- lint_r_code("y <- dplyr::filter(df, age < 65)")
   expect_true("unwrapped_comparison" %in% l$kind)
@@ -216,4 +274,59 @@ test_that("non-canonical lib_read/lib_write calls are lint errors that teach the
     res <- lint_r_code(code)
     expect_false(any(res$kind == "helper_misuse"), info = code)
   }
+})
+
+test_that("code that replaces the compiled format catalog is a lint error", {
+  replaced <- function(code) {
+    lint <- lint_r_code(code)
+    lint$detail[lint$level == "error" & lint$kind == "format_catalog_replaced"]
+  }
+  for (code in c(
+    '.sas2r_formats <- list(yn = list(type = "numeric"))',
+    '.sas2r_formats = list()',
+    'f <- function() .sas2r_formats <<- list()',
+    'assign(".sas2r_formats", list())',
+    'if (TRUE) { .sas2r_formats <- list(yn = 1) }',
+    # Taking the catalog away hides it just as a new value does.
+    '.sas2r_formats <- NULL',
+    '.sas2r_formats = NULL',
+    'assign(".sas2r_formats", NULL)',
+    'rm(.sas2r_formats)',
+    'rm(x, .sas2r_formats)',
+    'rm(list = ".sas2r_formats")',
+    'rm(list = c("x", ".sas2r_formats"))',
+    'remove(".sas2r_formats")')) {
+    expect_length(replaced(code), 1L)
+    expect_match(replaced(code), "autoexec.R", fixed = TRUE)
+  }
+  # Adding one format built while the program runs keeps every compiled one.
+  for (code in c(
+    '.sas2r_formats[["built"]] <- list(type = "numeric")',
+    '.sas2r_formats$built <- list(type = "numeric")',
+    '.sas2r_formats <- c(.sas2r_formats, list(built = 1))',
+    '.sas2r_formats <- utils::modifyList(get0(".sas2r_formats"), list(built = 1))',
+    'x <- sas_put(1, "yn.")',
+    'rm(x)',
+    'rm(list = setdiff(ls(), keep))',
+    'formats <- .sas2r_formats')) {
+    expect_length(replaced(code), 0L)
+  }
+})
+
+test_that("the catalog rule is not applied to a startup unit, whose R is never run", {
+  root <- withr::local_tempdir()
+  writeLines("proc format; value yn 1='Y' 0='N'; run;", file.path(root, "autoexec.sas"))
+  writeLines("data work.a; x = 1; run;", file.path(root, "prog.sas"))
+  project <- sas_project(root)
+  code_file <- withr::local_tempfile(fileext = ".R")
+  writeLines('.sas2r_formats <- list(yn = list(type = "numeric"))', code_file)
+  expect_false(any(grepl("format_catalog_replaced",
+    check_program_revision(code_file, contract = list(component_id = "setup"), project = project)$errors)))
+  # A program does run, so there the rule stands.
+  expect_true(any(grepl("format_catalog_replaced",
+    check_program_revision(code_file, contract = list(component_id = "prog"), project = project)$errors)))
+  lint <- lint_r_code(readLines(code_file))
+  expect_false("format_catalog_replaced" %in% lint_for_component(lint, project, "setup")$kind)
+  expect_true("format_catalog_replaced" %in% lint_for_component(lint, project, "prog")$kind)
+  expect_true("format_catalog_replaced" %in% lint_for_component(lint, NULL, "setup")$kind)
 })

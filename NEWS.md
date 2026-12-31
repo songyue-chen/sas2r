@@ -1,3 +1,45 @@
+# sas2r 0.7.0
+
+- **DATA steps.** `sas_merge()` now reads repeated BY values in order and
+  rejects incompatible character and numeric columns. Use `sas_set()` to
+  combine datasets in input order and `sas_attrib()` to apply variable
+  attributes. Values are cut to declared character lengths in UTF-8 bytes.
+  The report lists truncation counts and repeated BY values.
+- **Translation.** Fix column order in KEEP and SQL, summary calculations
+  that reuse input names, division by zero and comparisons with special
+  missing values. `sas_sort()` now supports `nodupkey = TRUE`.
+- **Inputs and outputs.** Rescan a project after editing its SAS files.
+  The run tracks inputs named through source LIBNAME statements and flags
+  untracked reads for review. Checks detect truncated PDFs and report text
+  assertions on images as unchecked.
+- **Review and repair.** Check library assignments and format definitions,
+  reject contradictory reviews and retry unavailable mismatch reviews on
+  resume. Diagnostics keep initial failures across parallel translations.
+  Only fallbacks still in use affect the final status. Reviewers check for
+  lost SAS lengths and incorrect labels after assignments. Setup reviews
+  can reuse results when only downstream R code changes. Parallel workers
+  report a failed mechanical check once for an unchanged draft.
+- **Shared macros.** Smoke tests use the first call that can run on its
+  own. When a failure points inside a macro, bundle review can inspect
+  the macro before changing its caller. The failed smoke test stays in
+  the report. Grouped warnings for completed callers do not establish
+  which macro branches ran.
+- **Data masking.** Checks catch qualified and nested pronouns in generated
+  code and helper patches. Use `.data[[col]]` inside a data mask and
+  `df[[col]]` outside it. Diagnostics also identify unexported objects
+  when the R code confirms the namespace reference.
+- **Provider usage.** Limit retries after prolonged failures. Control
+  dependency excerpts with `sas2r.guidance_body_limit` and
+  `sas2r.guidance_packet_limit`. Optional AI bug triage can now send up
+  to 96,000 characters of context, which may cost more. Use
+  `options(sas2r.package_bug_context_limit = 24000L)` for the previous limit.
+  Report explanations and bug triage make one attempt with a default
+  timeout of 120 seconds. Explicit timeouts apply up to 300 seconds.
+- **Upgrading.** Regenerate existing bundles to use the new helpers.
+  Checkpoints saved by earlier versions require fresh translation and
+  can incur new provider charges with `resume = TRUE`. Changing the active
+  macro translation prompt can also trigger fresh translation.
+
 # sas2r 0.6.2
 
 - **SAS behavior.** A date the SAS program formats is stored as a date in the

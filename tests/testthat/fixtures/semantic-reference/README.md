@@ -2,7 +2,7 @@
 
 The checked-in expected CSV files are independently written, documentation-derived expectations. They have **not** been generated or verified by a SAS execution. Tests do not derive these values from sas2r's translators or runtime.
 
-Each case includes the complete SAS setup, SAS program, input CSV files, expected output CSV, and an explicit supported/deferred classification in manifest.json. Duplicate-key MERGE with shared variables is deferred when runtime cardinality becomes known. Other unsupported shapes defer before execution.
+Each case includes the complete SAS setup, SAS program, input CSV files, expected output CSV, and an explicit supported/deferred classification in manifest.json. Duplicate-key MERGE with shared variables is supported: `sas_merge()` reads a BY group observation by observation. Unsupported shapes defer before execution.
 
 Primary expectation sources:
 

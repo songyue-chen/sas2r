@@ -59,7 +59,7 @@ render_style_guidance <- function(config = list()) {
         "cannot express the SAS behavior faithfully or clearly; that choice is correct, not a defect.")),
       collapse = "\n"))
   }
-  pharmaverse <- is.character(dialect) && length(dialect) == 1L && !is.na(dialect) &&
+  pharmaverse <- is_scalar_character(dialect, TRUE) &&
     identical(tolower(dialect), "pharmaverse")
   if (!identical(dialect, "tidyverse") && !pharmaverse) return(paste("Style:", dialect))
   facts <- agent_package_facts(config$allowlist)
@@ -92,7 +92,7 @@ STYLE_BASE_DATA_OPERATIONS <- c("[", "merge", "subset", "aggregate", "order", "t
   "tapply", "split", "rbind", "cbind", "do.call")
 
 code_style_counts <- function(code) {
-  exprs <- tryCatch(parse(text = code, keep.source = FALSE), error = function(e) NULL)
+  exprs <- or_null(parse(text = code, keep.source = FALSE))
   if (is.null(exprs)) return(list(tidyverse = 0L, base = 0L))
   tidy <- 0L
   base <- 0L
@@ -116,7 +116,7 @@ code_style_counts <- function(code) {
 # Calls into the pharmaverse packages, counted the same advisory way. Kept
 # apart from code_style_counts() so an ordinary run's observation is unchanged.
 code_pharmaverse_calls <- function(code) {
-  exprs <- tryCatch(parse(text = code, keep.source = FALSE), error = function(e) NULL)
+  exprs <- or_null(parse(text = code, keep.source = FALSE))
   if (is.null(exprs)) return(0L)
   names <- unlist(lapply(exprs, all.names), use.names = FALSE)
   at <- which(names %in% c("::", ":::"))

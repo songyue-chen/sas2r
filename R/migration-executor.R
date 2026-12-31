@@ -83,12 +83,8 @@ build_program_smoke_plan <- function(
   selected_revisions,
   execute = TRUE
 ) {
-  if (!is.character(component_id) || length(component_id) != 1L || !nzchar(component_id)) {
-    cli::cli_abort(
-      "{.arg component_id} must be a non-empty string",
-      class = "sas2r_invalid_argument"
-    )
-  }
+  abort_if(!is.character(component_id) || length(component_id) != 1L || !nzchar(component_id),
+    "{.arg component_id} must be a non-empty string", "sas2r_invalid_argument")
 
   if (!isTRUE(execute)) {
     return(list(
@@ -149,7 +145,7 @@ build_program_smoke_plan <- function(
 
   # Also inspect parsed code: if it only defines functions and has no top-level execution
   parsed_exprs <- smoke_program_expressions(target_code)
-  if (!is.null(parsed_exprs) && length(parsed_exprs) > 0L) {
+  if (length(parsed_exprs) > 0L) {
     all_fn_assigns <- TRUE
     for (i in seq_along(parsed_exprs)) {
       expr <- parsed_exprs[[i]]
@@ -284,12 +280,8 @@ run_program_smoke <- function(
   attempt_dir,
   timeout = 60
 ) {
-  if (!is.list(plan) || is.null(plan$status)) {
-    cli::cli_abort(
-      "{.arg plan} must be a valid smoke plan from build_program_smoke_plan()",
-      class = "sas2r_invalid_argument"
-    )
-  }
+  abort_if(!is.list(plan) || is.null(plan$status),
+    "{.arg plan} must be a valid smoke plan from build_program_smoke_plan()", "sas2r_invalid_argument")
 
   component_id <- plan$component_id %||% "unknown"
 
@@ -324,7 +316,7 @@ run_program_smoke <- function(
   timeout <- timeout * (plan$replay_program_count %||% 1L)
 
   execution_id <- paste0("exec_", substr(migration_hash(list(comp = component_id, time = Sys.time(), plan = plan)), 1L, 16L))
-  attempt_id <- if (is.character(attempt_dir)) basename(attempt_dir) else NULL
+  attempt_id <- if (is.character(attempt_dir)) basename(attempt_dir)
 
   signal_program_smoke_event(
     "program_smoke_started",
@@ -337,8 +329,8 @@ run_program_smoke <- function(
   logs_dir <- file.path(attempt_dir, "logs")
   dir.create(logs_dir, recursive = TRUE, showWarnings = FALSE)
 
-  stdout_path <- normalizePath(file.path(logs_dir, paste0("smoke_", component_id, "_", execution_id, "_stdout.log")), winslash = "/", mustWork = FALSE)
-  stderr_path <- normalizePath(file.path(logs_dir, paste0("smoke_", component_id, "_", execution_id, "_stderr.log")), winslash = "/", mustWork = FALSE)
+  stdout_path <- slash_path(file.path(logs_dir, paste0("smoke_", component_id, "_", execution_id, "_stdout.log")))
+  stderr_path <- slash_path(file.path(logs_dir, paste0("smoke_", component_id, "_", execution_id, "_stderr.log")))
 
   # Resolve runtime files: a bundle's own autoexec.R when there is one (it
   # loads the helpers and formats beside it), else the files named one by one.
@@ -545,7 +537,7 @@ run_program_smoke <- function(
   # the permanent record even when the default retention policy prunes data.
   output_hashes <- list()
   output_files <- list()
-  output_dirs <- if (is.list(runtime)) runtime$output_dirs else NULL
+  output_dirs <- if (is.list(runtime)) runtime$output_dirs
   output_dirs <- output_dirs %||% c(work = file.path(attempt_dir, "work"))
   for (libref in names(output_dirs)) {
     files <- list.files(output_dirs[[libref]], full.names = TRUE, recursive = TRUE)
@@ -561,13 +553,14 @@ run_program_smoke <- function(
     schema_version = MIGRATION_SCHEMA_VERSION,
     execution_id = execution_id,
     component_id = component_id,
-    attempt_dir = normalizePath(attempt_dir, winslash = "/", mustWork = FALSE),
+    attempt_dir = slash_path(attempt_dir),
     passed = passed,
+    deferred = FALSE,
     exit_status = if (passed) 0L else 1L,
     elapsed_sec = elapsed_sec,
     condition = condition,
     failed_component_id = condition$component_id %||% NULL,
-    blocked_by = if (!is.null(condition$component_id) && !identical(condition$component_id, component_id)) condition$component_id else NULL,
+    blocked_by = if (!is.null(condition$component_id) && !identical(condition$component_id, component_id)) condition$component_id,
     population_checks = res$population_checks %||% list(),
     log_notes = run_log_notes(res$log_notes),
     executed_component_ids = if (passed) c(names(dep_codes), component_id) else (res$executed_components %||% character()),
@@ -637,10 +630,16 @@ agent_error_facts <- function(condition, source_code = "") {
   facts$identifiers <- unique(tolower(regmatches(source_code,
     gregexpr("[A-Za-z_][A-Za-z0-9_.]*", source_code, perl = TRUE))[[1L]]))
   facts$calls <- character()
+  facts$namespace_refs <- character()
   facts$argument_names <- character()
   walk <- function(x) {
     if (is.call(x)) {
       facts$calls <- c(facts$calls, paste(deparse(x), collapse = " "))
+      if (identical(x[[1L]], as.name("::")) && length(x) == 3L &&
+          (is.name(x[[2L]]) || is_scalar_character(x[[2L]])) &&
+          (is.name(x[[3L]]) || is_scalar_character(x[[3L]]))) {
+        facts$namespace_refs <- c(facts$namespace_refs, paste0(x[[2L]], "::", x[[3L]]))
+      }
       facts$argument_names <- c(facts$argument_names, setdiff(names(x), ""))
       # Generated functions can stop without retaining a call in the stack.
       # Ground both identifiers in the same call in the selected code.
@@ -691,6 +690,15 @@ agent_error_facts <- function(condition, source_code = "") {
     found <- unique(found[tolower(found) %in% facts$identifiers])
     if (length(found)) { kind <- candidate; found_names <- found; break }
   }
+  # Verify the exact pair, including case and leading dots. A name elsewhere
+  # in the source cannot establish which package export was requested.
+  if (kind == "unclassified_error" && length(facts$namespace_refs)) {
+    pattern <- paste0("^", quote_mark, "([A-Za-z_.][A-Za-z0-9_.]*)", quote_mark,
+      " is not an exported object from ", quote_mark, "namespace:([A-Za-z][A-Za-z0-9.]*)", quote_mark, "[.]?$")
+    matched <- lines[grepl(pattern, lines)]
+    found_names <- intersect(sub(pattern, "\\2::\\1", matched), facts$namespace_refs)
+    if (length(found_names)) kind <- "not_exported"
+  }
   called_function <- variable_message <- NULL
   if (kind == "unclassified_error" && length(facts$variable_error)) {
     kind <- "column_not_found"
@@ -710,6 +718,8 @@ agent_error_facts <- function(condition, source_code = "") {
   # Fixed labels carry no interpolated values: row sizes and type-error values
   # are deliberately discarded. Cover ordinary base R and dplyr failures.
   fixed <- c(non_numeric_operand = "^non-numeric argument to binary operator$",
+    data_mask_pronoun = paste0("^Can't subset ", quote_mark, "?\\.(data|env)",
+      quote_mark, "? outside of a data mask context[.]?$"),
     missing_boolean = "^missing value where TRUE/FALSE needed$",
     empty_argument = "^argument is of length zero$",
     subscript_out_of_bounds = "^subscript out of bounds$",
@@ -718,6 +728,18 @@ agent_error_facts <- function(condition, source_code = "") {
     unused_argument = "^unused arguments? \\(.*\\)$")
   if (kind == "unclassified_error") for (candidate in names(fixed)) {
     if (any(grepl(fixed[[candidate]], lines, perl = TRUE))) { kind <- candidate; break }
+  }
+  if (kind == "unclassified_error") {
+    frames <- unlist(lapply(causes, function(e) e$call_names), use.names = FALSE)
+    if (any(c("stop_fake_data_subset", "[[.rlang_fake_data_pronoun", "$.rlang_fake_data_pronoun") %in% frames))
+      kind <- "data_mask_pronoun"
+    # Without an attached package a bare pronoun can fail at lookup, before
+    # rlang sees it. Require a matching subset call in the parsed code.
+    for (pronoun in c(".data", ".env")) {
+      if (paste0("object '", pronoun, "' not found") %in% lines &&
+          any(startsWith(facts$calls, paste0(pronoun, "[[")) | startsWith(facts$calls, paste0(pronoun, "$"))))
+        kind <- "data_mask_pronoun"
+    }
   }
   # One row-size failure has many wordings. Sizes are discarded; whether the
   # offending value was empty is kept, because that is not a data count and it
@@ -762,6 +784,9 @@ agent_error_facts <- function(condition, source_code = "") {
     column_not_found = "Column not found", function_not_found = "Function not found",
     missing_argument = "Required argument missing", invalid_argument = "Invalid argument",
     unused_argument = "Unused argument",
+    data_mask_pronoun = paste("A qualified or out-of-scope pronoun cannot access the data mask.",
+      DATA_MASK_PRONOUN_GUIDANCE),
+    not_exported = "Object is not exported by the package namespace",
     non_numeric_operand = "Non-numeric operand in arithmetic", missing_boolean = "Missing value in an if/while condition",
     empty_argument = "Zero-length argument in a condition", subscript_out_of_bounds = "Subscript out of bounds",
     undefined_columns = "Undefined columns selected", differing_row_counts = "Incompatible row counts",
@@ -826,13 +851,14 @@ bounded_agent_diagnostics <- function(execution,
     execution_id = execution$execution_id, component_id = execution$component_id,
     passed = execution$passed, exit_status = execution$exit_status,
     failed_component_id = execution$failed_component_id %||% execution$condition$component_id,
+    failed_callee_component_id = execution$failed_callee_component_id,
     repair_component_id = execution$repair_component_id,
     attributable_execution_failure = execution$attributable_execution_failure,
     blocked_by = execution$blocked_by,
     condition_kind = facts$kind, condition_identifiers = facts$identifiers,
     condition_message = if (isTRUE(execution$passed)) "" else facts$condition_message,
     condition_class = facts$condition_class, source_location = facts$source_location,
-    affected_identifiers = affected_ids[!is.na(affected_ids) & nzchar(affected_ids)],
+    affected_identifiers = nonempty(affected_ids),
     stdout_path = execution$stdout_path, stderr_path = execution$stderr_path,
     log_excerpt = character(), stack_frames = character(),
     dataset_rows = NULL, output_previews = NULL)
@@ -962,8 +988,8 @@ run_bundle_attempt <- function(
   }, character(1))
 
   logs_dir <- attempt$logs_dir
-  stdout_path <- normalizePath(file.path(logs_dir, "bundle_stdout.log"), winslash = "/", mustWork = FALSE)
-  stderr_path <- normalizePath(file.path(logs_dir, "bundle_stderr.log"), winslash = "/", mustWork = FALSE)
+  stdout_path <- slash_path(file.path(logs_dir, "bundle_stdout.log"))
+  stderr_path <- slash_path(file.path(logs_dir, "bundle_stderr.log"))
 
   bundle_runner_fn <- function(bundle_dir, execution_order, program_files, population_specs, observe_population, format_call_names) {
     execution_env <- new.env(parent = globalenv())
@@ -1037,7 +1063,9 @@ run_bundle_attempt <- function(
       }
     }
     list(success = TRUE, executed = executed, population_checks = population_checks,
-      log_notes = log_notes, output_dirs = output_dirs)
+      log_notes = log_notes, output_dirs = output_dirs,
+      files_read = get0(".sas2r_files_read", envir = execution_env, inherits = FALSE),
+      presence_tested = get0(".sas2r_presence_tested", envir = execution_env, inherits = FALSE))
   }
 
   startup_file <- tempfile("sas2r-empty-startup-")
@@ -1067,8 +1095,15 @@ run_bundle_attempt <- function(
   elapsed_sec <- as.numeric(difftime(t_end, t_start, units = "secs"))
 
   passed <- !inherits(res, "error") && isTRUE(res$success)
-  after_hashes <- input_hash_manifest(state$project %||% state)
+  after <- input_manifest_scan(state$project %||% state)
+  after_hashes <- after$manifest
   input_changed <- !identical(before_hashes, after_hashes)
+  # The programs may have read an outside file under a name the source builds
+  # while it runs, which no scan of the source can know beforehand. They may
+  # also have tested for such a member or listed its library without reading.
+  untracked <- if (passed) unique(c(
+    untracked_input_reads(res$files_read, after$files, attempt$attempt_dir),
+    untracked_presence_tests(res$presence_tested, after, attempt$attempt_dir))) else character()
   if (input_changed) {
     # Preserve an existing runtime diagnosis (for example a removed input).
     # Integrity evidence is additional context, never a replacement for it.
@@ -1078,8 +1113,8 @@ run_bundle_attempt <- function(
 
   status_file <- file.path(bundle_dir, "_sas2r_bundle_progress.json")
   prog_info <- if (file.exists(status_file)) {
-    tryCatch(jsonlite::fromJSON(status_file, simplifyVector = FALSE), error = function(e) NULL)
-  } else NULL
+    or_null(jsonlite::fromJSON(status_file, simplifyVector = FALSE))
+  }
 
   executed_ids <- if (passed) {
     exec_order
@@ -1095,8 +1130,6 @@ run_bundle_attempt <- function(
     } else {
       setdiff(exec_order, executed_ids)[1L]
     }
-  } else {
-    NULL
   }
 
   condition <- NULL
@@ -1132,6 +1165,7 @@ run_bundle_attempt <- function(
     stderr_path = stderr_path,
     input_hashes_before = before_hashes,
     input_hashes_after = after_hashes,
+    untracked_inputs = untracked,
     output_dirs = res$output_dirs %||% list(),
     output_hashes = output_hashes,
     execution_context = list(

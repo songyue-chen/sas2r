@@ -126,7 +126,7 @@ repair_bundle_component <- function(state, packet, attempt_rec, round, prior_rep
       list(list(component_id = primary_cid, revision_id = fixed_rev$revision_id,
         reference_triggered_review = reference_triggered,
         revisions = rejected_revisions,
-        r_path = fixed_rev$r_path, helper_path = if (has_helper_patch) hp_dest else NULL,
+        r_path = fixed_rev$r_path, helper_path = if (has_helper_patch) hp_dest,
         errors = rejection)))
     signal_bundle_event("bundle_repair_rejected", component_id = primary_cid,
       attempt_id = attempt_rec$attempt_id, reason = paste(rejection, collapse = "; "))
@@ -170,18 +170,6 @@ bundle_repair_outcome <- function(state, attempt, revision, reference_triggered,
     reference_triggered_review = reference_triggered,
     diagnosis = revision$diagnosis, remaining_uncertainty = revision$remaining_uncertainty,
     evidence_ids = revision$evidence_ids, rejection_reasons = rejection_reasons)
-}
-
-# Repair ceilings are counts, not timeouts or unlimited-loop switches.
-bundle_repair_limit <- function(value, name, allow_null = FALSE) {
-  if (is.null(value) && allow_null) return(NULL)
-  if (!is.numeric(value) || length(value) != 1L || is.na(value) ||
-      !is.finite(value) || value < 0 || value != floor(value) ||
-      value > .Machine$integer.max) {
-    cli::cli_abort("{.arg {name}} must be a non-negative finite integer",
-                   class = "sas2r_invalid_argument")
-  }
-  as.integer(value)
 }
 
 # A failed authoritative run remains failed. Diagnose unvisited branches using
@@ -232,7 +220,7 @@ collect_bundle_diagnostics <- function(state, attempt) {
 # and dynamic/ambiguous calls stay on the existing caller repair path.
 runtime_callee_component <- function(state, caller, condition) {
   text <- execution_call_text(condition$call)
-  call <- if (!is.null(text)) tryCatch(parse(text = text), error = function(e) NULL)
+  call <- if (!is.null(text)) or_null(parse(text = text))
   call_names <- unique(c(rev(condition$call_names), execution_call_names(call)))
   if (!length(call_names)) return(NULL)
   related <- intersect(context_component_dependencies(state$graph, caller), names(state$selected_revisions))
@@ -246,9 +234,36 @@ runtime_callee_component <- function(state, caller, condition) {
         error = function(e) list())
       name %in% names(definitions)
     }, related)
-    if (length(candidates)) return(if (length(candidates) == 1L) candidates[[1L]] else NULL)
+    if (length(candidates)) return(if (length(candidates) == 1L) candidates[[1L]])
   }
   NULL
+}
+
+# Defer only to available bundle review. Bad inputs can still be the cause.
+smoke_failure_in_callee <- function(state, caller, smoke) {
+  callee <- smoke$failed_callee_component_id
+  if (is.null(callee) || is.null(state$reviewer_llm)) return(FALSE)
+  # Resume can restore earlier bundle spending. Keep the caller's immediate
+  # repair opportunity if it cannot fall back to a bundle fix.
+  spent <- state$diagnostics$bundle_repair$repair_counts
+  if ((spent[[caller]] %||% 0L) >= (state$max_bundle_repairs_per_component %||% Inf) ||
+      sum(unlist(spent)) >= (state$max_bundle_repair_rounds %||% Inf)) return(FALSE)
+  facts <- function(cid) agent_error_facts(smoke$condition,
+    revision_code(state$selected_revisions[[cid]]))
+  caller_facts <- facts(caller)
+  if (is.na(caller_facts$source_location)) return(!is.na(facts(callee)$source_location))
+
+  # R can attribute a failure inside a macro to the outer call. Forcing a
+  # missing argument can also add frames, even when only the macro names it.
+  if (caller_facts$kind %in% c("unused_argument", "missing_argument", "object_not_found")) return(FALSE)
+  name <- component_macro_contract(state$project, state$graph, callee)$name
+  call <- or_null(parse(text = caller_facts$source_location)[[1L]])
+  if (!is.call(call) || !is.name(call[[1L]]) || !identical(as.character(call[[1L]]), name)) return(FALSE)
+  frames <- unlist(smoke$condition$call_names, use.names = FALSE)
+  hits <- which(frames == name)
+  if (!length(hits) || max(hits) == length(frames)) return(FALSE)
+  callee_facts <- facts(callee)
+  is.na(callee_facts$source_location) && callee_facts$kind != "missing_argument"
 }
 
 # Reuse the ordinary full source review and its exact-context cache. Only a
@@ -257,17 +272,20 @@ runtime_callee_component <- function(state, caller, condition) {
 # intact, and no raw condition message or runtime values enter the review.
 review_bundle_callees <- function(state, attempt, diagnostic, round) {
   diagnostic$callee_reviews <- list()
+  diagnostic$failed_callees <- list()
   reviewed <- character()
   for (caller in setdiff(names(diagnostic$failures), names(diagnostic$non_translation_failures))) {
-    if (is.null(state$reviewer_llm) || !usage_budget_allows_future(state$usage_budget)) break
     condition <- diagnostic$failures[[caller]]
     cid <- runtime_callee_component(state, caller, condition)
+    diagnostic$failed_callees[[caller]] <- cid
     if (is.null(cid) || cid %in% reviewed) next
+    if (is.null(state$reviewer_llm) || !usage_budget_allows_future(state$usage_budget)) next
     if (identical(component_review_verdict(state$histories[[cid]]), "repair_required")) next
     reviewed <- c(reviewed, cid)
     execution <- attempt
     execution$condition <- condition
     execution$failed_component_id <- caller
+    execution$failed_callee_component_id <- cid
     review <- tryCatch(review_program_revision(state$selected_revisions[[cid]],
       context = list(project = state$project, config = state$config, phase = "bundle",
         execution = execution, selected_revisions = state$selected_revisions,
@@ -277,7 +295,8 @@ review_bundle_callees <- function(state, attempt, diagnostic, round) {
       history = state$histories[[cid]], round = round, attempt_id = attempt$attempt_id),
       error = function(e) {
         if (critical_translation_error(e)) stop(e)
-        list(verdict = "review_unavailable", reason = conditionMessage(e))
+        list(verdict = "review_unavailable", failure_class = failure_class(e),
+          reason = redact_secrets(llm_audit_redactor(state$reviewer_llm)(conditionMessage(e))))
       })
     # Only a completed clean full review or an actionable source finding can
     # update evidence. Other outcomes remain observations in the diagnostics.
@@ -287,6 +306,7 @@ review_bundle_callees <- function(state, attempt, diagnostic, round) {
       state$histories[[cid]] <- review$history
     diagnostic$callee_reviews[[cid]] <- list(caller = caller, component_id = cid,
       review_id = review$review_id, verdict = review$verdict, reason = review$reason,
+      failure_class = review$failure_class,
       reused = isTRUE(review$reused))
     signal_bundle_event("bundle_source_review_completed", component_id = cid,
       attempt_id = attempt$attempt_id, reason = paste("Runtime callee review:", review$verdict))
@@ -348,6 +368,7 @@ bundle_repair_queue <- function(state, attempt, assessment, diagnostic,
     subset$targets <- assessment$targets[relevant]
     failed_attempt <- attempt
     failed_attempt$condition <- failures[[cid]]
+    failed_attempt$failed_callee_component_id <- diagnostic$failed_callees[[cid]]
     # Prefer the diagnostic's own logs when its failure was found separately.
     matches <- Filter(function(x) identical(x$failed_component_id, cid), diagnostic$executions)
     if (length(matches)) {
@@ -418,7 +439,7 @@ bundle_repair_queue <- function(state, attempt, assessment, diagnostic,
     history <- state$histories[[cid]]
     active <- current_component_evidence(history)
     reviews <- Filter(function(ev) identical(ev$type, "review_completed"), active$events %||% list())
-    review <- if (length(reviews)) reviews[[length(reviews)]] else NULL
+    review <- if (length(reviews)) reviews[[length(reviews)]]
     pending_review <- identical(component_review_verdict(history), "repair_required") &&
       length(source_grounded_review_findings(review)) > 0L
     checks <- state$selected_revisions[[cid]]$checks

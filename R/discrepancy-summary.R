@@ -23,7 +23,7 @@ dataset_discrepancy_summary <- function(target, key = target$target_key) {
     list(name = v$var, kind = v$kind, compared = as.numeric(v$n_compared),
       mismatches = as.numeric(v$n_mismatch), missing_differences = as.numeric(v$n_na_diff),
       patterns = patterns,
-      absolute_offset = if ("CONSTANT_OFFSET" %in% patterns) v$mean_abs_diff else NULL)
+      absolute_offset = if ("CONSTANT_OFFSET" %in% patterns) v$mean_abs_diff)
   })
   variables <- Filter(function(v) isTRUE(v$mismatches > 0), variables)
   common <- metric("vars_common")
@@ -71,10 +71,10 @@ reviewer_summary_violations <- function(summary, reference_path = NULL) {
       if (length(setdiff(allowed, found))) paste0("missing field in ", where))
   }
   # A name or label: one short single-line string. NULL means not recorded.
-  label <- function(x) is.null(x) || (is.character(x) && length(x) == 1L && !is.na(x) &&
+  label <- function(x) is.null(x) || (is_scalar_character(x, TRUE) &&
     nchar(x) <= 200L && !grepl("[\r\n]", x))
-  one_of <- function(x, allowed) is.character(x) && length(x) == 1L && !is.na(x) && x %in% allowed
-  rows <- function(x) if (is.list(x) && is.null(names(x))) x else NULL
+  one_of <- function(x, allowed) is_scalar_character(x, TRUE) && x %in% allowed
+  rows <- function(x) if (is.list(x) && is.null(names(x))) x
   variables <- rows(summary$variables)
   types <- rows(summary$type_differences)
   leaves <- unlist(summary, use.names = FALSE)
@@ -101,8 +101,7 @@ reviewer_summary_violations <- function(summary, reference_path = NULL) {
       if (!label(v$name) || !label(v$reference_type) || !label(v$generated_type))
         "a type-difference name or type is not a short label"))),
     if (any(unlist(rapply(summary, is.numeric, how = "list")))) "a numeric value is present",
-    if (is.character(reference_path) && length(reference_path) == 1L && !is.na(reference_path) &&
-        nzchar(reference_path) && is.character(leaves) &&
+    if (is_scalar_character(reference_path) && is.character(leaves) &&
         any(grepl(reference_path, leaves, fixed = TRUE))) "a reference path is present"
   )
   unique(as.character(problems))
@@ -113,11 +112,11 @@ reviewer_summary_violations <- function(summary, reference_path = NULL) {
 # Tests run with the strict option set, so a defect in the constructor fails
 # there loudly instead of dropping summaries quietly.
 withhold_reviewer_summary <- function(key, problems, omitted = NULL) {
-  key <- if (is.character(key) && length(key) == 1L && !is.na(key)) key else "unknown"
-  if (isTRUE(getOption("sas2r.strict_discrepancy_summary", FALSE))) {
-    cli::cli_abort(c("The reviewer discrepancy summary for {.val {key}} is outside its closed format.",
-      "x" = "{problems}"), class = "sas2r_discrepancy_summary_violation")
-  }
+  key <- if (is_scalar_character(key, TRUE)) key else "unknown"
+  abort_if(isTRUE(getOption("sas2r.strict_discrepancy_summary", FALSE)),
+    c("The reviewer discrepancy summary for {.val {key}} is outside its closed format.",
+      "x" = "{problems}"),
+    "sas2r_discrepancy_summary_violation")
   if (is.environment(omitted)) {
     omitted$items <- c(omitted$items, list(list(type = "discrepancy_summary_omitted",
       target = key, reasons = problems)))
